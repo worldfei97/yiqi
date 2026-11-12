@@ -14,6 +14,11 @@ dependencies {
     implementation(project(":shared"))
     implementation(compose.desktop.currentOs)
     implementation("org.jetbrains.compose.material3:material3:1.9.0")
+    implementation("org.jetbrains.compose.material:material-icons-core:1.7.3")
+    implementation("app.cash.sqldelight:sqlite-driver:2.4.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.8.1")
+    implementation("com.dorkbox:Notify:4.5")
+    implementation("com.dorkbox:SystemTray:4.4")
     implementation("org.jetbrains.compose.foundation:foundation:1.9.0")
 }
 

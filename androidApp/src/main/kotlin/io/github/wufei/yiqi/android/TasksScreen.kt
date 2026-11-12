@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.datetime.atStartOfDayIn
 import io.github.wufei.yiqi.core.QuickAdd
+import io.github.wufei.yiqi.core.TaskGrouper
 import io.github.wufei.yiqi.db.Tasks
 import java.util.UUID
 
@@ -92,7 +93,7 @@ fun TasksScreen(
 
         QuickAddRow(listKey, onBump)
 
-        val groups = remember(all, listKey, dataVersion) { groupTasks(all, listKey) }
+        val groups = remember(all, listKey, dataVersion) { TaskGrouper.group(all, listKey, Ui.zone, System.currentTimeMillis()) }
         LazyColumn(Modifier.fillMaxSize()) {
             groups.forEach { (name, rows) ->
                 item(key = "head-$name") {
@@ -115,43 +116,6 @@ fun TasksScreen(
     }
 }
 
-/** 分组口径：逾期（COALESCE(end,due) 的自然日早于今天）→ 今天 → 明天 → 未来7天 → 计划 → 无日期 → 已完成。 */
-private fun groupTasks(all: List<Tasks>, listKey: String): List<Pair<String, List<Tasks>>> {
-    val now = System.currentTimeMillis()
-    val todayStart = Ui.local(now).date.atStartOfDayIn(Ui.zone).toEpochMilliseconds()
-    val tomorrowStart = todayStart + 86400000L
-    val dayAfter = tomorrowStart + 86400000L
-    val weekEnd = todayStart + 7 * 86400000L
-
-    val alive = when (listKey) {
-        "inbox" -> all.filter { it.list_id == null }
-        "today" -> all.filter { it.done == 0L && it.due != null && (it.end ?: it.due!!) < tomorrowStart }
-        "week" -> all.filter { it.done == 0L && it.due != null && (it.end ?: it.due!!) < weekEnd }
-        "plan" -> all.filter { it.done == 0L && it.due != null && (it.end ?: it.due!!) >= tomorrowStart }
-        "done" -> all.filter { it.done != 0L }
-        else -> {
-            val id = listKey.removePrefix("list:").toLongOrNull()
-            all.filter { it.list_id == id }
-        }
-    }
-
-    fun deadline(t: Tasks): Long = t.end ?: t.due ?: 0L
-    val notDone = alive.filter { it.done == 0L }.sortedWith(
-        compareByDescending<Tasks> { it.priority }.thenBy { it.due ?: Long.MAX_VALUE }
-    )
-    val done = alive.filter { it.done != 0L }.sortedByDescending { it.completed ?: 0L }
-
-    val g = linkedMapOf(
-        "逾期" to notDone.filter { it.due != null && deadline(it) > 0 && deadline(it) < todayStart },
-        "今天" to notDone.filter { it.due != null && deadline(it) in todayStart until tomorrowStart },
-        "明天" to notDone.filter { it.due != null && deadline(it) in tomorrowStart until dayAfter },
-        "未来 7 天" to notDone.filter { it.due != null && deadline(it) in dayAfter until weekEnd },
-        "计划" to notDone.filter { it.due != null && deadline(it) >= weekEnd },
-        "无日期" to notDone.filter { it.due == null },
-        "已完成" to done,
-    )
-    return g.filter { it.value.isNotEmpty() }.map { it.key to it.value }
-}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
