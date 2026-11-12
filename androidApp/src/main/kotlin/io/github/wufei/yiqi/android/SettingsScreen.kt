@@ -1,0 +1,246 @@
+package io.github.wufei.yiqi.android
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.wufei.yiqi.backup.Backup
+import io.github.wufei.yiqi.core.Recurrence
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+
+/** 设置：品牌区、主题、通知标题开关、回收站、备份导出/导入（SAF，无需权限）。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTrash: () -> Unit, onClose: () -> Unit) {
+    val context = LocalContext.current
+    val app = context.app
+    var showTheme by remember { mutableStateOf(false) }
+    var importResult by remember { mutableStateOf<String?>(null) }
+
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) {
+            val stylePrefs = buildJsonObject {
+                app.prefs.all.filterKeys { it.startsWith("list_color:") || it.startsWith("list_icon:") }
+                    .forEach { (k, v) -> put(k, (v as Int)) }
+            }
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                Backup.exportTo(out, app.db, stylePrefs) { name -> app.mediaDir.resolve(name).takeIf { it.isFile }?.readBytes() }
+            }
+            importResult = "已导出"
+        }
+    }
+    val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            try {
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@rememberLauncherForActivityResult
+                val safetyFile = java.io.File(app.getExternalFilesDir(null), "pre-import-" + Backup.fileName(System.currentTimeMillis()))
+                safetyFile.outputStream().use { out ->
+                    Backup.exportTo(out, app.db) { name -> app.mediaDir.resolve(name).takeIf { it.isFile }?.readBytes() }
+                }
+                val result = Backup.importFrom(bytes, app.db, app.mediaDir, safetyFile.absolutePath)
+                // 清单样式偏好原样写回
+                result.settings?.jsonObject?.forEach { (k, v) ->
+                    if (k.startsWith("list_color:") || k.startsWith("list_icon:")) {
+                        app.prefs.edit().putInt(k, (v as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0).apply()
+                    }
+                }
+                Recurrence.expand(app.db, System.currentTimeMillis())
+                Reminders.rescheduleAll(context)
+                onBump()
+                importResult = "已导入 ${result.tasks} 条任务、${result.notes} 条记事\n导入前副本：${result.safety}"
+            } catch (e: Exception) {
+                importResult = "导入失败：${e.message}"
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        TopAppBar(
+            navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } },
+            title = { Text("设置") },
+        )
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+            Spacer(Modifier.height(16.dp))
+            Text("意栖", fontSize = 24.sp)
+            Text("想法有落脚处", fontSize = 13.sp, color = MaterialTheme.colorScheme.outline)
+            Spacer(Modifier.height(16.dp))
+            HorizontalDivider()
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { showTheme = true }.padding(vertical = 14.dp)) {
+                Text("主题")
+                Spacer(Modifier.weight(1f))
+                Text(themeName(app.prefs.getInt("theme_mode", 0)), color = MaterialTheme.colorScheme.outline)
+            }
+            HorizontalDivider()
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text("通知显示任务标题")
+                    Text(if (app.prefs.getBoolean("show_title", false)) "开：通知正文显示任务标题" else "关：通知正文一律「你有一条提醒」", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                }
+                Switch(app.prefs.getBoolean("show_title", false), {
+                    app.prefs.edit().putBoolean("show_title", it).apply()
+                    onBump()
+                })
+            }
+            HorizontalDivider()
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { onOpenTrash() }.padding(vertical = 14.dp)) {
+                Text("回收站")
+                Spacer(Modifier.weight(1f))
+                val trashCount = remember(dataVersion) {
+                    app.db.yiqi.tasksQueries.selectAllTasks().executeAsList().count { it.deleted != 0L } +
+                        app.db.yiqi.notesQueries.selectAllNotes().executeAsList().count { it.deleted != 0L }
+                }
+                Text("$trashCount 项", color = MaterialTheme.colorScheme.outline)
+            }
+            HorizontalDivider()
+            Text("导出备份", modifier = Modifier.fillMaxWidth().clickable { export.launch("yiqi-backup.zip") }.padding(vertical = 14.dp))
+            HorizontalDivider()
+            Text("导入备份", modifier = Modifier.fillMaxWidth().clickable { import.launch(arrayOf("application/zip")) }.padding(vertical = 14.dp))
+            HorizontalDivider()
+        }
+    }
+
+    if (showTheme) {
+        AlertDialog(
+            onDismissRequest = { showTheme = false },
+            title = { Text("主题") },
+            text = {
+                Column {
+                    listOf(0 to "跟随系统", 1 to "浅色", 2 to "深色").forEach { (v, name) ->
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable {
+                            app.prefs.edit().putInt("theme_mode", v).apply()
+                            showTheme = false
+                            onBump()
+                        }) {
+                            RadioButton(app.prefs.getInt("theme_mode", 0) == v, onClick = null)
+                            Text(name)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+        )
+    }
+    importResult?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { importResult = null },
+            title = { Text(msg) },
+            confirmButton = { TextButton(onClick = { importResult = null }) { Text("好") } },
+        )
+    }
+}
+
+private fun themeName(mode: Int) = when (mode) {
+    1 -> "浅色"
+    2 -> "深色"
+    else -> "跟随系统"
+}
+
+/** 回收站：任务与记事的软删行，恢复或永久删除；「清空」连附件媒体一起清。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
+    val app = LocalContext.current.app
+    val tasks = remember(dataVersion) { app.db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted != 0L } }
+    val notes = remember(dataVersion) { app.db.yiqi.notesQueries.selectAllNotes().executeAsList().filter { it.deleted != 0L } }
+    Column(Modifier.fillMaxSize()) {
+        TopAppBar(
+            navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } },
+            title = { Text("回收站") },
+            actions = {
+                TextButton(onClick = {
+                    val now = System.currentTimeMillis()
+                    app.db.yiqi.tasksQueries.deleteOrphanReminders()
+                    app.db.yiqi.tasksQueries.deleteOrphanSubs()
+                    app.db.yiqi.tasksQueries.deleteOrphanTags()
+                    app.db.yiqi.tasksQueries.purgeDeletedTasks()
+                    app.db.yiqi.notesQueries.deleteOrphanAttachments()
+                    app.db.yiqi.notesQueries.purgeDeletedNotes()
+                    onBump()
+                }) { Text("清空", color = Pal.danger) }
+            },
+        )
+        LazyColumn(Modifier.fillMaxSize()) {
+            tasks.forEach { t ->
+                item("t-${t._id}") {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(t.title, fontSize = 15.sp)
+                            Text("任务 · 删除于 " + Ui.dateHead(t.deleted), fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                        }
+                        TextButton(onClick = {
+                            app.db.yiqi.tasksQueries.restoreTask(System.currentTimeMillis(), t._id)
+                            Reminders.rescheduleAll(app)
+                            onBump()
+                        }) { Text("恢复") }
+                        TextButton(onClick = {
+                            app.db.yiqi.remindersQueries.deleteForTask(t._id)
+                            app.db.yiqi.subsQueries.deleteForTask(t._id)
+                            app.db.yiqi.tagsQueries.deleteForTask(t._id)
+                            app.db.yiqi.tasksQueries.deleteTaskHard(t._id)
+                            onBump()
+                        }) { Text("永久删除", color = Pal.danger) }
+                    }
+                }
+            }
+            notes.forEach { n ->
+                item("n-${n._id}") {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(n.title.ifBlank { "(无标题)" }, fontSize = 15.sp)
+                            Text("记事 · 删除于 " + Ui.dateHead(n.deleted), fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                        }
+                        TextButton(onClick = {
+                            app.db.yiqi.notesQueries.restoreNote(System.currentTimeMillis(), n._id)
+                            onBump()
+                        }) { Text("恢复") }
+                        TextButton(onClick = {
+                            app.db.yiqi.attachmentsQueries.deleteForNote(n._id)
+                            app.db.yiqi.notesQueries.deleteNoteHard(n._id)
+                            onBump()
+                        }) { Text("永久删除", color = Pal.danger) }
+                    }
+                }
+            }
+            if (tasks.isEmpty() && notes.isEmpty()) {
+                item { Text("回收站是空的", color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(24.dp)) }
+            }
+        }
+    }
+}

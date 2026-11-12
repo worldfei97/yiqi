@@ -56,7 +56,7 @@ class LegacyMigrationTest {
         v11Ddl.forEach { driver.execute(null, it, 0, null) }
         LegacyMigrations.apply(driver)
         val db = Db(driver)
-        db.yiqi.listsQueries.insertList("l", 0, 0)
+        db.yiqi.listsQueries.insertList("l", 0, 0, 1L, null, 0L)
         db.yiqi.seriesQueries.insertSeries("s", "", 0, 0, 0, 1, 1, null, "UTC", 0, 0, null, "")
         db.yiqi.tasksQueries.insertOneOff("t", "", 0, 0, 0, null, null, null, null, 0)
         db.yiqi.remindersQueries.insertForTask(1, 0)

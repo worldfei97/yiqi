@@ -52,7 +52,7 @@ class RecurrenceExpandTest {
 
     @Test fun `实例继承清单与全部提醒偏移`() {
         val db = memDb()
-        db.yiqi.listsQueries.insertList("Plan", 1, 0)
+        db.yiqi.listsQueries.insertList("Plan", 1, 0, 1L, null, 0L)
         val listId = db.yiqi.listsQueries.selectListByName("Plan").executeAsOne()._id
         db.yiqi.seriesQueries.insertSeries(
             "Listed repeat", "", 0, 0, now, 1, 1, now + 2 * day, "UTC", 1, 0, listId, "0,15",
@@ -82,7 +82,7 @@ class RecurrenceExpandTest {
 
     @Test fun `清单删除的规则实例随之回落收件箱`() {
         val db = memDb()
-        db.yiqi.listsQueries.insertList("Plan", 1, 0)
+        db.yiqi.listsQueries.insertList("Plan", 1, 0, 1L, null, 0L)
         val listId = db.yiqi.listsQueries.selectListByName("Plan").executeAsOne()._id
         val before = db.yiqi.listsQueries.countInbox().executeAsOne()
         seedSeries(db, until = now + 2 * day, listId = listId)

@@ -19,5 +19,23 @@ insertNote:
 INSERT INTO notes (list_id, title, body, url, created, updated, uuid, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?);
 
+updateNote:
+UPDATE notes SET title = ?, body = ?, updated = ?, updated_at = ? WHERE _id = ?;
+
+softDeleteNote:
+UPDATE notes SET deleted = ?, updated_at = ? WHERE _id = ?;
+
+restoreNote:
+UPDATE notes SET deleted = 0, updated_at = ? WHERE _id = ?;
+
+purgeDeletedNotes:
+DELETE FROM notes WHERE deleted <> 0;
+
+deleteNoteHard:
+DELETE FROM notes WHERE _id = ?;
+
+deleteOrphanAttachments:
+DELETE FROM attachments WHERE note IN (SELECT _id FROM notes WHERE deleted <> 0);
+
 selectAllNotes:
 SELECT * FROM notes;

@@ -75,7 +75,7 @@ class RemindsDbTest {
 
     @Test fun `清单墓碑与任务回落收件箱`() {
         val db = memDb()
-        db.yiqi.listsQueries.insertList("Work", 4, 0)
+        db.yiqi.listsQueries.insertList("Work", 4, 0, 1L, null, 0L)
         val listId = db.yiqi.listsQueries.selectListByName("Work").executeAsOne()._id
         val before = db.yiqi.listsQueries.countInbox().executeAsOne()
         db.yiqi.tasksQueries.insertOneOff("Assigned task", "", 0, 0, now, now, null, listId, null, now)

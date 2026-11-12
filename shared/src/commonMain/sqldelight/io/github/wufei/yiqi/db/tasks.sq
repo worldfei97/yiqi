@@ -39,11 +39,39 @@ SELECT * FROM tasks;
 markCompleted:
 UPDATE tasks SET done = 1, completed = ?, updated_at = ? WHERE _id = ?;
 
+unmarkTask:
+UPDATE tasks SET done = 0, completed = NULL, updated_at = ? WHERE _id = ?;
+
 softDeleteTask:
 UPDATE tasks SET deleted = ?, updated_at = ? WHERE _id = ? AND deleted = 0;
 
 deleteTaskHard:
 DELETE FROM tasks WHERE _id = ?;
+
+selectTaskById:
+SELECT * FROM tasks WHERE _id = ?;
+
+updateOneOff:
+UPDATE tasks SET title = ?, note = ?, priority = ?, due = ?, "end" = ?, list_id = ?, updated_at = ? WHERE _id = ?;
+
+restoreTask:
+UPDATE tasks SET deleted = 0, updated_at = ? WHERE _id = ?;
+
+-- 停止重复：整组未完成实例进回收站
+softDeleteFutureInstances:
+UPDATE tasks SET deleted = ?, updated_at = ? WHERE series = ? AND deleted = 0 AND done = 0;
+
+purgeDeletedTasks:
+DELETE FROM tasks WHERE deleted <> 0;
+
+deleteOrphanReminders:
+DELETE FROM reminders WHERE task IN (SELECT _id FROM tasks WHERE deleted <> 0);
+
+deleteOrphanSubs:
+DELETE FROM subs WHERE task IN (SELECT _id FROM tasks WHERE deleted <> 0);
+
+deleteOrphanTags:
+DELETE FROM tags WHERE task IN (SELECT _id FROM tasks WHERE deleted <> 0);
 
 countAliveTasks:
 SELECT COUNT(*) FROM tasks WHERE deleted = 0;

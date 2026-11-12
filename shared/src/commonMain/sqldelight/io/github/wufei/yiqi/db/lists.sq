@@ -16,7 +16,7 @@ CREATE TABLE lists (
 CREATE UNIQUE INDEX sync_uuid_lists ON lists(uuid) WHERE uuid IS NOT NULL;
 
 insertList:
-INSERT INTO lists (name, color, icon) VALUES (?, ?, ?);
+INSERT INTO lists (name, color, icon, default_kind, uuid, updated_at) VALUES (?, ?, ?, ?, ?, ?);
 
 selectListByName:
 SELECT * FROM lists WHERE name = ?;
@@ -29,6 +29,12 @@ UPDATE lists SET deleted = ?, updated_at = ? WHERE _id = ?;
 
 unassignTasks:
 UPDATE tasks SET list_id = NULL, updated_at = ? WHERE list_id = ?;
+
+renameList:
+UPDATE lists SET name = ?, updated_at = ? WHERE _id = ?;
+
+setListColor:
+UPDATE lists SET color = ? WHERE _id = ?;
 
 countAliveInList:
 SELECT COUNT(*) FROM tasks WHERE list_id = ? AND deleted = 0;

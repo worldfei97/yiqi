@@ -1,0 +1,131 @@
+package io.github.wufei.yiqi.android
+
+import android.app.AlarmManager
+import android.app.Notification
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import io.github.wufei.yiqi.core.Recurrence
+
+/**
+ * 提醒链路：每条提醒一支精确闹钟（id 做requestCode），到点发通知，
+ * 通知带「完成 / 延后 10 分钟」；正文只由全局开关决定（旧版语义）。
+ */
+object Reminders {
+
+    fun rescheduleAll(context: Context) {
+        val app = context.app
+        val am = context.getSystemService(AlarmManager::class.java)
+        val rows = app.db.yiqi.remindersQueries.selectAllReminders().executeAsList()
+        val now = System.currentTimeMillis()
+        // 先全量取消，避免已删提醒的旧闹钟残留
+        for (r in rows) alarmPendingIntent(context, r._id)?.let { am.cancel(it) }
+        for (r in rows) {
+            val task = app.db.yiqi.tasksQueries.selectTaskById(r.task).executeAsOneOrNull() ?: continue
+            if (task.deleted != 0L || task.done != 0L || task.due == null) continue
+            val deadline = task.end ?: task.due!!
+            val trigger = r.snooze ?: (deadline - r.minutes * 60000L)
+            if (trigger <= now) continue
+            val pi = alarmPendingIntent(context, r._id) ?: continue
+            if (Build.VERSION.SDK_INT >= 31 && !am.canScheduleExactAlarms()) {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, trigger, pi)
+            } else {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, trigger, pi)
+            }
+        }
+    }
+
+    private fun alarmPendingIntent(context: Context, reminderId: Long): PendingIntent? {
+        val intent = Intent(context, AlarmReceiver::class.java).setData(android.net.Uri.parse("task://reminder/$reminderId"))
+        return try {
+            PendingIntent.getBroadcast(context, reminderId.toInt(), intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        } catch (_: IllegalArgumentException) { null }
+    }
+
+    fun cancelNotification(context: Context, reminderId: Long) {
+        context.getSystemService(android.app.NotificationManager::class.java).cancel("task", reminderId.toInt())
+    }
+
+    fun post(context: Context, reminderId: Long) {
+        val app = context.app
+        val row = app.db.yiqi.remindersQueries.selectAllReminders().executeAsList().firstOrNull { it._id == reminderId } ?: return
+        val taskRow = app.db.yiqi.tasksQueries.selectTaskById(row.task).executeAsOneOrNull() ?: return
+        if (taskRow.deleted != 0L || taskRow.done != 0L) return
+        val showTitle = app.prefs.getBoolean("show_title", false)
+        val open = PendingIntent.getActivity(
+            context, 0, Intent(context, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val complete = PendingIntent.getBroadcast(
+            context, reminderId.toInt(),
+            Intent(context, AlarmReceiver::class.java).setAction(ACTION_COMPLETE).setData(android.net.Uri.parse("task://reminder/$reminderId")),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val snooze = PendingIntent.getBroadcast(
+            context, reminderId.toInt(),
+            Intent(context, AlarmReceiver::class.java).setAction(ACTION_SNOOZE).setData(android.net.Uri.parse("task://reminder/$reminderId")),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification: Notification = NotificationCompat.Builder(context, App.CHANNEL_REMINDERS)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle("意栖")
+            .setContentText(if (showTitle) taskRow.title else "你有一条提醒")
+            .setContentIntent(open)
+            .addAction(0, "完成", complete)
+            .addAction(0, "延后 10 分钟", snooze)
+            .setAutoCancel(true)
+            .build()
+        context.getSystemService(android.app.NotificationManager::class.java).notify("task", reminderId.toInt(), notification)
+    }
+
+    const val ACTION_COMPLETE = "io.github.wufei.yiqi.COMPLETE"
+    const val ACTION_SNOOZE = "io.github.wufei.yiqi.SNOOZE"
+}
+
+/** 到点广播：发通知；完成 / 延后 / 每日维护。 */
+class AlarmReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val app = context.app
+        when (intent.action) {
+            App.ACTION_DAILY_MAINTENANCE -> {
+                Recurrence.expand(app.db, System.currentTimeMillis())
+                Reminders.rescheduleAll(context)
+            }
+            Reminders.ACTION_COMPLETE -> {
+                val id = reminderId(intent) ?: return
+                val row = app.db.yiqi.remindersQueries.selectAllReminders().executeAsList().firstOrNull { it._id == id } ?: return
+                app.db.yiqi.tasksQueries.markCompleted(System.currentTimeMillis(), System.currentTimeMillis(), row.task)
+                Reminders.cancelNotification(context, id)
+                Reminders.rescheduleAll(context)
+            }
+            Reminders.ACTION_SNOOZE -> {
+                val id = reminderId(intent) ?: return
+                app.db.yiqi.remindersQueries.setSnooze(System.currentTimeMillis() + 10 * 60000L, id)
+                Reminders.cancelNotification(context, id)
+                Reminders.rescheduleAll(context)
+            }
+            else -> {
+                val id = reminderId(intent) ?: return
+                Reminders.post(context, id)
+            }
+        }
+    }
+
+    private fun reminderId(intent: Intent): Long? =
+        intent.data?.lastPathSegment?.toLongOrNull()
+}
+
+/** 开机与更新后恢复未来提醒。 */
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == "android.intent.action.MY_PACKAGE_REPLACED") {
+            val app = context.app
+            Recurrence.expand(app.db, System.currentTimeMillis())
+            Reminders.rescheduleAll(context)
+        }
+    }
+}

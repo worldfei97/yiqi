@@ -27,7 +27,7 @@
 
 ## 迁移路线
 
-见 `docs/roadmap.md`（四阶段路线、第一步验证批、风险清单、同步与账号规划）。当前状态：**阶段 A、B 已完成**（A：三模块骨架 + QuickAdd 26 用例 + 桌面 IME 验证，见 `docs/phase-a.md`；B：Recurrence/Reminds/Backup/schema v12 进 shared，JVM 单测 57/57，仪器层骨架编译通过，见 `docs/phase-b.md`）；下一步阶段 C（Android 端 Compose 重写）。
+见 `docs/roadmap.md`（四阶段路线、第一步验证批、风险清单、同步与账号规划）。当前状态：**阶段 A、B 完成，C 第一批完成**（A：三模块骨架 + QuickAdd 26 用例 + 桌面 IME 验证，`docs/phase-a.md`；B：Recurrence/Reminds/Backup/schema v12 进 shared，JVM 单测 57/57，`docs/phase-b.md`；C 第一批：Android Compose 核心闭环——待办/编辑器/提醒链路/抽屉/日历月视图/记事/设置+回收站，模拟器逐屏验收 + 仪器套件 PASS，defer 清单见 `docs/phase-c.md`）；下一步 C 第二批（样式面板/批量操作/周视图/记事媒体/搜索）。
 
 ## 构建环境（沿用旧工作区，绝对路径引用）
 

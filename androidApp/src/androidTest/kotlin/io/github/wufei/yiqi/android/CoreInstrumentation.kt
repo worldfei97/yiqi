@@ -25,6 +25,11 @@ class CoreInstrumentation : Instrumentation() {
 
     private fun check(ok: Boolean, message: String) { if (!ok) throw AssertionError(message) }
 
+    override fun onCreate(args: Bundle?) {
+        super.onCreate(args)
+        start()
+    }
+
     override fun onStart() {
         val result = Bundle()
         val context: Context = targetContext
@@ -79,7 +84,26 @@ class CoreInstrumentation : Instrumentation() {
             db.yiqi.remindersQueries.setSnooze(now + 10 * 60000, rows[0]._id)
             check(db.yiqi.remindersQueries.selectForTask(t._id).executeAsList()[1].snooze == null, "snooze leaves the other reminder untouched")
 
-            result.putString("result", "PASS: schema v12, month-end, DST, recurring instances, deduplication, completion independence, snooze isolation")
+            // 提醒接收器三分支（真实 app.db 上建临时数据，跑完即清）
+            val appDb = context.app.db
+            val probeNow = System.currentTimeMillis()
+            appDb.yiqi.tasksQueries.insertOneOff("Receiver probe", "", 0, 0, probeNow, probeNow + 3600000, null, null, null, probeNow)
+            val probeId = appDb.yiqi.tasksQueries.selectAllTasks().executeAsList().last()._id
+            Reminds.replace(appDb, probeId, listOf(0))
+            val rid = appDb.yiqi.remindersQueries.selectForTask(probeId).executeAsList().first()._id
+            // post 分支先行（任务未完成才有通知）
+            AlarmReceiver().onReceive(context, android.content.Intent().setData(android.net.Uri.parse("task://reminder/$rid")))
+            val nm = context.getSystemService(android.app.NotificationManager::class.java)
+            check(nm.activeNotifications.any { it.tag == "task" && it.id == rid.toInt() }, "post branch shows notification")
+            AlarmReceiver().onReceive(context, android.content.Intent(Reminders.ACTION_COMPLETE).setData(android.net.Uri.parse("task://reminder/$rid")))
+            check(appDb.yiqi.tasksQueries.selectTaskById(probeId).executeAsOne().done == 1L, "complete action writes done")
+            check(nm.activeNotifications.none { it.tag == "task" && it.id == rid.toInt() }, "complete cancels notification")
+            AlarmReceiver().onReceive(context, android.content.Intent(Reminders.ACTION_SNOOZE).setData(android.net.Uri.parse("task://reminder/$rid")))
+            check(appDb.yiqi.remindersQueries.selectForTask(probeId).executeAsList()[0].snooze!! > probeNow, "snooze action stores snooze")
+            appDb.yiqi.remindersQueries.deleteForTask(probeId)
+            appDb.yiqi.tasksQueries.deleteTaskHard(probeId)
+
+            result.putString("result", "PASS: schema v12, month-end, DST, recurring instances, deduplication, completion independence, snooze isolation, receiver complete/snooze/post")
             finish(Activity.RESULT_OK, result)
         } catch (error: Throwable) {
             result.putString("result", "FAIL: $error")

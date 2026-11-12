@@ -22,7 +22,7 @@ class BackupTest {
 
     private fun seed(): io.github.wufei.yiqi.db.Db {
         val db = memDb()
-        db.yiqi.listsQueries.insertList("Work", 4, 0)
+        db.yiqi.listsQueries.insertList("Work", 4, 0, 1L, null, 0L)
         val listId = db.yiqi.listsQueries.selectListByName("Work").executeAsOne()._id
         db.yiqi.tasksQueries.insertOneOff("往返任务", "", 2, 1, now, now, null, listId, "uuid-1", now)
         db.yiqi.notesQueries.insertNote(null, "便签", "正文", null, now, now, "uuid-n", now)
