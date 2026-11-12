@@ -1,0 +1,23 @@
+CREATE TABLE attachments (
+  _id INTEGER PRIMARY KEY AUTOINCREMENT,
+  note INTEGER NOT NULL,
+  path TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  size INTEGER NOT NULL DEFAULT 0,
+  duration INTEGER NOT NULL DEFAULT 0,
+  sort INTEGER NOT NULL DEFAULT 0,
+  uuid TEXT,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX attachments_note ON attachments(note);
+CREATE UNIQUE INDEX sync_uuid_attachments ON attachments(uuid) WHERE uuid IS NOT NULL;
+
+insertAttachment:
+INSERT INTO attachments (note, path, mime, size, duration, sort) VALUES (?, ?, ?, ?, ?, ?);
+
+selectAllAttachments:
+SELECT * FROM attachments;
+
+deleteForNote:
+DELETE FROM attachments WHERE note = ?;

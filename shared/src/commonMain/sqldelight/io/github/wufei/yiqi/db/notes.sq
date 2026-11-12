@@ -1,0 +1,23 @@
+CREATE TABLE notes (
+  _id INTEGER PRIMARY KEY AUTOINCREMENT,
+  list_id INTEGER,
+  title TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL DEFAULT '',
+  url TEXT,
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  uuid TEXT,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX notes_list ON notes(list_id);
+CREATE INDEX notes_updated ON notes(updated);
+CREATE UNIQUE INDEX sync_uuid_notes ON notes(uuid) WHERE uuid IS NOT NULL;
+
+insertNote:
+INSERT INTO notes (list_id, title, body, url, created, updated, uuid, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+
+selectAllNotes:
+SELECT * FROM notes;

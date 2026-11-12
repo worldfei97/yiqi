@@ -1,0 +1,279 @@
+package io.github.wufei.yiqi.backup
+
+import io.github.wufei.yiqi.db.Attachments
+import io.github.wufei.yiqi.db.Db
+import io.github.wufei.yiqi.db.Lists
+import io.github.wufei.yiqi.db.Notes
+import io.github.wufei.yiqi.db.Reminders
+import io.github.wufei.yiqi.db.Series
+import io.github.wufei.yiqi.db.Subs
+import io.github.wufei.yiqi.db.Tags
+import io.github.wufei.yiqi.db.Tasks
+import kotlinx.datetime.Instant
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.nio.charset.StandardCharsets
+import java.util.Base64
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+import kotlin.time.ExperimentalTime
+
+/**
+ * 完整备份：data.json + 全部被引用的媒体文件（ZIP：`data.json + media/`，`app=yiqi`）。
+ * 旧版 schema 8/9/10/11 的 JSON 仍可读——动态插行，缺的新列（uuid/updated_at/墓碑）落默认值。
+ * 安全副本（pre-import zip）与设置节的落盘是平台层的事，分别由调用方与 settings 节承担。
+ */
+object Backup {
+    const val MIME = "application/zip"
+    const val APP = "yiqi"
+    const val FORMAT = 1L
+    const val SCHEMA = 12L
+    private const val BLOB_PREFIX = "\u0001b64:"
+    private val COLUMN = Regex("[A-Za-z_][A-Za-z0-9_]*")
+    val TABLES = listOf("lists", "series", "tasks", "reminders", "subs", "tags", "notes", "attachments")
+    val CLEAR_ORDER = listOf("attachments", "notes", "reminders", "subs", "tags", "tasks", "series", "lists")
+
+    class Result(val tasks: Int, val notes: Int, val safety: String?, val settings: JsonObject?)
+
+    fun fileName(nowMillis: Long): String {
+        val t = Instant.fromEpochMilliseconds(nowMillis).toLocalDateTime(TimeZone.currentSystemDefault())
+        return "yiqi-backup-" + "%04d%02d%02d-%02d%02d%02d".format(t.year, t.monthNumber, t.dayOfMonth, t.hour, t.minute, t.second) + ".zip"
+    }
+
+    /** 导出。媒体内容经 mediaLoader 注入（平台层负责把附件名读成字节），读不到的条目跳过。 */
+    fun exportTo(output: OutputStream, db: Db, settings: JsonObject? = null, mediaLoader: (String) -> ByteArray? = { null }) {
+        val zip = ZipOutputStream(output)
+        zip.use {
+            zip.putNextEntry(ZipEntry("data.json"))
+            zip.write(snapshot(db, settings).toString().toByteArray(StandardCharsets.UTF_8))
+            zip.closeEntry()
+            val written = HashSet<String>()
+            db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList().forEach { a ->
+                val name = safeName(a.path)
+                if (!written.add(name)) return@forEach
+                val bytes = mediaLoader(name) ?: return@forEach
+                zip.putNextEntry(ZipEntry("media/$name"))
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+            zip.finish()
+        }
+    }
+
+    /** 导入。safety 由调用方先导出一份并传入路径（只作回执，不落盘）。 */
+    fun importFrom(bytes: ByteArray, db: Db, mediaDir: File, safety: String? = null): Result {
+        val payload = parse(bytes)
+        val root = payload.root
+        val app = root.str("app")
+        val format = root.lng("format")
+        if (app != APP || format != FORMAT) throw IllegalArgumentException("不是意栖备份文件")
+        val schema = root.lng("schema") ?: 0L
+        if (schema > SCHEMA) throw IllegalArgumentException("备份来自更新版本（schema $schema）")
+        val tables = (root["tables"] as? JsonObject)
+            ?: throw IllegalArgumentException("备份内容不完整：缺少任务表")
+        if (tables["tasks"] !is JsonArray) throw IllegalArgumentException("备份内容不完整：缺少任务表")
+
+        val staging = File(mediaDir.parentFile, "media-import-" + System.currentTimeMillis())
+        if (!staging.mkdirs()) throw IOException("无法准备媒体导入目录")
+        for ((name, content) in payload.media) {
+            File(staging, safeName(name)).writeBytes(content)
+        }
+
+        var tasks = 0
+        var notes = 0
+        db.yiqi.transaction {
+            CLEAR_ORDER.forEach { table -> db.driver.execute(null, "DELETE FROM $table", 0, null) }
+            for (table in TABLES) {
+                val rows = tables[table] as? JsonArray ?: continue
+                var alive = 0
+                for (row in rows) {
+                    val obj = row.jsonObject
+                    insertRow(db, table, obj)
+                    if ((table == "tasks" || table == "notes") && (obj.lng("deleted") ?: 0L) == 0L) alive++
+                }
+                if (table == "tasks") tasks = alive
+                if (table == "notes") notes = alive
+            }
+            // 旧备份可能带「跟随输入」清单；现在每个清单只服务一种内容
+            db.driver.execute(null, "UPDATE lists SET default_kind=1 WHERE default_kind=0", 0, null)
+        }
+
+        replaceMedia(mediaDir, staging)
+        return Result(tasks, notes, safety, root["settings"] as? JsonObject)
+    }
+
+    private class Payload(val root: JsonObject, val media: MutableMap<String, ByteArray>)
+
+    private fun parse(bytes: ByteArray): Payload {
+        if (bytes.size >= 2 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()) {
+            var json: ByteArray? = null
+            val media = HashMap<String, ByteArray>()
+            ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+                var entry: ZipEntry? = zip.nextEntry
+                while (entry != null) {
+                    if (!entry.isDirectory) {
+                        if (entry.name == "data.json") json = zip.readBytes()
+                        else if (entry.name.startsWith("media/")) {
+                            media[safeName(entry.name.substring(6))] = zip.readBytes()
+                        }
+                    }
+                    zip.closeEntry()
+                    entry = zip.nextEntry
+                }
+            }
+            if (json == null) throw IllegalArgumentException("备份内容不完整：缺少 data.json")
+            return Payload(Json.parseToJsonElement(String(json, StandardCharsets.UTF_8)).jsonObject, media)
+        }
+        return Payload(Json.parseToJsonElement(String(bytes, StandardCharsets.UTF_8)).jsonObject, HashMap())
+    }
+
+    private fun snapshot(db: Db, settings: JsonObject?): JsonObject = buildJsonObject {
+        put("app", APP)
+        put("format", FORMAT)
+        put("schema", SCHEMA)
+        put("exported", System.currentTimeMillis())
+        put("tables", buildJsonObject {
+            put("lists", JsonArray(db.yiqi.listsQueries.selectAllLists().executeAsList().map(::listJson)))
+            put("series", JsonArray(db.yiqi.seriesQueries.selectAllSeries().executeAsList().map(::seriesJson)))
+            put("tasks", JsonArray(db.yiqi.tasksQueries.selectAllTasks().executeAsList().map(::taskJson)))
+            put("reminders", JsonArray(db.yiqi.remindersQueries.selectAllReminders().executeAsList().map(::reminderJson)))
+            put("subs", JsonArray(db.yiqi.subsQueries.selectAllSubs().executeAsList().map(::subJson)))
+            put("tags", JsonArray(db.yiqi.tagsQueries.selectAllTags().executeAsList().map(::tagJson)))
+            put("notes", JsonArray(db.yiqi.notesQueries.selectAllNotes().executeAsList().map(::noteJson)))
+            put("attachments", JsonArray(db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList().map(::attachmentJson)))
+        })
+        if (settings != null) put("settings", settings)
+    }
+
+    private fun listJson(r: Lists): JsonObject = buildJsonObject {
+        put("_id", r._id); put("name", r.name); put("color", r.color); put("icon", r.icon)
+        put("grp", r.grp); put("sort", r.sort); put("pin", r.pin); put("default_kind", r.default_kind)
+        put("uuid", r.uuid); put("deleted", r.deleted); put("updated_at", r.updated_at)
+    }
+
+    private fun seriesJson(r: Series): JsonObject = buildJsonObject {
+        put("_id", r._id); put("title", r.title); put("note", r.note); put("priority", r.priority)
+        put("private", r.private_); put("start", r.start); put("frequency", r.frequency); put("interval", r.interval)
+        put("until_time", r.until_time); put("zone", r.zone); put("notify", r.notify); put("cursor", r.cursor)
+        put("list_id", r.list_id); put("minutes", r.minutes)
+        put("uuid", r.uuid); put("deleted", r.deleted); put("updated_at", r.updated_at)
+    }
+
+    private fun taskJson(r: Tasks): JsonObject = buildJsonObject {
+        put("_id", r._id); put("title", r.title); put("done", r.done); put("created", r.created)
+        put("due", r.due); put("remind", r.remind); put("note", r.note); put("priority", r.priority)
+        put("private", r.private_); put("series", r.series); put("slot", r.slot); put("completed", r.completed)
+        put("list_id", r.list_id); put("end", r.end); put("deleted", r.deleted)
+        put("uuid", r.uuid); put("updated_at", r.updated_at)
+    }
+
+    private fun reminderJson(r: Reminders): JsonObject = buildJsonObject {
+        put("_id", r._id); put("task", r.task); put("minutes", r.minutes); put("snooze", r.snooze)
+        put("uuid", r.uuid); put("updated_at", r.updated_at)
+    }
+
+    private fun subJson(r: Subs): JsonObject = buildJsonObject {
+        put("_id", r._id); put("task", r.task); put("title", r.title); put("done", r.done); put("sort", r.sort)
+        put("uuid", r.uuid); put("updated_at", r.updated_at)
+    }
+
+    private fun tagJson(r: Tags): JsonObject = buildJsonObject {
+        put("_id", r._id); put("task", r.task); put("tag", r.tag)
+        put("uuid", r.uuid); put("updated_at", r.updated_at)
+    }
+
+    private fun noteJson(r: Notes): JsonObject = buildJsonObject {
+        put("_id", r._id); put("list_id", r.list_id); put("title", r.title); put("body", r.body)
+        put("url", r.url); put("created", r.created); put("updated", r.updated); put("deleted", r.deleted)
+        put("uuid", r.uuid); put("updated_at", r.updated_at)
+    }
+
+    private fun attachmentJson(r: Attachments): JsonObject = buildJsonObject {
+        put("_id", r._id); put("note", r.note); put("path", r.path); put("mime", r.mime)
+        put("size", r.size); put("duration", r.duration); put("sort", r.sort)
+        put("uuid", r.uuid); put("updated_at", r.updated_at)
+    }
+
+    /** 动态插行：列集来自 JSON 本身（旧备份缺新列也能进），列名过白名单正则。 */
+    private fun insertRow(db: Db, table: String, row: JsonObject) {
+        val cols = ArrayList<String>(row.size)
+        val values = ArrayList<Any?>(row.size)
+        for ((key, value) in row) {
+            if (!COLUMN.matches(key)) throw IllegalArgumentException("非法列名 $key")
+            cols.add(key)
+            values.add(sqlValue(value))
+        }
+        if (cols.isEmpty()) throw IllegalArgumentException("空行")
+        val sql = StringBuilder("INSERT INTO ").append(table).append(" (")
+            .append(cols.joinToString(",")).append(") VALUES (")
+            .append(cols.joinToString(",") { "?" }).append(")")
+        db.driver.execute(null, sql.toString(), cols.size) {
+            values.forEachIndexed { i, v ->
+                when (v) {
+                    null -> bindString(i, null)
+                    is Long -> bindLong(i, v)
+                    is Double -> bindDouble(i, v)
+                    is String -> bindString(i, v)
+                    is ByteArray -> bindBytes(i, v)
+                    else -> throw IllegalArgumentException("不支持的值类型 " + cols[i])
+                }
+            }
+        }
+    }
+
+    private fun sqlValue(value: JsonElement): Any? = when {
+        value is JsonNull -> null
+        value is JsonPrimitive && value.isString -> {
+            val s = value.content
+            if (s.startsWith(BLOB_PREFIX)) Base64.getDecoder().decode(s.substring(BLOB_PREFIX.length)) else s
+        }
+        value is JsonPrimitive && value.booleanOrNull != null -> if (value.booleanOrNull == true) 1L else 0L
+        value is JsonPrimitive && value.longOrNull != null -> value.longOrNull
+        value is JsonPrimitive && value.doubleOrNull != null -> value.doubleOrNull
+        else -> throw IllegalArgumentException("不支持的值类型")
+    }
+
+    private fun replaceMedia(target: File, staging: File) {
+        deleteRecursively(target)
+        if (staging.renameTo(target)) return
+        if (!target.mkdirs()) throw IOException("无法恢复媒体目录")
+        staging.listFiles()?.forEach { source -> source.copyTo(File(target, source.name), overwrite = true) }
+        deleteRecursively(staging)
+    }
+
+    private fun deleteRecursively(file: File) {
+        if (!file.exists()) return
+        file.listFiles()?.forEach(::deleteRecursively)
+        file.delete()
+    }
+
+    /** 媒体名只留最后一段且限 [A-Za-z0-9._-]，防路径穿越。 */
+    fun safeName(path: String?): String {
+        val name = File(path ?: "").name
+        if (name.isEmpty() || !name.matches(Regex("[A-Za-z0-9._-]+"))) throw IllegalArgumentException("非法媒体文件名")
+        return name
+    }
+
+    private fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
+    private fun JsonObject.lng(key: String): Long? = (this[key] as? JsonPrimitive)?.longOrNull
+}

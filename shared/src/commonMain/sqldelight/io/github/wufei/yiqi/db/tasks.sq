@@ -1,0 +1,52 @@
+CREATE TABLE tasks (
+  _id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  done INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL,
+  due INTEGER,
+  remind INTEGER,
+  note TEXT NOT NULL DEFAULT '',
+  priority INTEGER NOT NULL DEFAULT 0,
+  private INTEGER NOT NULL DEFAULT 0,
+  series INTEGER,
+  slot INTEGER,
+  completed INTEGER,
+  list_id INTEGER,
+  "end" INTEGER,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  -- 同步地基：一次性任务发 uuid；重复实例 uuid 为 NULL，按 (series, slot) 幂等
+  uuid TEXT,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE UNIQUE INDEX task_occurrence ON tasks(series, slot);
+CREATE UNIQUE INDEX sync_uuid_tasks ON tasks(uuid) WHERE uuid IS NOT NULL;
+
+insertInstance:
+INSERT OR IGNORE INTO tasks (title, note, priority, list_id, created, series, slot, due)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+
+selectInstanceId:
+SELECT _id FROM tasks WHERE series = ? AND slot = ?;
+
+insertOneOff:
+INSERT INTO tasks (title, note, priority, private, created, due, "end", list_id, uuid, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+selectAllTasks:
+SELECT * FROM tasks;
+
+markCompleted:
+UPDATE tasks SET done = 1, completed = ?, updated_at = ? WHERE _id = ?;
+
+softDeleteTask:
+UPDATE tasks SET deleted = ?, updated_at = ? WHERE _id = ? AND deleted = 0;
+
+deleteTaskHard:
+DELETE FROM tasks WHERE _id = ?;
+
+countAliveTasks:
+SELECT COUNT(*) FROM tasks WHERE deleted = 0;
+
+countNotDoneAlive:
+SELECT COUNT(*) FROM tasks WHERE done = 0 AND deleted = 0;

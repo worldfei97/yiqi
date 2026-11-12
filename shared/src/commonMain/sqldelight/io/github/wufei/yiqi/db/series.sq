@@ -1,0 +1,35 @@
+CREATE TABLE series (
+  _id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  note TEXT NOT NULL,
+  priority INTEGER NOT NULL,
+  private INTEGER NOT NULL,
+  start INTEGER NOT NULL,
+  frequency INTEGER NOT NULL,
+  interval INTEGER NOT NULL,
+  until_time INTEGER,
+  zone TEXT NOT NULL,
+  notify INTEGER NOT NULL,
+  cursor INTEGER NOT NULL DEFAULT 0,
+  list_id INTEGER,
+  minutes TEXT NOT NULL DEFAULT '',
+  -- 同步地基：规则本身发 uuid；实例不发（按 (series_uuid, slot) 自然键幂等）
+  uuid TEXT,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE UNIQUE INDEX sync_uuid_series ON series(uuid) WHERE uuid IS NOT NULL;
+
+insertSeries:
+INSERT INTO series (title, note, priority, private, start, frequency, interval, until_time, zone, notify, cursor, list_id, minutes)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+selectAllSeries:
+SELECT * FROM series;
+
+updateCursor:
+UPDATE series SET cursor = ? WHERE _id = ?;
+
+tombstoneSeries:
+UPDATE series SET deleted = ?, updated_at = ? WHERE _id = ?;

@@ -1,0 +1,37 @@
+CREATE TABLE reminders (
+  _id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task INTEGER NOT NULL,
+  minutes INTEGER NOT NULL,
+  snooze INTEGER,
+  uuid TEXT,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE UNIQUE INDEX sync_uuid_reminders ON reminders(uuid) WHERE uuid IS NOT NULL;
+
+insertForTask:
+INSERT INTO reminders (task, minutes) VALUES (?, ?);
+
+insertWithUuid:
+INSERT INTO reminders (task, minutes, uuid) VALUES (?, ?, ?);
+
+deleteForTask:
+DELETE FROM reminders WHERE task = ?;
+
+selectForTask:
+SELECT * FROM reminders WHERE task = ? ORDER BY minutes;
+
+selectAllReminders:
+SELECT * FROM reminders;
+
+selectMinutesForTask:
+SELECT minutes FROM reminders WHERE task = ? ORDER BY minutes;
+
+setSnooze:
+UPDATE reminders SET snooze = ? WHERE _id = ?;
+
+countRemindersForSeries:
+SELECT COUNT(*) FROM reminders r JOIN tasks t ON t._id = r.task WHERE t.series = ?;
+
+countOrphans:
+SELECT COUNT(*) FROM reminders r LEFT JOIN tasks t ON t._id = r.task WHERE t._id IS NULL;

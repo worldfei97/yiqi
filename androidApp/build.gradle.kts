@@ -16,6 +16,7 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1"
+        testInstrumentationRunner = "io.github.wufei.yiqi.android.CoreInstrumentation"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -33,4 +34,5 @@ dependencies {
     implementation("org.jetbrains.compose.foundation:foundation:1.9.0")
     implementation("org.jetbrains.compose.material3:material3:1.9.0")
     implementation("androidx.activity:activity-compose:1.9.3")
+    androidTestImplementation("app.cash.sqldelight:android-driver:2.4.1")
 }

@@ -1,0 +1,37 @@
+CREATE TABLE lists (
+  _id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  color INTEGER NOT NULL,
+  icon INTEGER NOT NULL DEFAULT 0,
+  grp TEXT NOT NULL DEFAULT '',
+  sort INTEGER NOT NULL DEFAULT 0,
+  pin INTEGER NOT NULL DEFAULT 0,
+  default_kind INTEGER NOT NULL DEFAULT 0,
+  -- 同步地基：行身份 + LWW 裁决；墓碑扩展（旧版只有 tasks 有软删）
+  uuid TEXT,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE UNIQUE INDEX sync_uuid_lists ON lists(uuid) WHERE uuid IS NOT NULL;
+
+insertList:
+INSERT INTO lists (name, color, icon) VALUES (?, ?, ?);
+
+selectListByName:
+SELECT * FROM lists WHERE name = ?;
+
+selectAllLists:
+SELECT * FROM lists;
+
+tombstoneList:
+UPDATE lists SET deleted = ?, updated_at = ? WHERE _id = ?;
+
+unassignTasks:
+UPDATE tasks SET list_id = NULL, updated_at = ? WHERE list_id = ?;
+
+countAliveInList:
+SELECT COUNT(*) FROM tasks WHERE list_id = ? AND deleted = 0;
+
+countInbox:
+SELECT COUNT(*) FROM tasks WHERE list_id IS NULL AND deleted = 0;
