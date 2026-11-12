@@ -27,13 +27,14 @@
 
 ## 迁移路线
 
-见 `docs/roadmap.md`（四阶段路线、第一步验证批、风险清单、同步与账号规划）。当前状态：未开工，仓库只有文档。
+见 `docs/roadmap.md`（四阶段路线、第一步验证批、风险清单、同步与账号规划）。当前状态：**阶段 A 已完成**（2026-11-13：三模块骨架 + QuickAdd 26 用例全绿 + 桌面中文 IME 验证通过，记录与踩坑见 `docs/phase-a.md`）；下一步阶段 B（shared 补齐）。
 
 ## 构建环境（沿用旧工作区，绝对路径引用）
 
 - JDK 17：`C:\Program Files\Eclipse Adoptium\jdk-17.0.20.101-hotspot\`
 - Android SDK：`F:\01-Program\TickTick\.android-sdk`（platform-tools / emulator / build-tools 35 齐全；择机可挪到中立位置如 `F:\20_projects\tools`，挪了记得改这里）
 - 离线 Gradle：`F:\01-Program\TickTick\.tools\gradle-8.9\bin\gradle.bat`，配 `GRADLE_USER_HOME=F:\01-Program\TickTick\.gradle-user` 可完全离线构建
+- 本仓库构建在上述命令后加 `-p "F:\20_projects\yiqi"`；版本组合 Kotlin 2.2.21 / CMP 1.9.0 / AGP 8.7.3 / material3 1.9.0，KMP 依赖已一次性入 `.gradle-user` 缓存，恒可 `--offline`（版本坑见 `docs/phase-a.md`）
 - 模拟器：AVD「ReminderTest」（Android 15），emulator 在 SDK 目录内
 - 构建命令一律 `--offline`（依赖已在 .gradle-user 缓存）
 
