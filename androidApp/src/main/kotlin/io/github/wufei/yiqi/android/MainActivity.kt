@@ -74,12 +74,17 @@ import java.util.UUID
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { Root() }
+        val quickAdd = intent.getBooleanExtra(EXTRA_QUICK_ADD, false)
+        setContent { Root(quickAdd) }
+    }
+
+    companion object {
+        const val EXTRA_QUICK_ADD = "io.github.wufei.yiqi.QUICK_ADD"
     }
 }
 
 @Composable
-fun Root() {
+fun Root(quickAdd: Boolean = false) {
     val app = LocalContext.current.app
     var dataVersion by remember { mutableIntStateOf(0) }
     val dark = when (app.prefs.getInt("theme_mode", 0)) {
@@ -87,8 +92,9 @@ fun Root() {
         2 -> true
         else -> isSystemInDarkTheme()
     }
-    MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
-        MainScaffold(dark, dataVersion) { dataVersion++ }
+    Pal.applyAccent(app.prefs.getInt("accent", 0), dark)
+    MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = Pal.accent) else lightColorScheme(primary = Pal.accent)) {
+        MainScaffold(dark, dataVersion, quickAdd) { dataVersion++ }
     }
     NotificationPermission()
 }
@@ -108,9 +114,10 @@ private fun NotificationPermission() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MainScaffold(dark: Boolean, dataVersion: Int, bump: () -> Unit) {
+fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, bump: () -> Unit) {
     val app = LocalContext.current.app
     var tab by remember { mutableIntStateOf(0) } // 0 待办 1 记事 2 日历
+    var focusSignal by remember { mutableIntStateOf(if (quickAdd) 1 else 0) }
     var listKey by remember { mutableStateOf("inbox") }
     var editorTaskId by remember { mutableStateOf<Long?>(null) } // -1 = 新建
     var editorPrefillDue by remember { mutableStateOf<Long?>(null) }
@@ -137,6 +144,14 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, bump: () -> Unit) {
         app.db.yiqi.listsQueries.selectAllLists().executeAsList().filter { it.deleted == 0L }
     }
     val inboxCount = remember(dataVersion) { app.db.yiqi.listsQueries.countInbox().executeAsOne() }
+    val todoSorted = lists.filter { it.default_kind == 1L }.sortedWith(compareByDescending<io.github.wufei.yiqi.db.Lists> { it.pin }.thenBy { it.sort })
+    val noteSorted = lists.filter { it.default_kind == 2L }.sortedWith(compareByDescending<io.github.wufei.yiqi.db.Lists> { it.pin }.thenBy { it.sort })
+    var menuList by remember { mutableStateOf<io.github.wufei.yiqi.db.Lists?>(null) }
+    fun persistSort(ids: List<Long>) {
+        val now = System.currentTimeMillis()
+        ids.forEachIndexed { i, id -> app.db.yiqi.listsQueries.setListSort(i.toLong(), now, id) }
+        bump()
+    }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -157,25 +172,19 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, bump: () -> Unit) {
                     )
                 }
                 HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-                lists.filter { it.default_kind == 1L }.forEach { l ->
-                    NavigationDrawerItem(
-                        icon = { Box(Modifier.size(12.dp).background(Pal.paint(Color(l.color.toInt()), dark), CircleShape)) },
-                        label = { Text(l.name) },
-                        selected = listKey == "list:${l._id}" && tab == 0,
-                        onClick = { open("list:${l._id}"); tab = 0; scope.launch { drawerState.close() } },
-                        modifier = Modifier.padding(horizontal = 8.dp),
-                    )
-                }
+                DraggableListSection(
+                    lists = todoSorted, selectedKey = if (tab == 0) listKey else "", keyPrefix = "list:", dark = dark,
+                    onSelect = { open(it); tab = 0; scope.launch { drawerState.close() } },
+                    onMenu = { menuList = it },
+                    onReorder = { persistSort(it) },
+                )
                 Text("记事清单", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
-                lists.filter { it.default_kind == 2L }.forEach { l ->
-                    NavigationDrawerItem(
-                        icon = { Box(Modifier.size(12.dp).background(Pal.paint(Color(l.color.toInt()), dark), CircleShape)) },
-                        label = { Text(l.name) },
-                        selected = listKey == "note:${l._id}" && tab == 1,
-                        onClick = { open("note:${l._id}"); tab = 1; scope.launch { drawerState.close() } },
-                        modifier = Modifier.padding(horizontal = 8.dp),
-                    )
-                }
+                DraggableListSection(
+                    lists = noteSorted, selectedKey = if (tab == 1) listKey else "", keyPrefix = "note:", dark = dark,
+                    onSelect = { open(it); tab = 1; scope.launch { drawerState.close() } },
+                    onMenu = { menuList = it },
+                    onReorder = { persistSort(it) },
+                )
                 Spacer(Modifier.weight(1f))
                 IconButton(onClick = { showSettings = true; scope.launch { drawerState.close() } }, modifier = Modifier.padding(start = 8.dp)) {
                     Icon(Icons.Filled.Settings, "设置")
@@ -202,7 +211,7 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, bump: () -> Unit) {
                     showSettings -> SettingsScreen(dark, dataVersion, onBump = bump, onOpenTrash = { showSettings = false; showTrash = true }, onClose = { showSettings = false })
                     showTrash -> TrashScreen(dataVersion, onBump = bump, onClose = { showTrash = false; showSettings = true })
                     tab == 0 -> TasksScreen(
-                        dark, listKey, dataVersion, drawerState,
+                        dark, listKey, dataVersion, drawerState, focusSignal,
                         onBump = bump,
                         onOpenSettings = { showSettings = true },
                         onOpenList = { open(it) },
@@ -230,6 +239,9 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, bump: () -> Unit) {
     }
     if (showNewList) {
         NewListDialog(onCreated = { bump(); showNewList = false }, onDismiss = { showNewList = false })
+    }
+    menuList?.let { l ->
+        ListMenuDialog(l, onDismiss = { menuList = null }, onBump = bump)
     }
 }
 

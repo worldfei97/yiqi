@@ -27,7 +27,7 @@
 
 ## 迁移路线
 
-见 `docs/roadmap.md`（四阶段路线、第一步验证批、风险清单、同步与账号规划）。当前状态：**A、B 完成；C 第一批完成（Android 核心闭环，模拟器验收）；D 前两批完成（托盘+Toast 验证解除风险 #2；三 pane 应用 + ReminderScanner 上提 shared + MSI 打包 77MB）**——各批记录与 defer 清单见 `docs/phase-a.md` / `phase-b.md` / `phase-c.md` / `phase-d.md`。下一步：C 第二批（样式面板/批量操作/周视图/记事媒体/搜索）与 D-3（MSI 安装版人工验收提醒触发/清单管理 UI/开机自启）交错推进。
+见 `docs/roadmap.md`（四阶段路线、第一步验证批、风险清单、同步与账号规划）。当前状态：**A、B、C、D 四阶段全部完成**（C 第二批同日清零 defer：样式面板/置顶/拖排/批量/折叠/搜索/周日时间轴/记事媒体/强调色/图标/记一笔/备份 SAF 端到端/开机恢复；D-3 清单管理/开机自启/全局热键，MSI 74.3MB）——各批记录见 `docs/phase-a.md` / `phase-b.md` / `phase-c.md` / `phase-d.md`。下一步：同步与账号（roadmap 后置能力），以及后台冻结场景提醒兜底（WorkManager/前台服务）评估，见 `docs/phase-c.md` 已知问题 #1。
 
 ## 构建环境（沿用旧工作区，绝对路径引用）
 

@@ -50,6 +50,9 @@ object Reminders {
         context.getSystemService(android.app.NotificationManager::class.java).cancel("task", reminderId.toInt())
     }
 
+    /** 通知正文只由全局开关决定（旧版语义）；抽纯函数供仪器断言两分支。 */
+    fun bodyText(showTitle: Boolean, title: String): String = if (showTitle) title else "你有一条提醒"
+
     fun post(context: Context, reminderId: Long) {
         val app = context.app
         val row = app.db.yiqi.remindersQueries.selectAllReminders().executeAsList().firstOrNull { it._id == reminderId } ?: return
@@ -73,7 +76,7 @@ object Reminders {
         val notification: Notification = NotificationCompat.Builder(context, App.CHANNEL_REMINDERS)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle("意栖")
-            .setContentText(if (showTitle) taskRow.title else "你有一条提醒")
+            .setContentText(bodyText(showTitle, taskRow.title))
             .setContentIntent(open)
             .addAction(0, "完成", complete)
             .addAction(0, "延后 10 分钟", snooze)

@@ -21,3 +21,9 @@ SELECT * FROM attachments;
 
 deleteForNote:
 DELETE FROM attachments WHERE note = ?;
+
+selectForNote:
+SELECT * FROM attachments WHERE note = ? ORDER BY sort;
+
+deleteAttachment:
+DELETE FROM attachments WHERE _id = ?;

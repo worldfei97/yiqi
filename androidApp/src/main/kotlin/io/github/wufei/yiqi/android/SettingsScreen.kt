@@ -52,6 +52,7 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
     val context = LocalContext.current
     val app = context.app
     var showTheme by remember { mutableStateOf(false) }
+    var showAccent by remember { mutableStateOf(false) }
     var importResult by remember { mutableStateOf<String?>(null) }
 
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
@@ -108,6 +109,12 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                 Text(themeName(app.prefs.getInt("theme_mode", 0)), color = MaterialTheme.colorScheme.outline)
             }
             HorizontalDivider()
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { showAccent = true }.padding(vertical = 14.dp)) {
+                Text("强调色")
+                Spacer(Modifier.weight(1f))
+                Text(accentName(app.prefs.getInt("accent", 0)), color = MaterialTheme.colorScheme.outline)
+            }
+            HorizontalDivider()
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                 Column(Modifier.weight(1f)) {
                     Text("通知显示任务标题")
@@ -157,6 +164,27 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
             confirmButton = {},
         )
     }
+    if (showAccent) {
+        AlertDialog(
+            onDismissRequest = { showAccent = false },
+            title = { Text("强调色") },
+            text = {
+                Column {
+                    listOf(0 to "蓝色", 1 to "绿色", 2 to "紫色", 3 to "青色").forEach { (v, name) ->
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable {
+                            app.prefs.edit().putInt("accent", v).apply()
+                            showAccent = false
+                            onBump()
+                        }) {
+                            RadioButton(app.prefs.getInt("accent", 0) == v, onClick = null)
+                            Text(name)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+        )
+    }
     importResult?.let { msg ->
         AlertDialog(
             onDismissRequest = { importResult = null },
@@ -170,6 +198,13 @@ private fun themeName(mode: Int) = when (mode) {
     1 -> "浅色"
     2 -> "深色"
     else -> "跟随系统"
+}
+
+private fun accentName(index: Int) = when (index) {
+    1 -> "绿色"
+    2 -> "紫色"
+    3 -> "青色"
+    else -> "蓝色"
 }
 
 /** 回收站：任务与记事的软删行，恢复或永久删除；「清空」连附件媒体一起清。 */
@@ -186,6 +221,10 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
             actions = {
                 TextButton(onClick = {
                     val now = System.currentTimeMillis()
+                    val deletedNoteIds = app.db.yiqi.notesQueries.selectAllNotes().executeAsList().filter { it.deleted != 0L }.map { it._id }
+                    app.db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
+                        .filter { it.note in deletedNoteIds }
+                        .forEach { java.io.File(app.mediaDir, it.path).delete() }
                     app.db.yiqi.tasksQueries.deleteOrphanReminders()
                     app.db.yiqi.tasksQueries.deleteOrphanSubs()
                     app.db.yiqi.tasksQueries.deleteOrphanTags()

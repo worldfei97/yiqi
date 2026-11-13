@@ -1,5 +1,8 @@
 package io.github.wufei.yiqi.android
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 
 /** 优先级三档与清单常用色，日历/待办/抽屉共用同一份色表（Pal 的职责）。 */
@@ -8,7 +11,14 @@ object Pal {
     val priorityMid = Color(0xFFF08C00)
     val priorityHigh = Color(0xFFE03131)
     val danger = Color(0xFFE03131)
-    val accent = Color(0xFF4778EB)
+    var accent by mutableStateOf(Color(0xFF4778EB))
+
+    /** 强调色四档（蓝/绿/紫/青）；优先级三色不随皮肤变（一个颜色一个含义）。 */
+    val accentPresets = listOf(Color(0xFF4778EB), Color(0xFF3FAE7A), Color(0xFF9B51E0), Color(0xFF2D9CDB))
+    val accentPresetsDark = listOf(Color(0xFF7BA1F7), Color(0xFF6FCF97), Color(0xFFBB86FC), Color(0xFF56CCF2))
+    fun applyAccent(index: Int, dark: Boolean) {
+        accent = (if (dark) accentPresetsDark else accentPresets)[index.coerceIn(0, 3)]
+    }
 
     fun priority(p: Long): Color = when (p) {
         2L -> priorityMid

@@ -57,6 +57,12 @@ UPDATE tasks SET title = ?, note = ?, priority = ?, due = ?, "end" = ?, list_id 
 restoreTask:
 UPDATE tasks SET deleted = 0, updated_at = ? WHERE _id = ?;
 
+setTaskList:
+UPDATE tasks SET list_id = ?, updated_at = ? WHERE _id = ?;
+
+setTaskDue:
+UPDATE tasks SET due = ?, "end" = ?, updated_at = ? WHERE _id = ?;
+
 -- 停止重复：整组未完成实例进回收站
 softDeleteFutureInstances:
 UPDATE tasks SET deleted = ?, updated_at = ? WHERE series = ? AND deleted = 0 AND done = 0;

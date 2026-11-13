@@ -59,6 +59,7 @@ fun CalendarScreen(dataVersion: Int, onBump: () -> Unit, onEdit: (Long, Long?) -
     var year by remember { mutableIntStateOf(today.year) }
     var month by remember { mutableIntStateOf(today.monthNumber) }
     var selected by remember { mutableStateOf(today) }
+    var mode by remember { mutableIntStateOf(0) } // 0 月 1 周 2 日
 
     val tasks = remember(dataVersion) { app.db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L } }
     val byDay = remember(tasks) {
@@ -75,16 +76,38 @@ fun CalendarScreen(dataVersion: Int, onBump: () -> Unit, onEdit: (Long, Long?) -
         Column(Modifier.fillMaxSize().padding(pad)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = {
-                    month -= 1
-                    if (month == 0) { month = 12; year -= 1 }
+                    when (mode) {
+                        0 -> { month -= 1; if (month == 0) { month = 12; year -= 1 } }
+                        1 -> selected = selected.minus(DatePeriod(days = 7))
+                        else -> selected = selected.minus(DatePeriod(days = 1))
+                    }
                 }) { Text("‹") }
-                Text("$year 年 $month 月", modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
+                Text(
+                    when (mode) {
+                        0 -> "$year 年 $month 月"
+                        1 -> {
+                            val ws = selected.minus(DatePeriod(days = selected.dayOfWeek.ordinal))
+                            "${ws.monthNumber}月${ws.dayOfMonth}日 起一周"
+                        }
+                        else -> Ui.dateHead(selected.atStartOfDayIn(Ui.zone).toEpochMilliseconds())
+                    },
+                    modifier = Modifier.weight(1f), textAlign = TextAlign.Center,
+                )
                 TextButton(onClick = {
-                    month += 1
-                    if (month == 13) { month = 1; year += 1 }
+                    when (mode) {
+                        0 -> { month += 1; if (month == 13) { month = 1; year += 1 } }
+                        1 -> selected = selected.plus(DatePeriod(days = 7))
+                        else -> selected = selected.plus(DatePeriod(days = 1))
+                    }
                 }) { Text("›") }
                 TextButton(onClick = { year = today.year; month = today.monthNumber; selected = today }) { Text("今天") }
             }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                listOf(0 to "月", 1 to "周", 2 to "日").forEach { (m, name) ->
+                    TextButton(onClick = { mode = m }) { Text(name, color = if (mode == m) Pal.accent else MaterialTheme.colorScheme.outline) }
+                }
+            }
+            if (mode == 0) {
             val first = LocalDate(year, month, 1)
             val gridStart = first.minus(DatePeriod(days = first.dayOfWeek.ordinal))
             val cells = remember(year, month) {
@@ -154,6 +177,13 @@ fun CalendarScreen(dataVersion: Int, onBump: () -> Unit, onEdit: (Long, Long?) -
                     item { Text("这一天还没有任务", color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(24.dp)) }
                 }
                 item { Spacer(Modifier.height(64.dp)) }
+            }
+            }
+            if (mode == 1) {
+                WeekView(selected.minus(DatePeriod(days = selected.dayOfWeek.ordinal)), tasks) { onEdit(it, null) }
+            }
+            if (mode == 2) {
+                DayView(selected, tasks) { onEdit(it, null) }
             }
         }
     }

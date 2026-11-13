@@ -36,6 +36,15 @@ UPDATE lists SET name = ?, updated_at = ? WHERE _id = ?;
 setListColor:
 UPDATE lists SET color = ? WHERE _id = ?;
 
+setListIcon:
+UPDATE lists SET icon = ?, updated_at = ? WHERE _id = ?;
+
+setListPin:
+UPDATE lists SET pin = ?, updated_at = ? WHERE _id = ?;
+
+setListSort:
+UPDATE lists SET sort = ?, updated_at = ? WHERE _id = ?;
+
 countAliveInList:
 SELECT COUNT(*) FROM tasks WHERE list_id = ? AND deleted = 0;
 

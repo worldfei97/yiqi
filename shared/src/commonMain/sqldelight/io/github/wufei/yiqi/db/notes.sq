@@ -28,6 +28,9 @@ UPDATE notes SET deleted = ?, updated_at = ? WHERE _id = ?;
 restoreNote:
 UPDATE notes SET deleted = 0, updated_at = ? WHERE _id = ?;
 
+unassignNotes:
+UPDATE notes SET list_id = NULL, updated_at = ? WHERE list_id = ?;
+
 purgeDeletedNotes:
 DELETE FROM notes WHERE deleted <> 0;
 

@@ -1,6 +1,6 @@
-# 阶段 C · Android 端 Compose 重写（第一批）
+# 阶段 C · Android 端 Compose 重写
 
-2026-11-13。第一批交付**核心闭环**：待办页 → 编辑器 → 提醒链路 → 抽屉清单 → 日历月视图 → 记事 → 设置/回收站。全部在模拟器（AVD ReminderTest，Android 15）实机驱动验收，仪器套件 PASS。
+2026-11-13。第一批交付**核心闭环**：待办页 → 编辑器 → 提醒链路 → 抽屉清单 → 日历月视图 → 记事 → 设置/回收站。全部在模拟器（AVD ReminderTest，Android 15）实机驱动验收，仪器套件 PASS。同日第二批交付**功能对齐**（见文末），第一批 defer 清单全部清零。
 
 ## 第一批已验收（对照 legacy.md「已实现」清单）
 
@@ -60,3 +60,30 @@ adb install -r androidApp/build/outputs/apk/androidTest/debug/androidApp-debug-a
 adb shell am force-stop io.github.wufei.yiqi
 adb shell am instrument -w io.github.wufei.yiqi.test/io.github.wufei.yiqi.android.CoreInstrumentation
 ```
+
+## 第二批已验收（2026-11-13 同日，第一批 defer 清零）
+
+| 项 | 状态 | 验收证据（项目根 c2-*.png） |
+|---|---|---|
+| 清单样式面板 | ✅ | c2-style/c2-icons：颜色页 8 预设 + HSV 色圈 + 明度滑条 + hex 输入；图标页 20 图标网格；确认后抽屉行即变绿星（c2-styled），落库持久 |
+| 置顶 / 拖动排序 | ✅ | c2-pin「置顶」标签；c2-drag 拖柄下移一行交换，关抽屉重开顺序保持（sort 落库） |
+| 批量操作 / 折叠 / 搜索 | ✅ | c2-batch 长按多选 + 底栏 全选/改期/移动/完成/删除；c2-collapse 逾期组折叠箭头翻向；c2-search 标题搜索扁平排序（第一批会话已验） |
+| 周视图 / 日时间轴 | ✅ | c2-week2 周七列 12/25 列 15:00 色块；c2-day2 日视图小时网格 + 自动滚到首任务前一小时 + 块内标题 |
+| 记事媒体附件 | ✅ | c2-note 编辑页 jpg/m4a/mp4 三附件行；SAF 选图/选视频（Downloads）、录音权限弹窗→停止→落附件；m4a  MediaPlayer 播放、mp4 FileProvider 跳 Photos 播放；c2-notecard 卡片元信息「1 张图片 · 1 段视频 · 1 段录音」 |
+| 强调色 / 启动图标 / 记一笔 | ✅ | c2-accent2/3 四档对话框、持久化、**不重启即时换色**；c2-shortcut 长按桌面图标出「记一笔」；c2-quickadd 快捷方式直达快速添加聚焦 |
+| 备份 SAF 端到端 | ✅ | 导出→系统保存框 Downloads/yiqi-backup.zip（66.5KB）→「已导出」；导入→选同包→「已导入 5 条任务、2 条记事」+ 导入前安全副本路径 |
+| 开机恢复 | ✅ | `adb reboot` 后 BOOT_COMPLETED 投递 BootReceiver（dumpsys broadcasts +34s），DAILY_MAINTENANCE 与 12/25 提醒闹钟重建（dumpsys alarm） |
+| 通知标题分支 | ✅ | 仪器套件新增双分支断言（show_title 开/关 → EXTRA_TEXT 标题/「你有一条提醒」）PASS |
+
+### 第二批修掉的三个真 bug
+
+1. **拖动排序手势中途死亡**：行循环无 `key(id)`，交换后组合槽位移导致 `pointerInput` 协程重启，`onDragEnd` 永不触发→不落库。修：`key(id)` 包裹行；阈值改用 `LocalDensity` 换算的像素行高（原来拿 dp 数比像素）。
+2. **日视图打开在 0:00 且无小时刻度**：15:00 的块在首屏外，整屏空白。修：`DayView` 自动滚到首任务前一小时（无任务 8:00），`DayTimeline` 日视图加 24 条小时线 + 刻度。
+3. **强调色不即时生效**：`Pal.accent` 是普通 var，Compose 不订阅。修：改 `mutableStateOf` 支撑，设置页 bump 后全 UI 即时换色。
+
+### 环境结论（补充）
+
+- 模拟器上已装包是 **debug 签名**：覆盖安装用 `assembleDebug`；拿旧工作区 yiqi.keystore 签 release 会 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`。release+keystore 纪律针对真机旧数据迁移场景。
+- `adb reboot` 曾使 swiftshader 模拟器进程段错误（exit 139）——重启模拟器即可，guest 数据不丢；BootReceiver 验收以冷启动为准。
+- `adb shell input text` 不支持中文（本镜像 NPE）；中文输入验收改用既有数据或 ASCII。DocumentsUI 的 Recent 不索引 adb push 的文件，走 Show roots → Downloads。
+- 新增文件：`ListStyle.kt`（色圈/图标面板）、`ListMenu.kt`（清单菜单 + 可拖抽屉区块）、`CalendarTimeline.kt`（重叠分列 + 周/日时间轴）。
