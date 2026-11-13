@@ -45,6 +45,7 @@
 - 业务层测试放 shared 的 JVM 单测（旧项目 QuickAdd 25 用例、Recurrence 月末/DST 用例全部平移过来），毫秒级跑，不依赖模拟器。
 - 仪器测试流程：主包用 `yiqi.keystore` 出 release 覆盖安装保数据（debug 包对 release 机器会 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`）；测试 APK 用同一密钥重签（apksigner）后 `am instrument`。**不要用 AGP 的 connected 任务——它会卸载重装清数据。**
 - adb 脚本一律带 `MSYS_NO_PATHCONV=1`（Git Bash 会改写 /sdcard 路径）；`uiautomator dump` 要等转场动画结束，过渡帧里只有半个界面。
+- 验收截图只在验收当时用，不入仓（`.gitignore` 挡住根目录与 docs 下的 png）；文档里出现的截图文件名仅作记录标识，不是可打开的附件。
 - 完整踩坑记录见 `docs/legacy.md`（历届「已执行的验证」条目里的踩坑段）。
 
 ## 与旧仓库的关系

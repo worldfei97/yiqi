@@ -75,6 +75,8 @@ WIX_PATH="F:\20_projects\tools\wix3" JAVA_TOOL_OPTIONS="-Dcompose.desktop.applic
 
 交付：**清单管理 UI + 开机自启 + 全局快捷键 + 修复打包版启动崩溃**，MSI 重打 74.3MB。
 
+d3-* 截图是验收当时的临时产物、已不入仓，下表里的文件名仅作记录标识。
+
 | 项 | 结果 | 证据 |
 |---|---|---|
 | 清单管理（重命名/删除，删除回落收集箱） | ✅ | 侧栏「管理清单」入口；建 TestList→改名 Renamed→删除，任务回落收集箱「无日期」组，截图链 d3-created/renamed/delconfirm/fallback3 |

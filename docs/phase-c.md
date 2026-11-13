@@ -63,7 +63,7 @@ adb shell am instrument -w io.github.wufei.yiqi.test/io.github.wufei.yiqi.androi
 
 ## 第二批已验收（2026-11-13 同日，第一批 defer 清零）
 
-| 项 | 状态 | 验收证据（项目根 c2-*.png） |
+| 项 | 状态 | 验收证据（c2-* 截图已不入仓，文件名仅作记录标识） |
 |---|---|---|
 | 清单样式面板 | ✅ | c2-style/c2-icons：颜色页 8 预设 + HSV 色圈 + 明度滑条 + hex 输入；图标页 20 图标网格；确认后抽屉行即变绿星（c2-styled），落库持久 |
 | 置顶 / 拖动排序 | ✅ | c2-pin「置顶」标签；c2-drag 拖柄下移一行交换，关抽屉重开顺序保持（sort 落库） |

@@ -4,3 +4,7 @@ build/
 .idea/
 *.iml
 local.properties
+
+# 验收截图不入仓；res 下的 png 资源仍可跟踪
+/*.png
+docs/**/*.png
