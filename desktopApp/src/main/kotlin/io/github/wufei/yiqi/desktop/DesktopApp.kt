@@ -1,6 +1,10 @@
 package io.github.wufei.yiqi.desktop
 
 import androidx.compose.runtime.mutableStateOf
+import com.sun.jna.platform.win32.Advapi32Util
+import com.sun.jna.platform.win32.User32
+import com.sun.jna.platform.win32.WinReg
+import com.sun.jna.platform.win32.WinUser
 import dorkbox.notify.Notify
 import dorkbox.systemTray.MenuItem
 import dorkbox.systemTray.SystemTray
@@ -34,6 +38,10 @@ object DesktopApp {
     private val prefs = Properties()
     var showWindow: () -> Unit = {}
 
+    /** 全局快捷键触发时 bump：界面切到收集箱并聚焦快速添加（对应旧版「记一笔」）。 */
+    val quickAddSignal = mutableStateOf(0L)
+    var onHotkey: () -> Unit = {}
+
     fun init() {
         val dbFile = File(dataDir, "tasks.db")
         val isNew = !dbFile.exists()
@@ -43,6 +51,7 @@ object DesktopApp {
         prefsFile().takeIf { it.exists() }?.inputStream()?.use { prefs.load(it) }
         Recurrence.expand(db, System.currentTimeMillis())
         startTray()
+        startHotkey()
         scheduler.scheduleAtFixedRate({ runCatching { checkReminders() } }, 10, 15, TimeUnit.SECONDS)
     }
 
@@ -105,4 +114,51 @@ object DesktopApp {
             exitProcess(0)
         })
     }
+
+    /**
+     * 全局快捷键 Ctrl+Alt+Y：RegisterHotKey 绑定到本线程，GetMessage 泵收 WM_HOTKEY。
+     * 注册与取消息必须同线程；触发后回 EDT 唤起窗口 + 聚焦快速添加。
+     */
+    private fun startHotkey() {
+        val t = Thread {
+            val u = User32.INSTANCE
+            if (!u.RegisterHotKey(null, HOTKEY_ID, WinUser.MOD_CONTROL or WinUser.MOD_ALT, VK_Y)) {
+                System.err.println("yiqi: RegisterHotKey 失败（Ctrl+Alt+Y 可能被占用）")
+                return@Thread
+            }
+            val msg = WinUser.MSG()
+            while (true) {
+                val r = u.GetMessage(msg, null, 0, 0)
+                if (r <= 0) break
+                if (msg.message == WinUser.WM_HOTKEY) SwingUtilities.invokeLater { onHotkey() }
+            }
+            u.UnregisterHotKey(null, HOTKEY_ID)
+        }
+        t.isDaemon = true
+        t.name = "yiqi-hotkey"
+        t.start()
+    }
+
+    /** 安装版启动器 exe 路径；从 Gradle/IDE 跑（java.exe）时返回 null，开机自启不适用。 */
+    fun launcherPath(): String? {
+        val cmd = ProcessHandle.current().info().command().orElse(null) ?: return null
+        val n = File(cmd).name.lowercase()
+        return if (n == "java.exe" || n == "javaw.exe") null else cmd
+    }
+
+    fun autostartEnabled(): Boolean = runCatching {
+        Advapi32Util.registryGetStringValue(WinReg.HKEY_CURRENT_USER, RUN_KEY, "yiqi")
+    }.isSuccess
+
+    fun setAutostart(enable: Boolean): Boolean {
+        val exe = launcherPath() ?: return false
+        return runCatching {
+            if (enable) Advapi32Util.registrySetStringValue(WinReg.HKEY_CURRENT_USER, RUN_KEY, "yiqi", "\"$exe\"")
+            else Advapi32Util.registryDeleteValue(WinReg.HKEY_CURRENT_USER, RUN_KEY, "yiqi")
+        }.isSuccess
+    }
 }
+
+private const val RUN_KEY = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+private const val HOTKEY_ID = 1
+private const val VK_Y = 0x59

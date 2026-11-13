@@ -19,6 +19,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.8.1")
     implementation("com.dorkbox:Notify:4.5")
     implementation("com.dorkbox:SystemTray:4.4")
+    implementation("net.java.dev.jna:jna-platform-jpms:5.13.0")
     implementation("org.jetbrains.compose.foundation:foundation:1.9.0")
 }
 
@@ -29,5 +30,23 @@ compose.desktop.application {
         packageName = "yiqi"
         packageVersion = "0.1.0"
         vendor = "wufei"
+    }
+}
+
+// 插件 1.9.0 的 jlink 模块写死为 base/desktop/logging/crypto.ec，缺 java.sql 会让
+// SQLDelight JDBC 在打包版启动即 NoClassDefFoundError；modules 属性不生效，故在任务后重链补模块。
+tasks.matching { it.name == "createRuntimeImage" }.configureEach {
+    doLast {
+        val out = layout.buildDirectory.dir("compose/tmp/main/runtime").get().asFile
+        val jlink = File(System.getProperty("java.home"), "bin/jlink.exe")
+        delete(out)
+        exec {
+            commandLine(
+                jlink.absolutePath,
+                "--add-modules", "java.base,java.desktop,java.logging,java.sql,java.naming,java.management,jdk.crypto.ec,jdk.unsupported",
+                "--strip-debug", "--no-header-files", "--no-man-pages", "--strip-native-commands",
+                "--output", out.absolutePath,
+            )
+        }
     }
 }

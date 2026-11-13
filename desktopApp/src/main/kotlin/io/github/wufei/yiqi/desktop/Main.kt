@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -53,6 +54,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.style.TextDecoration
@@ -69,6 +72,7 @@ import io.github.wufei.yiqi.core.Recurrence
 import io.github.wufei.yiqi.core.Reminds
 import io.github.wufei.yiqi.core.TaskGrouper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.swing.Swing
 import kotlinx.datetime.LocalDate
@@ -108,6 +112,10 @@ fun main() = application {
     var visible by remember { mutableStateOf(true) }
     var exitRequested by remember { mutableStateOf(false) }
     DesktopApp.showWindow = { visible = true }
+    DesktopApp.onHotkey = {
+        visible = true
+        DesktopApp.quickAddSignal.value = DesktopApp.quickAddSignal.value + 1
+    }
     if (exitRequested) exitApplication()
     Window(
         visible = visible,
@@ -130,6 +138,12 @@ fun MainRoot() {
         var noteEditing by remember { mutableStateOf<Long?>(null) } // -1 = 新建
         var showSettings by remember { mutableStateOf(false) }
         var showNewList by remember { mutableStateOf(false) }
+        var showManageLists by remember { mutableStateOf(false) }
+        val quickAddFocus = remember { FocusRequester() }
+        val focusSignal = DesktopApp.quickAddSignal.value
+        LaunchedEffect(focusSignal) {
+            if (focusSignal > 0) { pane = "tasks"; listKey = "inbox" }
+        }
         Row(Modifier.fillMaxSize()) {
             Sidebar(pane, listKey, version.value, onSelect = { key ->
                 when {
@@ -137,7 +151,7 @@ fun MainRoot() {
                     key.startsWith("note:") -> { pane = "notes"; listKey = key }
                     else -> { pane = "tasks"; listKey = key }
                 }
-            }, onNewList = { showNewList = true }, onSettings = { showSettings = true })
+            }, onNewList = { showNewList = true }, onManageLists = { showManageLists = true }, onSettings = { showSettings = true })
             Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
             when (pane) {
                 "notes" -> NotesPane(listKey, version.value, onEdit = { noteEditing = it })
@@ -145,7 +159,7 @@ fun MainRoot() {
                     editing = id
                     prefillDue = pre
                 })
-                else -> TasksPane(listKey, version.value, onEdit = { id, pre ->
+                else -> TasksPane(listKey, version.value, quickAddFocus, focusSignal, onEdit = { id, pre ->
                     editing = id
                     prefillDue = pre
                 })
@@ -166,11 +180,12 @@ fun MainRoot() {
         }
         if (showSettings) SettingsDialog(onClose = { showSettings = false })
         if (showNewList) NewListDialog(onDone = { DesktopApp.bump(); showNewList = false })
+        if (showManageLists) ManageListsDialog(onClose = { showManageLists = false })
     }
 }
 
 @Composable
-fun Sidebar(pane: String, listKey: String, version: Long, onSelect: (String) -> Unit, onNewList: () -> Unit, onSettings: () -> Unit) {
+fun Sidebar(pane: String, listKey: String, version: Long, onSelect: (String) -> Unit, onNewList: () -> Unit, onManageLists: () -> Unit, onSettings: () -> Unit) {
     val lists = remember(version) {
         DesktopApp.db.yiqi.listsQueries.selectAllLists().executeAsList().filter { it.deleted == 0L }
     }
@@ -221,13 +236,14 @@ fun Sidebar(pane: String, listKey: String, version: Long, onSelect: (String) -> 
         ) { Text("日历") }
         Spacer(Modifier.weight(1f))
         TextButton(onClick = onNewList) { Text("+ 新建清单") }
+        TextButton(onClick = onManageLists) { Text("管理清单") }
         IconButton(onClick = onSettings) { Icon(Icons.Filled.Settings, "设置") }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TasksPane(listKey: String, version: Long, onEdit: (Long, Long?) -> Unit) {
+fun TasksPane(listKey: String, version: Long, quickAddFocus: FocusRequester, focusSignal: Long, onEdit: (Long, Long?) -> Unit) {
     val all = remember(version) { DesktopApp.db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L } }
     val lists = remember(version) { DesktopApp.db.yiqi.listsQueries.selectAllLists().executeAsList().filter { it.deleted == 0L } }
     val title = when (listKey) {
@@ -236,7 +252,7 @@ fun TasksPane(listKey: String, version: Long, onEdit: (Long, Long?) -> Unit) {
     }
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Text(title, fontSize = 20.sp)
-        QuickAddRow(listKey)
+        QuickAddRow(listKey, quickAddFocus, focusSignal)
         val groups = remember(all, listKey, version) {
             TaskGrouper.group(all, listKey, desktopZone, System.currentTimeMillis())
         }
@@ -288,14 +304,20 @@ private fun TaskRow(t: io.github.wufei.yiqi.db.Tasks, onEdit: (Long, Long?) -> U
 }
 
 @Composable
-private fun QuickAddRow(listKey: String) {
+private fun QuickAddRow(listKey: String, focusRequester: FocusRequester, focusSignal: Long) {
     var input by remember { mutableStateOf("") }
     val parsed = remember(input) { QuickAdd.parse(input.ifBlank { null }, System.currentTimeMillis(), desktopZone) }
+    LaunchedEffect(focusSignal) {
+        if (focusSignal > 0) {
+            delay(60)
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
         OutlinedTextField(
             value = input,
             onValueChange = { input = it },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
             placeholder = { Text("明天下午3点 项目会议 !2") },
             singleLine = true,
             trailingIcon = {
@@ -594,11 +616,84 @@ fun NewListDialog(onDone: () -> Unit) {
     )
 }
 
+/** 清单管理：重命名 / 删除（删除时任务与记事回落收集箱，与 Android 同口径）。 */
+@Composable
+fun ManageListsDialog(onClose: () -> Unit) {
+    val version = DesktopApp.dataVersion.value
+    val lists = remember(version) {
+        DesktopApp.db.yiqi.listsQueries.selectAllLists().executeAsList().filter { it.deleted == 0L }
+    }
+    var renaming by remember { mutableStateOf<Long?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var deleting by remember { mutableStateOf<io.github.wufei.yiqi.db.Lists?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("管理清单") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (lists.isEmpty()) Text("还没有自定义清单", color = MaterialTheme.colorScheme.outline)
+                lists.forEach { l ->
+                    val kind = if (l.default_kind == 2L) "记事" else "待办"
+                    if (renaming == l._id) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(renameText, { renameText = it }, singleLine = true, modifier = Modifier.weight(1f))
+                            TextButton(onClick = {
+                                if (renameText.isNotBlank()) {
+                                    DesktopApp.db.yiqi.listsQueries.renameList(renameText.trim(), System.currentTimeMillis(), l._id)
+                                    DesktopApp.bump()
+                                }
+                                renaming = null
+                            }) { Text("保存") }
+                            TextButton(onClick = { renaming = null }) { Text("取消") }
+                        }
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Box(Modifier.size(10.dp).background(Color(l.color.toInt()), CircleShape))
+                            Spacer(Modifier.width(8.dp))
+                            Text(l.name, modifier = Modifier.weight(1f))
+                            Text("[$kind]", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                            TextButton(onClick = { renaming = l._id; renameText = l.name }) { Text("重命名") }
+                            TextButton(onClick = { deleting = l }) { Text("删除", color = Pal.danger) }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("关闭") } },
+    )
+
+    deleting?.let { l ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("删除清单") },
+            text = { Text("删除「${l.name}」？其中的任务和记事会回落收集箱，不会丢失。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val now = System.currentTimeMillis()
+                    DesktopApp.db.yiqi.listsQueries.unassignTasks(now, l._id)
+                    DesktopApp.db.yiqi.notesQueries.unassignNotes(now, l._id)
+                    DesktopApp.db.yiqi.listsQueries.tombstoneList(now, now, l._id)
+                    DesktopApp.bump()
+                    deleting = null
+                }) { Text("删除", color = Pal.danger) }
+            },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } },
+        )
+    }
+}
+
 @OptIn(ExperimentalTime::class)
 @Composable
 fun SettingsDialog(onClose: () -> Unit) {
     var showTitle by remember { mutableStateOf(DesktopApp.prefShowTitle()) }
     var message by remember { mutableStateOf("") }
+    var autostart by remember { mutableStateOf(DesktopApp.autostartEnabled()) }
+    var autostartMsg by remember { mutableStateOf("") }
+    val canAutostart = remember { DesktopApp.launcherPath() != null }
     val scope = rememberCoroutineScope()
     AlertDialog(
         onDismissRequest = onClose,
@@ -615,6 +710,19 @@ fun SettingsDialog(onClose: () -> Unit) {
                     })
                     Text("通知显示任务标题")
                 }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable(enabled = canAutostart) {
+                    if (DesktopApp.setAutostart(!autostart)) { autostart = !autostart; autostartMsg = "" }
+                    else autostartMsg = "写入注册表失败"
+                }) {
+                    Checkbox(autostart, enabled = canAutostart, onCheckedChange = {
+                        if (DesktopApp.setAutostart(!autostart)) { autostart = !autostart; autostartMsg = "" }
+                        else autostartMsg = "写入注册表失败"
+                    })
+                    Text("开机自启")
+                }
+                if (!canAutostart) Text("开机自启仅安装版可用（当前从 Gradle 运行）", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                if (autostartMsg.isNotBlank()) Text(autostartMsg, fontSize = 11.sp, color = Pal.danger)
+                Text("全局快捷键：Ctrl+Alt+Y 唤起窗口并聚焦快速添加", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
                 TextButton(onClick = {
                     scope.launch(Dispatchers.Swing) {
                         val chooser = javax.swing.JFileChooser()

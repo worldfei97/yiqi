@@ -70,3 +70,33 @@ WIX_PATH="F:\20_projects\tools\wix3" JAVA_TOOL_OPTIONS="-Dcompose.desktop.applic
 
 1. **`adb shell date` ≠ Windows 主机时钟**（模拟器时钟漂移数小时）——桌面验收必须用 `PowerShell Get-Date`。
 2. 活跃真机上 UI 自动化三重干扰：DPI 缩放、拼音 IME 吃注入键、**用户环境焦点漂移**（点击/键盘落进别的窗口）。桌面 Toast 由真实提醒数据触发的实拍留待 D-3：改用 **MSI 安装版人工验收**（双击安装 → 手动输入中文（IME 已在阶段 A 验证）→ 等触发），无 gradle 控制台与焦点竞争。
+
+## 第三批（D-3，2026-11-13）
+
+交付：**清单管理 UI + 开机自启 + 全局快捷键 + 修复打包版启动崩溃**，MSI 重打 74.3MB。
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| 清单管理（重命名/删除，删除回落收集箱） | ✅ | 侧栏「管理清单」入口；建 TestList→改名 Renamed→删除，任务回落收集箱「无日期」组，截图链 d3-created/renamed/delconfirm/fallback3 |
+| 开机自启（HKCU Run 键） | ✅ | 设置页开关；开→`Run\yiqi="…\yiqi.exe"`（带引号），关→键删除，PowerShell 读注册表往返取证 |
+| 全局快捷键 Ctrl+Alt+Y | ✅ | RegisterHotKey+GetMessage 泵；日历 pane 注入热键→切回收集箱+快速添加聚焦描边，d3-hotkey.png |
+| Toast 真实提醒触发（风险 #2 收尾） | ✅ | toastprobe 提前 1 分钟→巡检 `SWEEP firing/fired r=12`→右下角「意栖/你有一条提醒」，d3-toast.png |
+| shared 回归 / Android 回归 | ✅ | JVM 62/62；新增 `unassignNotes` 后两端编译通过 |
+
+### 抓到并修复的真 bug：打包 runtime 缺 java.sql
+
+`createRuntimeImage` 的 jlink 模块在 CMP 1.9.0 写死为 `java.base/desktop/logging/jdk.crypto.ec`，**不含 java.sql**→SQLDelight JDBC 在打包版启动即 `NoClassDefFoundError: java/sql/DriverManager`。**D-2 的 MSI 其实一启动就崩**（当时只打包没实跑，故未暴露）。`AbstractJLinkTask.modules` 的 add/set 均不生效（参数写死）。修法：`createRuntimeImage` 加 `doLast`，用宿主 jlink 以含 `java.sql,java.naming,java.management,jdk.unsupported` 的全量模块重链同一输出目录（durable，每次构建生效）。修后 app-image exe 实跑启动+巡检正常，MSI 用同一 runtime 重打。
+
+### 验收方法教训（本批新增）
+
+1. **活跃游戏抢前台+盖屏幕中央**：对话框居中落在游戏覆盖区，点击/截图全落进游戏。对话框级验收必须等安静桌面（用户最小化游戏后一次验完）。
+2. 猜坐标不可靠：`GetWindowRect`（按 PID EnumWindows 定位）算关闭按钮精确坐标；侧栏未被盖的左半可可靠点击。
+3. PowerShell 坑：`DllImport` 调 `FindWindowW` 必须 `CharSet.Unicode`（默认 ANSI marshaling 致 hwnd=0）；`$Pid` 是只读自动变量；`[uint32]` 不收负数（滚轮用补码 4294966936）；中文窗口标题用码点构造避开无 BOM 编码坑。
+4. 中文输入走剪贴板粘贴（`Set-Clipboard`+Ctrl+V）绕过 IME 吃注入键，「今天 20:07」解析正常。
+
+### 结构增量
+
+- `Main.kt`：`ManageListsDialog`（行内重命名+删除确认）、Sidebar「管理清单」、SettingsDialog 自启开关+热键提示、QuickAddRow 聚焦器。
+- `DesktopApp.kt`：`startHotkey`（RegisterHotKey/GetMessage）、`launcherPath/autostartEnabled/setAutostart`（Advapi32Util）、`quickAddSignal/onHotkey`。
+- `shared/notes.sq`：`unassignNotes`（删记事清单回落）。
+- `desktopApp/build.gradle.kts`：JNA（jna-platform-jpms 5.13.0，与 dorkbox 同版）+ createRuntimeImage doLast 重链。
