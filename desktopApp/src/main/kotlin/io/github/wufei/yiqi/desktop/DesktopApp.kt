@@ -63,20 +63,22 @@ object DesktopApp {
     private fun checkReminders() {
         val now = System.currentTimeMillis()
         val rows = db.yiqi.remindersQueries.selectAllReminders().executeAsList()
+        println("SWEEP rows=${rows.joinToString { "(${it._id},task${it.task},${it.minutes})" }} fired=$fired")
         for (r in rows) {
             if (r._id in fired) continue
             val t = db.yiqi.tasksQueries.selectTaskById(r.task).executeAsOneOrNull() ?: continue
-            if (t.deleted != 0L || t.done != 0L || t.due == null) continue
-            val deadline = t.end ?: t.due!!
-            val trigger = r.snooze ?: (deadline - r.minutes * 60000L)
+            val trigger = io.github.wufei.yiqi.core.ReminderScanner.triggerOf(t, r) ?: continue
+            println("SWEEP r=${r._id} task=${t.title} trigger=$trigger now=$now dueIn=${trigger - now}")
             if (trigger <= now) {
                 fired.add(r._id)
                 if (trigger > now - 5 * 60000L) {
+                    println("SWEEP firing r=${r._id}")
                     Notify.create()
                         .title("意栖")
                         .text(if (prefShowTitle()) t.title else "你有一条提醒")
-                        .hideAfter(15000)
+                        .hideAfter(60000)
                         .show()
+                    println("SWEEP fired r=${r._id}")
                 }
             }
         }

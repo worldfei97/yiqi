@@ -27,7 +27,7 @@
 
 ## 迁移路线
 
-见 `docs/roadmap.md`（四阶段路线、第一步验证批、风险清单、同步与账号规划）。当前状态：**A、B 完成；C 第一批完成（Android 核心闭环，模拟器验收）；D 第一批完成（Windows 托盘+Toast 验证解除风险 #2，桌面真实应用骨架）**——各批记录与 defer 清单见 `docs/phase-a.md` / `phase-b.md` / `phase-c.md` / `phase-d.md`。下一步：C 第二批（样式面板/批量操作/周视图/记事媒体/搜索）与 D 第二批（桌面提醒触发复验/日历记事页/MSI）交错推进。
+见 `docs/roadmap.md`（四阶段路线、第一步验证批、风险清单、同步与账号规划）。当前状态：**A、B 完成；C 第一批完成（Android 核心闭环，模拟器验收）；D 前两批完成（托盘+Toast 验证解除风险 #2；三 pane 应用 + ReminderScanner 上提 shared + MSI 打包 77MB）**——各批记录与 defer 清单见 `docs/phase-a.md` / `phase-b.md` / `phase-c.md` / `phase-d.md`。下一步：C 第二批（样式面板/批量操作/周视图/记事媒体/搜索）与 D-3（MSI 安装版人工验收提醒触发/清单管理 UI/开机自启）交错推进。
 
 ## 构建环境（沿用旧工作区，绝对路径引用）
 
@@ -35,6 +35,7 @@
 - Android SDK：`F:\01-Program\TickTick\.android-sdk`（platform-tools / emulator / build-tools 35 齐全；择机可挪到中立位置如 `F:\20_projects\tools`，挪了记得改这里）
 - 离线 Gradle：`F:\01-Program\TickTick\.tools\gradle-8.9\bin\gradle.bat`，配 `GRADLE_USER_HOME=F:\01-Program\TickTick\.gradle-user` 可完全离线构建
 - 本仓库构建在上述命令后加 `-p "F:\20_projects\yiqi"`；版本组合 Kotlin 2.2.21 / CMP 1.9.0 / AGP 8.7.3 / material3 1.9.0，KMP 依赖已一次性入 `.gradle-user` 缓存，恒可 `--offline`（版本坑见 `docs/phase-a.md`）
+- 桌面 MSI 打包的 WiX 在 `F:\20_projects\tools\wix3`（nuget `Wix` 3.11.2 解压，github 资产被网络重置）：`WIX_PATH=F:\20_projects\tools\wix3 JAVA_TOOL_OPTIONS="-Dcompose.desktop.application.downloadWix=false" gradle.bat :desktopApp:packageMsi`（见 `docs/phase-d.md`）
 - 模拟器：AVD「ReminderTest」（Android 15），emulator 在 SDK 目录内
 - 构建命令一律 `--offline`（依赖已在 .gradle-user 缓存）
 

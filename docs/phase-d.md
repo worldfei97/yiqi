@@ -44,3 +44,29 @@ desktopApp/src/main/kotlin/io/github/wufei/yiqi/desktop/
 ```
 
 命令：`gradle.bat -p F:\20_projects\yiqi :desktopApp:run`（数据在 `%APPDATA%\yiqi\`）。
+
+## 第二批（D-2，2026-11-13）
+
+| 项 | 结果 |
+|---|---|
+| 编辑器 Dialog 固定尺寸（440x600dp，禁滚动） | ✅ 六行全可见，坐标确定性恢复，提醒行一次命中 |
+| 三 pane 导航（任务/记事/日历）+ 侧栏记事清单区块 | ✅ 日历月视图桌面渲染验证（13 日 3 圆点 + `+2`，选中日列表完整） |
+| `ReminderScanner` 触发口径上提 shared（贪睡/结束时间/软删语义） | ✅ 5 用例，JVM 回归 62/62 |
+| 提醒 Toast 60s 驻留 | ✅ 提醒场景比 15s 更合理 |
+| **MSI 打包** | ✅ `yiqi-0.1.0.msi` 77MB（内置 JRE） |
+
+### MSI/WiX 获取路径（网络受限环境的解法）
+
+GitHub release 资产被网络重置（`downloadWix` 任务失败）。解法：**nuget.org 可达**，`Wix` 3.11.2 包内含完整 WiX3 工具链：
+
+```bash
+curl -sL https://api.nuget.org/v3-flatcontainer/wix/3.11.2/wix.3.11.2.nupkg -o wix.nupkg
+# 解压 tools/* 到 F:\20_projects\tools\wix3
+WIX_PATH="F:\20_projects\tools\wix3" JAVA_TOOL_OPTIONS="-Dcompose.desktop.application.downloadWix=false" \
+  gradle.bat :desktopApp:packageMsi
+```
+
+### 验收方法教训
+
+1. **`adb shell date` ≠ Windows 主机时钟**（模拟器时钟漂移数小时）——桌面验收必须用 `PowerShell Get-Date`。
+2. 活跃真机上 UI 自动化三重干扰：DPI 缩放、拼音 IME 吃注入键、**用户环境焦点漂移**（点击/键盘落进别的窗口）。桌面 Toast 由真实提醒数据触发的实拍留待 D-3：改用 **MSI 安装版人工验收**（双击安装 → 手动输入中文（IME 已在阶段 A 验证）→ 等触发），无 gradle 控制台与焦点竞争。

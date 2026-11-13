@@ -24,4 +24,10 @@ dependencies {
 
 compose.desktop.application {
     mainClass = "io.github.wufei.yiqi.desktop.MainKt"
+    nativeDistributions {
+        targetFormats(org.jetbrains.compose.desktop.application.dsl.TargetFormat.Msi)
+        packageName = "yiqi"
+        packageVersion = "0.1.0"
+        vendor = "wufei"
+    }
 }

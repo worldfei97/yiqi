@@ -75,6 +75,9 @@ import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.atTime
+import kotlinx.datetime.minus
+import kotlinx.datetime.plus
+import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
 import java.io.File
@@ -120,18 +123,33 @@ fun main() = application {
 fun MainRoot() {
     val version = DesktopApp.dataVersion
     MaterialTheme(colorScheme = lightColorScheme()) {
+        var pane by remember { mutableStateOf("tasks") } // tasks / notes / calendar
         var listKey by remember { mutableStateOf("inbox") }
         var editing by remember { mutableStateOf<Long?>(null) }
         var prefillDue by remember { mutableStateOf<Long?>(null) }
+        var noteEditing by remember { mutableStateOf<Long?>(null) } // -1 = 新建
         var showSettings by remember { mutableStateOf(false) }
         var showNewList by remember { mutableStateOf(false) }
         Row(Modifier.fillMaxSize()) {
-            Sidebar(listKey, version.value, onSelect = { listKey = it }, onNewList = { showNewList = true }, onSettings = { showSettings = true })
+            Sidebar(pane, listKey, version.value, onSelect = { key ->
+                when {
+                    key == "calendar" -> pane = "calendar"
+                    key.startsWith("note:") -> { pane = "notes"; listKey = key }
+                    else -> { pane = "tasks"; listKey = key }
+                }
+            }, onNewList = { showNewList = true }, onSettings = { showSettings = true })
             Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
-            TasksPane(listKey, version.value, onEdit = { id, pre ->
-                editing = id
-                prefillDue = pre
-            })
+            when (pane) {
+                "notes" -> NotesPane(listKey, version.value, onEdit = { noteEditing = it })
+                "calendar" -> CalendarPane(version.value, onEdit = { id, pre ->
+                    editing = id
+                    prefillDue = pre
+                })
+                else -> TasksPane(listKey, version.value, onEdit = { id, pre ->
+                    editing = id
+                    prefillDue = pre
+                })
+            }
         }
         if (editing != null) {
             EditorDialog(editing!!.takeIf { it > 0 }, prefillDue) {
@@ -140,33 +158,41 @@ fun MainRoot() {
                 prefillDue = null
             }
         }
+        if (noteEditing != null) {
+            NoteEditorDialog(noteEditing!!.takeIf { it > 0 }) {
+                DesktopApp.bump()
+                noteEditing = null
+            }
+        }
         if (showSettings) SettingsDialog(onClose = { showSettings = false })
         if (showNewList) NewListDialog(onDone = { DesktopApp.bump(); showNewList = false })
     }
 }
 
 @Composable
-fun Sidebar(listKey: String, version: Long, onSelect: (String) -> Unit, onNewList: () -> Unit, onSettings: () -> Unit) {
+fun Sidebar(pane: String, listKey: String, version: Long, onSelect: (String) -> Unit, onNewList: () -> Unit, onSettings: () -> Unit) {
     val lists = remember(version) {
-        DesktopApp.db.yiqi.listsQueries.selectAllLists().executeAsList().filter { it.deleted == 0L && it.default_kind == 1L }
+        DesktopApp.db.yiqi.listsQueries.selectAllLists().executeAsList().filter { it.deleted == 0L }
     }
-    Column(Modifier.width(220.dp).fillMaxHeight().padding(12.dp)) {
+    val todoLists = lists.filter { it.default_kind == 1L }
+    val noteLists = lists.filter { it.default_kind == 2L }
+    Column(Modifier.width(220.dp).fillMaxHeight().padding(12.dp).verticalScroll(rememberScrollState())) {
         Text("意栖", fontSize = 20.sp)
         Text("想法有落脚处", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
         Spacer(Modifier.height(12.dp))
         listOf("inbox" to "收集箱", "today" to "今天", "week" to "最近7天", "plan" to "计划", "done" to "已完成").forEach { (key, name) ->
             Box(
                 Modifier.fillMaxWidth().clickable { onSelect(key) }
-                    .background(if (listKey == key) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent, androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                    .background(if (pane == "tasks" && listKey == key) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent, androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             ) { Text(name) }
         }
         HorizontalDivider(Modifier.padding(vertical = 8.dp))
-        lists.forEach { l ->
+        todoLists.forEach { l ->
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth().clickable { onSelect("list:${l._id}") }
-                    .background(if (listKey == "list:${l._id}") MaterialTheme.colorScheme.secondaryContainer else Color.Transparent, androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                    .background(if (pane == "tasks" && listKey == "list:${l._id}") MaterialTheme.colorScheme.secondaryContainer else Color.Transparent, androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
                 Box(Modifier.size(10.dp).background(Color(l.color.toInt()), CircleShape))
@@ -174,6 +200,25 @@ fun Sidebar(listKey: String, version: Long, onSelect: (String) -> Unit, onNewLis
                 Text(l.name)
             }
         }
+        Text("记事清单", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(vertical = 4.dp))
+        noteLists.forEach { l ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().clickable { onSelect("note:${l._id}") }
+                    .background(if (pane == "notes" && listKey == "note:${l._id}") MaterialTheme.colorScheme.secondaryContainer else Color.Transparent, androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                Box(Modifier.size(10.dp).background(Color(l.color.toInt()), CircleShape))
+                Spacer(Modifier.width(8.dp))
+                Text(l.name)
+            }
+        }
+        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+        Box(
+            Modifier.fillMaxWidth().clickable { onSelect("calendar") }
+                .background(if (pane == "calendar") MaterialTheme.colorScheme.secondaryContainer else Color.Transparent, androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        ) { Text("日历") }
         Spacer(Modifier.weight(1f))
         TextButton(onClick = onNewList) { Text("+ 新建清单") }
         IconButton(onClick = onSettings) { Icon(Icons.Filled.Settings, "设置") }
@@ -310,7 +355,8 @@ fun EditorDialog(taskId: Long?, prefillDue: Long?, onClose: () -> Unit) {
 
     Dialog(onDismissRequest = onClose) {
         MaterialTheme(colorScheme = lightColorScheme()) {
-            Column(Modifier.fillMaxWidth().padding(20.dp).verticalScroll(rememberScrollState())) {
+            // 固定尺寸：六行全部可见，禁滚动（修复 D-1 的 UI 自动化坐标漂移）
+            Column(Modifier.size(440.dp, 600.dp).padding(20.dp)) {
                 Text(if (existing == null) "新建任务" else "任务", fontSize = 18.sp)
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(title, { title = it }, modifier = Modifier.fillMaxWidth(), placeholder = { Text("标题") }, singleLine = true)
@@ -605,3 +651,171 @@ fun SettingsDialog(onClose: () -> Unit) {
     )
 }
 
+
+/** 记事页：卡片列表（标题 + 正文摘要）。 */
+@Composable
+fun NotesPane(listKey: String, version: Long, onEdit: (Long) -> Unit) {
+    val listId = listKey.removePrefix("note:").toLongOrNull()
+    val notes = remember(version) {
+        DesktopApp.db.yiqi.notesQueries.selectAllNotes().executeAsList()
+            .filter { it.deleted == 0L && (listId == null || it.list_id == listId) }
+    }
+    val title = listId?.let { id ->
+        DesktopApp.db.yiqi.listsQueries.selectAllLists().executeAsList().firstOrNull { it._id == id }?.name
+    } ?: "记事"
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, fontSize = 20.sp, modifier = Modifier.weight(1f))
+            TextButton(onClick = { onEdit(-1L) }) { Text("+ 新建记事") }
+        }
+        LazyColumn(Modifier.fillMaxSize()) {
+            items(notes.size, key = { "n-${notes[it]._id}" }) { i ->
+                val n = notes[i]
+                Column(
+                    Modifier.fillMaxWidth().clickable { onEdit(n._id) }
+                        .background(MaterialTheme.colorScheme.surfaceVariant, androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
+                        .padding(12.dp),
+                ) {
+                    if (n.title.isNotBlank()) Text(n.title, fontSize = 15.sp)
+                    if (n.body.isNotBlank()) Text(
+                        n.body, fontSize = 12.sp, color = MaterialTheme.colorScheme.outline,
+                        maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+            if (notes.isEmpty()) {
+                item { Text("长期保留的信息放在这里", color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(24.dp)) }
+            }
+        }
+    }
+}
+
+@Composable
+fun NoteEditorDialog(noteId: Long?, onClose: () -> Unit) {
+    val db = DesktopApp.db
+    val existing = remember(noteId) {
+        noteId?.let { db.yiqi.notesQueries.selectAllNotes().executeAsList().firstOrNull { n -> n._id == it } }
+    }
+    var title by remember(existing) { mutableStateOf(existing?.title ?: "") }
+    var body by remember(existing) { mutableStateOf(existing?.body ?: "") }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(if (existing == null) "新建记事" else "记事") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(title, { title = it }, modifier = Modifier.fillMaxWidth(), placeholder = { Text("标题") }, singleLine = true)
+                OutlinedTextField(body, { body = it }, modifier = Modifier.fillMaxWidth(), placeholder = { Text("正文") }, minLines = 4)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val now = System.currentTimeMillis()
+                if (title.isNotBlank() || body.isNotBlank()) {
+                    if (existing == null) {
+                        db.yiqi.notesQueries.insertNote(null, title.trim(), body, null, now, now, UUID.randomUUID().toString(), now)
+                    } else {
+                        db.yiqi.notesQueries.updateNote(title.trim(), body, now, now, existing._id)
+                    }
+                }
+                onClose()
+            }) { Text("保存") }
+        },
+        dismissButton = {
+            Row {
+                if (existing != null) {
+                    TextButton(onClick = {
+                        db.yiqi.notesQueries.softDeleteNote(System.currentTimeMillis(), System.currentTimeMillis(), existing._id)
+                        onClose()
+                    }) { Text("删除", color = Pal.danger) }
+                }
+                TextButton(onClick = onClose) { Text("取消") }
+            }
+        },
+    )
+}
+
+/** 日历月视图：日期 + 优先级圆点（≤3 + N）+ 选中日列表；「＋ 新建」预填选中日。 */
+@Composable
+fun CalendarPane(version: Long, onEdit: (Long, Long?) -> Unit) {
+    val today = local(System.currentTimeMillis()).date
+    var year by remember { mutableStateOf(today.year) }
+    var month by remember { mutableStateOf(today.monthNumber) }
+    var selected by remember { mutableStateOf(today) }
+    val tasks = remember(version) { DesktopApp.db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L } }
+    val byDay = remember(tasks) {
+        tasks.filter { it.done == 0L && it.due != null }.groupBy { local(it.due!!).date }
+    }
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = {
+                month -= 1
+                if (month == 0) { month = 12; year -= 1 }
+            }) { Text("‹") }
+            Text("$year 年 $month 月", modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            TextButton(onClick = {
+                month += 1
+                if (month == 13) { month = 1; year += 1 }
+            }) { Text("›") }
+            TextButton(onClick = { year = today.year; month = today.monthNumber; selected = today }) { Text("今天") }
+            TextButton(onClick = {
+                onEdit(-1L, selected.atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds())
+            }) { Text("＋ 新建") }
+        }
+        val first = LocalDate(year, month, 1)
+        val gridStart = first.minus(kotlinx.datetime.DatePeriod(days = first.dayOfWeek.ordinal))
+        val cells = remember(year, month) { (0 until 42).map { gridStart.plus(kotlinx.datetime.DatePeriod(days = it)) } }
+        Row(Modifier.fillMaxWidth()) {
+            listOf("一", "二", "三", "四", "五", "六", "日").forEach {
+                Text(it, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.outline)
+            }
+        }
+        Column(Modifier.fillMaxWidth()) {
+            for (week in 0 until 6) {
+                Row(Modifier.fillMaxWidth().height(44.dp)) {
+                    cells.subList(week * 7, week * 7 + 7).forEach { day ->
+                        val dayTasks = byDay[day].orEmpty()
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier.weight(1f).fillMaxHeight().clickable { selected = day },
+                        ) {
+                            Text(
+                                "${day.dayOfMonth}", fontSize = 12.sp,
+                                color = when {
+                                    day == today -> Pal.accent
+                                    day.monthNumber != month -> MaterialTheme.colorScheme.outline
+                                    else -> MaterialTheme.colorScheme.onSurface
+                                },
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                dayTasks.take(3).forEach { t ->
+                                    Box(Modifier.size(5.dp).background(Pal.priority(t.priority), CircleShape))
+                                }
+                                if (dayTasks.size > 3) Text("+${dayTasks.size - 3}", fontSize = 8.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalDivider(Modifier.padding(vertical = 6.dp))
+        Text(dateHead(selected.atStartOfDayIn(desktopZone).toEpochMilliseconds()), fontSize = 13.sp, color = MaterialTheme.colorScheme.outline)
+        val dayList = tasks.filter { it.done == 0L && it.due != null && local(it.due!!).date == selected }
+            .sortedWith(compareByDescending<io.github.wufei.yiqi.db.Tasks> { it.priority }.thenBy { it.due!! })
+        LazyColumn(Modifier.fillMaxSize()) {
+            items(dayList.size, key = { "c-${dayList[it]._id}" }) { i ->
+                val t = dayList[i]
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { onEdit(t._id, null) }.padding(vertical = 6.dp)) {
+                    Box(Modifier.size(9.dp).background(Pal.priority(t.priority), CircleShape))
+                    Spacer(Modifier.width(10.dp))
+                    Text(t.title, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                    Text(timeOf(t.due!!), fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                }
+            }
+            if (dayList.isEmpty()) {
+                item { Text("这一天还没有任务", color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(16.dp)) }
+            }
+        }
+    }
+}
