@@ -23,8 +23,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -56,9 +58,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.decodeToImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -91,6 +99,21 @@ import kotlin.time.Instant
 
 val desktopZone = TimeZone.currentSystemDefault()
 
+/** 窗口图标：classpath 资源（design/tools/GenIcon.java 产出，打包在 jar 里），缺失则退回默认。 */
+private fun loadWindowIcon(): ImageBitmap? = runCatching {
+    DesktopApp::class.java.classLoader.getResourceAsStream("icon/icon-64.png")
+        ?.use { it.readBytes() }
+        ?.decodeToImageBitmap()
+}.getOrNull()
+
+/** 用 ImageBitmap 画窗口图标（固定原尺寸，不随内容缩放）。 */
+private class BitmapIconPainter(private val bitmap: ImageBitmap) : Painter() {
+    override val intrinsicSize = Size(bitmap.width.toFloat(), bitmap.height.toFloat())
+    protected override fun DrawScope.onDraw() {
+        drawImage(bitmap, dstSize = IntSize(bitmap.width, bitmap.height))
+    }
+}
+
 fun local(millis: Long) = Instant.fromEpochMilliseconds(millis).toLocalDateTime(desktopZone)
 
 fun timeOf(millis: Long): String {
@@ -117,10 +140,12 @@ fun main() = application {
         DesktopApp.quickAddSignal.value = DesktopApp.quickAddSignal.value + 1
     }
     if (exitRequested) exitApplication()
+    val windowIcon = remember { loadWindowIcon() }
     Window(
         visible = visible,
         onCloseRequest = { visible = false }, // 关窗进托盘不退出（roadmap 阶段 D v1 语义）
         title = "意栖",
+        icon = windowIcon?.let { BitmapIconPainter(it) },
         state = rememberWindowState(width = 940.dp, height = 660.dp),
     ) {
         MainRoot()
@@ -189,6 +214,12 @@ fun Sidebar(pane: String, listKey: String, version: Long, onSelect: (String) -> 
     val lists = remember(version) {
         DesktopApp.db.yiqi.listsQueries.selectAllLists().executeAsList().filter { it.deleted == 0L }
     }
+    val smartCounts = remember(version) {
+        TaskGrouper.counts(
+            DesktopApp.db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L },
+            desktopZone, System.currentTimeMillis(),
+        )
+    }
     val todoLists = lists.filter { it.default_kind == 1L }
     val noteLists = lists.filter { it.default_kind == 2L }
     Column(Modifier.width(220.dp).fillMaxHeight().padding(12.dp).verticalScroll(rememberScrollState())) {
@@ -196,13 +227,28 @@ fun Sidebar(pane: String, listKey: String, version: Long, onSelect: (String) -> 
         Text("想法有落脚处", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
         Spacer(Modifier.height(12.dp))
         listOf("inbox" to "收集箱", "today" to "今天", "week" to "最近7天", "plan" to "计划", "done" to "已完成").forEach { (key, name) ->
-            Box(
-                Modifier.fillMaxWidth().clickable { onSelect(key) }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().clickable { onSelect(key) }
                     .background(if (pane == "tasks" && listKey == key) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent, androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
                     .padding(horizontal = 12.dp, vertical = 8.dp),
-            ) { Text(name) }
+            ) {
+                Text(name)
+                Spacer(Modifier.weight(1f))
+                Text((smartCounts[key] ?: 0).toString(), fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+            }
         }
         HorizontalDivider(Modifier.padding(vertical = 8.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+        ) {
+            Text("待办清单", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = onNewList, modifier = Modifier.size(24.dp)) {
+                Icon(Icons.Filled.Add, "新建清单", modifier = Modifier.size(18.dp))
+            }
+        }
         todoLists.forEach { l ->
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -235,9 +281,22 @@ fun Sidebar(pane: String, listKey: String, version: Long, onSelect: (String) -> 
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         ) { Text("日历") }
         Spacer(Modifier.weight(1f))
-        TextButton(onClick = onNewList) { Text("+ 新建清单") }
-        TextButton(onClick = onManageLists) { Text("管理清单") }
-        IconButton(onClick = onSettings) { Icon(Icons.Filled.Settings, "设置") }
+        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+        sidebarAction("管理清单", Icons.Filled.Edit, onManageLists)
+        sidebarAction("设置", Icons.Filled.Settings, onSettings)
+    }
+}
+
+/** 侧栏底部固定动作行：图标+文字，样式与清单项一致。 */
+@Composable
+private fun androidx.compose.foundation.layout.ColumnScope.sidebarAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Icon(icon, null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.outline)
+        Spacer(Modifier.width(10.dp))
+        Text(label)
     }
 }
 

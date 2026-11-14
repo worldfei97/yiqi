@@ -31,6 +31,12 @@ UPDATE notes SET deleted = 0, updated_at = ? WHERE _id = ?;
 unassignNotes:
 UPDATE notes SET list_id = NULL, updated_at = ? WHERE list_id = ?;
 
+setNoteList:
+UPDATE notes SET list_id = ?, updated_at = ? WHERE _id = ?;
+
+moveNotesList:
+UPDATE notes SET list_id = ?, updated_at = ? WHERE list_id = ?;
+
 purgeDeletedNotes:
 DELETE FROM notes WHERE deleted <> 0;
 
@@ -42,3 +48,6 @@ DELETE FROM attachments WHERE note IN (SELECT _id FROM notes WHERE deleted <> 0)
 
 selectAllNotes:
 SELECT * FROM notes;
+
+selectNoteIdByUuid:
+SELECT _id FROM notes WHERE uuid = ?;

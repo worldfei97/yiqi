@@ -30,6 +30,9 @@ compose.desktop.application {
         packageName = "yiqi"
         packageVersion = "0.1.0"
         vendor = "wufei"
+        windows {
+            iconFile = file("icons/yiqi.ico")
+        }
     }
 }
 

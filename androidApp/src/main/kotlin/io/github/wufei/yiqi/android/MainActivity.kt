@@ -10,7 +10,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -19,21 +21,21 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Create
-import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,7 +44,6 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -61,16 +62,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import io.github.wufei.yiqi.core.Recurrence
+import io.github.wufei.yiqi.core.TaskGrouper
 import java.util.UUID
 
-/** 三 tab 壳：待办 / 记事 / 日历；抽屉放固定五条与自定义清单；设置与回收站从顶栏与抽屉进。 */
+/** 三 tab 壳：想法 / 待办 / 记事；抽屉放待办五条固定视图与记事清单（未分类固定首位）；新建清单（左）与设置（右）固定在抽屉底部一行。 */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -87,7 +92,9 @@ class MainActivity : ComponentActivity() {
 fun Root(quickAdd: Boolean = false) {
     val app = LocalContext.current.app
     var dataVersion by remember { mutableIntStateOf(0) }
-    val dark = when (app.prefs.getInt("theme_mode", 0)) {
+    // 主题/强调色经全局状态即时生效；此处从 prefs 同步一次以覆盖冷启动与外部变更
+    Pal.themeMode = app.prefs.getInt("theme_mode", 0)
+    val dark = when (Pal.themeMode) {
         1 -> false
         2 -> true
         else -> isSystemInDarkTheme()
@@ -116,9 +123,9 @@ private fun NotificationPermission() {
 @Composable
 fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, bump: () -> Unit) {
     val app = LocalContext.current.app
-    var tab by remember { mutableIntStateOf(0) } // 0 待办 1 记事 2 日历
+    var tab by remember { mutableIntStateOf(0) } // 0 想法 1 待办 2 记事
     var focusSignal by remember { mutableIntStateOf(if (quickAdd) 1 else 0) }
-    var listKey by remember { mutableStateOf("inbox") }
+    var listKey by remember { mutableStateOf("today") }
     var editorTaskId by remember { mutableStateOf<Long?>(null) } // -1 = 新建
     var editorPrefillDue by remember { mutableStateOf<Long?>(null) }
     var noteId by remember { mutableStateOf<Long?>(null) } // -1 = 新建
@@ -132,7 +139,7 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, bump: () ->
         listKey = key
         showSettings = false
         showTrash = false
-        if (key.startsWith("note:")) tab = 1 else if (tab == 1) tab = 0
+        if (key.startsWith("note:")) tab = 2 else tab = 1
     }
 
     BackHandler(enabled = editorTaskId != null || noteId != null) {
@@ -143,9 +150,13 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, bump: () ->
     val lists = remember(dataVersion) {
         app.db.yiqi.listsQueries.selectAllLists().executeAsList().filter { it.deleted == 0L }
     }
-    val inboxCount = remember(dataVersion) { app.db.yiqi.listsQueries.countInbox().executeAsOne() }
-    val todoSorted = lists.filter { it.default_kind == 1L }.sortedWith(compareByDescending<io.github.wufei.yiqi.db.Lists> { it.pin }.thenBy { it.sort })
-    val noteSorted = lists.filter { it.default_kind == 2L }.sortedWith(compareByDescending<io.github.wufei.yiqi.db.Lists> { it.pin }.thenBy { it.sort })
+    val noteSorted = lists.filter { it.default_kind == 2L && it.uuid != UNFILED_LIST_UUID }
+        .sortedWith(compareByDescending<io.github.wufei.yiqi.db.Lists> { it.pin }.thenBy { it.sort })
+    val unfiledId = remember(dataVersion) { app.unfiledListId() }
+    // 想法角标：未消化的想法数（未归类记事）
+    val ideaCount = remember(dataVersion) {
+        app.db.yiqi.notesQueries.selectAllNotes().executeAsList().count { it.deleted == 0L && it.list_id == null }
+    }
     var menuList by remember { mutableStateOf<io.github.wufei.yiqi.db.Lists?>(null) }
     fun persistSort(ids: List<Long>) {
         val now = System.currentTimeMillis()
@@ -157,52 +168,125 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, bump: () ->
         drawerState = drawerState,
         drawerContent = {
             ModalDrawerSheet {
-                Spacer(Modifier.height(12.dp))
-                Text("意栖", fontSize = 20.sp, modifier = Modifier.padding(horizontal = 20.dp))
-                Text("想法有落脚处", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
-                Spacer(Modifier.height(8.dp))
-                listOf(
-                    "inbox" to "收集箱", "today" to "今天", "week" to "最近7天", "plan" to "计划", "done" to "已完成",
-                ).forEach { (key, name) ->
-                    NavigationDrawerItem(
-                        label = { Text(name) },
-                        selected = listKey == key && !showSettings && !showTrash && tab == 0,
-                        onClick = { open(key); tab = 0; scope.launch { drawerState.close() } },
-                        modifier = Modifier.padding(horizontal = 8.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(start = 16.dp, end = 20.dp, top = 6.dp, bottom = 10.dp),
+                ) {
+                    Box(
+                        Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(BrandTileBrush),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        // 品牌标含黄点，不能走 Icon 的单色 tint，用 Image 原样渲染
+                        Image(painter = rememberVectorPainter(IcBrandMark), contentDescription = "意栖", modifier = Modifier.size(40.dp))
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text("意栖", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(1.dp))
+                        Text("想法有落脚处", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                    }
+                }
+                val smartCounts = remember(dataVersion) {
+                    TaskGrouper.counts(
+                        app.db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L },
+                        Ui.zone, System.currentTimeMillis(),
                     )
                 }
+                listOf(
+                    Triple("today", "今天", IcToday),
+                    Triple("week", "最近7天", IcWeek7),
+                    Triple("plan", "计划", IcPlan),
+                    Triple("nodate", "无日期", IcInbox),
+                    Triple("done", "已完成", IcDone),
+                ).forEach { (key, name, ic) ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 8.dp).fillMaxWidth()
+                            .height(48.dp)
+                            .background(
+                                if (listKey == key && !showSettings && !showTrash && tab == 1) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                                RoundedCornerShape(8.dp),
+                            )
+                            .clickable { open(key); scope.launch { drawerState.close() } }
+                            .padding(horizontal = 12.dp),
+                    ) {
+                        Icon(ic, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.width(10.dp))
+                        Text(name, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        if (key != "done") Text((smartCounts[key] ?: 0).toString(), fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                    }
+                }
                 HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                ) {
+                    Text("记事", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                    Spacer(Modifier.weight(1f))
+                    IconButton(
+                        onClick = { showNewList = true; scope.launch { drawerState.close() } },
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(Icons.Filled.Add, "新建记事清单", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                    }
+                }
+                // 未分类：固定系统清单，首位展示，不参与拖排与清单菜单
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 8.dp).fillMaxWidth()
+                        .height(48.dp)
+                        .background(
+                            if (listKey == "note:$unfiledId" && !showSettings && !showTrash && tab == 2) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                            RoundedCornerShape(8.dp),
+                        )
+                        .clickable { open("note:$unfiledId"); scope.launch { drawerState.close() } }
+                        .padding(horizontal = 12.dp),
+                ) {
+                    Icon(listIcon(0), null, Modifier.size(18.dp), tint = Pal.paint(Color(0xFF8E8E93), dark))
+                    Spacer(Modifier.width(10.dp))
+                    Text("未分类", fontSize = 14.sp, modifier = Modifier.weight(1f))
+                }
                 DraggableListSection(
-                    lists = todoSorted, selectedKey = if (tab == 0) listKey else "", keyPrefix = "list:", dark = dark,
-                    onSelect = { open(it); tab = 0; scope.launch { drawerState.close() } },
-                    onMenu = { menuList = it },
-                    onReorder = { persistSort(it) },
-                )
-                Text("记事清单", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
-                DraggableListSection(
-                    lists = noteSorted, selectedKey = if (tab == 1) listKey else "", keyPrefix = "note:", dark = dark,
-                    onSelect = { open(it); tab = 1; scope.launch { drawerState.close() } },
+                    lists = noteSorted, selectedKey = if (tab == 2) listKey else "", keyPrefix = "note:", dark = dark,
+                    onSelect = { open(it); scope.launch { drawerState.close() } },
                     onMenu = { menuList = it },
                     onReorder = { persistSort(it) },
                 )
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick = { showSettings = true; scope.launch { drawerState.close() } }, modifier = Modifier.padding(start = 8.dp)) {
-                    Icon(Icons.Filled.Settings, "设置")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.height(48.dp)
+                            .clickable { showNewList = true; scope.launch { drawerState.close() } }
+                            .padding(horizontal = 12.dp),
+                    ) {
+                        Icon(Icons.Filled.Add, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(10.dp))
+                        Text("新建清单", fontSize = 14.sp, color = MaterialTheme.colorScheme.primary)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    IconButton(onClick = { showSettings = true; scope.launch { drawerState.close() } }) {
+                        Icon(Icons.Filled.Settings, "设置")
+                    }
                 }
-                TextButton(
-                    onClick = { showNewList = true; scope.launch { drawerState.close() } },
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                ) { Icon(Icons.Filled.Add, null); Spacer(Modifier.width(4.dp)); Text("新建清单") }
-                Spacer(Modifier.height(8.dp))
             }
         },
     ) {
         Scaffold(
             bottomBar = {
                 if (!showSettings && !showTrash) NavigationBar {
-                    NavigationBarItem(tab == 0, { tab = 0 }, label = { Text("待办") }, icon = { Icon(Icons.Filled.Check, null) })
-                    NavigationBarItem(tab == 1, { tab = 1 }, label = { Text("记事") }, icon = { Icon(Icons.Filled.Create, null) })
-                    NavigationBarItem(tab == 2, { tab = 2 }, label = { Text("日历") }, icon = { Icon(Icons.Filled.DateRange, null) })
+                    NavigationBarItem(tab == 0, { tab = 0 }, label = { Text("想法") }, icon = {
+                        if (ideaCount > 0) {
+                            BadgedBox(badge = { Badge(containerColor = Pal.accent, contentColor = Color.White) { Text("$ideaCount") } }) {
+                                Icon(IcIdea, null)
+                            }
+                        } else Icon(IcIdea, null)
+                    })
+                    NavigationBarItem(tab == 1, { tab = 1 }, label = { Text("待办") }, icon = { Icon(IcDone, null) })
+                    NavigationBarItem(tab == 2, { tab = 2 }, label = { Text("记事") }, icon = { Icon(IcNote, null) })
                 }
             },
         ) { padding ->
@@ -210,15 +294,17 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, bump: () ->
                 when {
                     showSettings -> SettingsScreen(dark, dataVersion, onBump = bump, onOpenTrash = { showSettings = false; showTrash = true }, onClose = { showSettings = false })
                     showTrash -> TrashScreen(dataVersion, onBump = bump, onClose = { showTrash = false; showSettings = true })
-                    tab == 0 -> TasksScreen(
-                        dark, listKey, dataVersion, drawerState, focusSignal,
+                    tab == 0 -> IdeasScreen(
+                        dataVersion, drawerState, focusSignal,
                         onBump = bump,
-                        onOpenSettings = { showSettings = true },
-                        onOpenList = { open(it) },
-                        onEdit = { id, prefill -> editorTaskId = id; editorPrefillDue = prefill },
                     )
-                    tab == 1 -> NotesScreen(listKey, dataVersion, onBump = bump, onEdit = { noteId = it })
-                    tab == 2 -> CalendarScreen(dataVersion, onBump = bump, onEdit = { id, prefill -> editorTaskId = id; editorPrefillDue = prefill })
+                    tab == 1 -> TasksScreen(
+                        dark, listKey, dataVersion, drawerState,
+                        onBump = bump,
+                        onOpenList = { open(it) },
+                        onEdit = { id, prefill, plist -> editorTaskId = id; editorPrefillDue = prefill },
+                    )
+                    tab == 2 -> NotesScreen(listKey, dataVersion, drawerState, onBump = bump, onEdit = { noteId = it })
                 }
             }
         }
@@ -250,18 +336,13 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, bump: () ->
 fun NewListDialog(onCreated: () -> Unit, onDismiss: () -> Unit) {
     val app = LocalContext.current.app
     var name by remember { mutableStateOf("") }
-    var kind by remember { mutableIntStateOf(1) }
     var colorIndex by remember { mutableIntStateOf(0) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("新建清单") },
+        title = { Text("新建记事清单") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, placeholder = { Text("清单名称") }, singleLine = true)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(kind == 1, { kind = 1 }, label = { Text("待办清单") })
-                    FilterChip(kind == 2, { kind = 2 }, label = { Text("记事清单") })
-                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Pal.listColors.forEachIndexed { i, c ->
                         Box(
@@ -280,7 +361,7 @@ fun NewListDialog(onCreated: () -> Unit, onDismiss: () -> Unit) {
             TextButton(onClick = {
                 if (name.isNotBlank()) {
                     app.db.yiqi.listsQueries.insertList(
-                        name.trim(), Pal.listColors[colorIndex].toArgb().toLong(), 0L, kind.toLong(),
+                        name.trim(), Pal.listColors[colorIndex].toArgb().toLong(), 0L, 2L,
                         UUID.randomUUID().toString(), System.currentTimeMillis(),
                     )
                     onCreated()

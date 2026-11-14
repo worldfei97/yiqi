@@ -23,10 +23,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -68,123 +66,117 @@ fun CalendarScreen(dataVersion: Int, onBump: () -> Unit, onEdit: (Long, Long?) -
 
     fun dotColor(t: Tasks) = if (t.done != 0L) Pal.priorityNone else Pal.priority(t.priority)
 
-    Scaffold(floatingActionButton = {
-        FloatingActionButton(onClick = {
-            onEdit(-1L, selected.atTime(9, 0).toInstant(Ui.zone).toEpochMilliseconds())
-        }) { Icon(Icons.Filled.Add, "新建") }
-    }) { pad ->
-        Column(Modifier.fillMaxSize().padding(pad)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = {
-                    when (mode) {
-                        0 -> { month -= 1; if (month == 0) { month = 12; year -= 1 } }
-                        1 -> selected = selected.minus(DatePeriod(days = 7))
-                        else -> selected = selected.minus(DatePeriod(days = 1))
-                    }
-                }) { Text("‹") }
-                Text(
-                    when (mode) {
-                        0 -> "$year 年 $month 月"
-                        1 -> {
-                            val ws = selected.minus(DatePeriod(days = selected.dayOfWeek.ordinal))
-                            "${ws.monthNumber}月${ws.dayOfMonth}日 起一周"
-                        }
-                        else -> Ui.dateHead(selected.atStartOfDayIn(Ui.zone).toEpochMilliseconds())
-                    },
-                    modifier = Modifier.weight(1f), textAlign = TextAlign.Center,
-                )
-                TextButton(onClick = {
-                    when (mode) {
-                        0 -> { month += 1; if (month == 13) { month = 1; year += 1 } }
-                        1 -> selected = selected.plus(DatePeriod(days = 7))
-                        else -> selected = selected.plus(DatePeriod(days = 1))
-                    }
-                }) { Text("›") }
-                TextButton(onClick = { year = today.year; month = today.monthNumber; selected = today }) { Text("今天") }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                listOf(0 to "月", 1 to "周", 2 to "日").forEach { (m, name) ->
-                    TextButton(onClick = { mode = m }) { Text(name, color = if (mode == m) Pal.accent else MaterialTheme.colorScheme.outline) }
+    Column(Modifier.fillMaxSize()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = {
+                when (mode) {
+                    0 -> { month -= 1; if (month == 0) { month = 12; year -= 1 } }
+                    1 -> selected = selected.minus(DatePeriod(days = 7))
+                    else -> selected = selected.minus(DatePeriod(days = 1))
                 }
-            }
-            if (mode == 0) {
-            val first = LocalDate(year, month, 1)
-            val gridStart = first.minus(DatePeriod(days = first.dayOfWeek.ordinal))
-            val cells = remember(year, month) {
-                (0 until 42).map { gridStart.plus(DatePeriod(days = it)) }
-            }
-            Row(Modifier.fillMaxWidth()) {
-                listOf("一", "二", "三", "四", "五", "六", "日").forEach {
-                    Text(it, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.outline)
+            }) { Text("‹") }
+            Text(
+                when (mode) {
+                    0 -> "$year 年 $month 月"
+                    1 -> {
+                        val ws = selected.minus(DatePeriod(days = selected.dayOfWeek.ordinal))
+                        "${ws.monthNumber}月${ws.dayOfMonth}日 起一周"
+                    }
+                    else -> Ui.dateHead(selected.atStartOfDayIn(Ui.zone).toEpochMilliseconds())
+                },
+                modifier = Modifier.weight(1f), textAlign = TextAlign.Center,
+            )
+            TextButton(onClick = {
+                when (mode) {
+                    0 -> { month += 1; if (month == 13) { month = 1; year += 1 } }
+                    1 -> selected = selected.plus(DatePeriod(days = 7))
+                    else -> selected = selected.plus(DatePeriod(days = 1))
                 }
+            }) { Text("›") }
+            TextButton(onClick = { year = today.year; month = today.monthNumber; selected = today }) { Text("今天") }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+            listOf(0 to "月", 1 to "周", 2 to "日").forEach { (m, name) ->
+                TextButton(onClick = { mode = m }) { Text(name, color = if (mode == m) Pal.accent else MaterialTheme.colorScheme.outline) }
             }
-            // 6 行网格：日期 + 最多三个圆点 + +N
-            Column(Modifier.fillMaxWidth()) {
-                for (week in 0 until 6) {
-                    Row(Modifier.fillMaxWidth().height(52.dp)) {
-                        cells.subList(week * 7, week * 7 + 7).forEach { day ->
-                            val inMonth = day.monthNumber == month
-                            val dayTasks = byDay[day].orEmpty()
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                                modifier = Modifier.weight(1f).fillMaxHeight()
-                                    .clickable { selected = day },
-                            ) {
-                                Text(
-                                    "${day.dayOfMonth}",
-                                    fontSize = 13.sp,
-                                    color = when {
-                                        day == today -> Pal.accent
-                                        !inMonth -> MaterialTheme.colorScheme.outline
-                                        else -> MaterialTheme.colorScheme.onSurface
-                                    },
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    dayTasks.take(3).forEach { t ->
-                                        Box(Modifier.size(6.dp).background(dotColor(t), CircleShape))
-                                    }
-                                    if (dayTasks.size > 3) Text("+${dayTasks.size - 3}", fontSize = 9.sp)
+        }
+        if (mode == 0) {
+        val first = LocalDate(year, month, 1)
+        val gridStart = first.minus(DatePeriod(days = first.dayOfWeek.ordinal))
+        val cells = remember(year, month) {
+            (0 until 42).map { gridStart.plus(DatePeriod(days = it)) }
+        }
+        Row(Modifier.fillMaxWidth()) {
+            listOf("一", "二", "三", "四", "五", "六", "日").forEach {
+                Text(it, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.outline)
+            }
+        }
+        // 6 行网格：日期 + 最多三个圆点 + +N
+        Column(Modifier.fillMaxWidth()) {
+            for (week in 0 until 6) {
+                Row(Modifier.fillMaxWidth().height(52.dp)) {
+                    cells.subList(week * 7, week * 7 + 7).forEach { day ->
+                        val inMonth = day.monthNumber == month
+                        val dayTasks = byDay[day].orEmpty()
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                                .clickable { selected = day },
+                        ) {
+                            Text(
+                                "${day.dayOfMonth}",
+                                fontSize = 13.sp,
+                                color = when {
+                                    day == today -> Pal.accent
+                                    !inMonth -> MaterialTheme.colorScheme.outline
+                                    else -> MaterialTheme.colorScheme.onSurface
+                                },
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                dayTasks.take(3).forEach { t ->
+                                    Box(Modifier.size(6.dp).background(dotColor(t), CircleShape))
                                 }
+                                if (dayTasks.size > 3) Text("+${dayTasks.size - 3}", fontSize = 9.sp)
                             }
                         }
                     }
                 }
             }
-            Text(
-                Ui.dateHead(selected.atStartOfDayIn(Ui.zone).toEpochMilliseconds()),
-                fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.outline,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-            )
-            val dayList = tasks.filter { it.done == 0L && it.due != null && Ui.local(it.due!!).date == selected }
-                .sortedWith(compareByDescending<Tasks> { it.priority }.thenBy { it.due!! })
-            LazyColumn(Modifier.fillMaxSize()) {
-                items(dayList.size, key = { "cal-${dayList[it]._id}" }) { i ->
-                    val t = dayList[i]
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().clickable { onEdit(t._id, null) }
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                    ) {
-                        Box(Modifier.size(10.dp).background(dotColor(t), CircleShape))
-                        Spacer(Modifier.width(10.dp))
-                        Text(t.title, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                        Text(Ui.time(t.due!!) + (t.end?.let { " – " + Ui.time(it) } ?: ""), fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
-                    }
+        }
+        Text(
+            Ui.dateHead(selected.atStartOfDayIn(Ui.zone).toEpochMilliseconds()),
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.outline,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+        )
+        val dayList = tasks.filter { it.done == 0L && it.due != null && Ui.local(it.due!!).date == selected }
+            .sortedWith(compareByDescending<Tasks> { it.priority }.thenBy { it.due!! })
+        LazyColumn(Modifier.fillMaxSize()) {
+            items(dayList.size, key = { "cal-${dayList[it]._id}" }) { i ->
+                val t = dayList[i]
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().clickable { onEdit(t._id, null) }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                ) {
+                    Box(Modifier.size(10.dp).background(dotColor(t), CircleShape))
+                    Spacer(Modifier.width(10.dp))
+                    Text(t.title, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                    Text(Ui.time(t.due!!) + (t.end?.let { " – " + Ui.time(it) } ?: ""), fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                 }
-                if (dayList.isEmpty()) {
-                    item { Text("这一天还没有任务", color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(24.dp)) }
-                }
-                item { Spacer(Modifier.height(64.dp)) }
             }
+            if (dayList.isEmpty()) {
+                item { Text("这一天还没有任务", color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(24.dp)) }
             }
-            if (mode == 1) {
-                WeekView(selected.minus(DatePeriod(days = selected.dayOfWeek.ordinal)), tasks) { onEdit(it, null) }
-            }
-            if (mode == 2) {
-                DayView(selected, tasks) { onEdit(it, null) }
-            }
+            item { Spacer(Modifier.height(16.dp)) }
+        }
+        }
+        if (mode == 1) {
+            WeekView(selected.minus(DatePeriod(days = selected.dayOfWeek.ordinal)), tasks) { onEdit(it, null) }
+        }
+        if (mode == 2) {
+            DayView(selected, tasks) { onEdit(it, null) }
         }
     }
 }

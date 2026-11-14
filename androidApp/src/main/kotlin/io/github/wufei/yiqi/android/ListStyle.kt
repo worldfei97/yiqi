@@ -126,11 +126,11 @@ fun StylePanelDialog(initialColor: Color, initialIcon: Long, onConfirm: (Color, 
                     TextButton(onClick = { tab = 1 }) { Text("图标", color = if (tab == 1) Pal.accent else MaterialTheme.colorScheme.outline) }
                 }
                 if (tab == 0) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Pal.listColors.forEach { c ->
                             Box(
-                                Modifier.size(24.dp).background(c, CircleShape)
-                                    .border(if (c.toArgb() == picked.toArgb()) 2.dp else 0.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                                Modifier.size(32.dp).background(c, CircleShape)
+                                    .border(if (c.toArgb() == picked.toArgb()) 3.dp else 0.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
                                     .clickable {
                                         val h = colorToHsv(c); hue = h[0]; sat = h[1]; value = h[2]; syncFromHsv()
                                     },

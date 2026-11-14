@@ -1,13 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 意栖图标前景「落点」：对勾收平成栖木 + 黄点。几何来自 design/icon.svg（×108/1024）。
+     内容全部落在 108 视图中心 66dp 安全区内；monochrome 层复用本文件。 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M54,30 a24,24 0 1,0 0.001,0 z" />
+        android:pathData="M25.313,60.961 L42.188,75.938 C51.680,68.555 63.281,54.844 79.945,53.156"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="9.492"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"/>
     <path
-        android:fillColor="#000540"
-        android:pathData="M54,48 a6,6 0 1,0 0.001,0 z" />
+        android:fillColor="#F2C94C"
+        android:pathData="M66.234,43.664 a6.539,6.539 0 1,0 13.078,0 a6.539,6.539 0 1,0 -13.078,0 z"/>
 </vector>

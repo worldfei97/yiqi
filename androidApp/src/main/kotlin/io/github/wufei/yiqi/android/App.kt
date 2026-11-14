@@ -7,6 +7,8 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import app.cash.sqldelight.driver.android.AndroidSqliteDriver
 import io.github.wufei.yiqi.core.Recurrence
 import io.github.wufei.yiqi.db.Db
@@ -23,6 +25,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         db = Db(AndroidSqliteDriver(YiqiDatabase.Schema, this, "tasks.db"))
+        ensureUnfiledList()
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_REMINDERS, "任务提醒", NotificationManager.IMPORTANCE_HIGH)
@@ -46,3 +49,22 @@ class App : Application() {
 
 /** 全包可用的应用单例入口。 */
 val Context.app: App get() = applicationContext as App
+
+/**
+ * 「未分类」系统清单的固定身份：想法转记事的默认落点（记事域的入口清单）。
+ * 固定 uuid 防止备份往返时重复生成；启动与导入备份后确保存在。
+ */
+const val UNFILED_LIST_UUID = "7c3a1d9e-4b2f-4c6a-8d5e-1f0a2b3c4d5e"
+
+fun App.ensureUnfiledList() {
+    if (db.yiqi.listsQueries.selectAllLists().executeAsList().none { it.uuid == UNFILED_LIST_UUID }) {
+        db.yiqi.listsQueries.insertList(
+            "未分类", Color(0xFF8E8E93).toArgb().toLong(), 0L, 2L,
+            UNFILED_LIST_UUID, System.currentTimeMillis(),
+        )
+    }
+}
+
+/** 「未分类」的 _id（启动与导入后已确保存在）。 */
+fun App.unfiledListId(): Long =
+    db.yiqi.listsQueries.selectAllLists().executeAsList().first { it.uuid == UNFILED_LIST_UUID }._id

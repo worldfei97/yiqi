@@ -59,7 +59,8 @@ import kotlinx.datetime.toLocalDateTime
 import java.util.UUID
 
 /**
- * 共用任务详情：新增、修改、日期时间、结束时间、优先级、提醒、清单、重复。
+ * 共用任务详情：新增、修改、日期时间、结束时间、优先级、提醒、重复。
+ * 待办不再有清单维度（想法/待办/记事三域模型）。
  * 单实例的修改不动整组规则；「停止重复」移除整组未完成实例并墓碑化规则（旧版语义）。
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -80,7 +81,7 @@ fun EditorSheet(
     var due by remember(existing) { mutableStateOf(existing?.due ?: prefillDue) }
     var end by remember(existing) { mutableStateOf(existing?.end) }
     var priority by remember(existing) { mutableStateOf(existing?.priority ?: 0L) }
-    var listId by remember(existing) { mutableStateOf(existing?.list_id) }
+    var listId by remember(existing) { mutableStateOf(existing?.list_id) } // 遗留字段：仅原样保留，不再提供选择
     var reminders by remember(existing) { mutableStateOf(existing?.let { Reminds.load(app.db, it._id) } ?: emptyList()) }
     var repeatFreq by remember { mutableIntStateOf(0) } // 0 无 1 天 2 周 3 月（间隔固定 1，与旧版 v11 一致）
     val isInstance = existing?.series != null
@@ -90,7 +91,6 @@ fun EditorSheet(
     var showEndPick by remember { mutableStateOf(false) }
     var showPriority by remember { mutableStateOf(false) }
     var showReminders by remember { mutableStateOf(false) }
-    var showListPick by remember { mutableStateOf(false) }
     var showRepeat by remember { mutableStateOf(false) }
 
     fun reschedule() = Reminders.rescheduleAll(app)
@@ -108,9 +108,6 @@ fun EditorSheet(
             EditorRow("结束时间", end?.let { Ui.time(it) } ?: "（可选）") { if (due != null) showEndPick = true }
             EditorRow("优先级", when (priority) { 2L -> "中"; 3L -> "高"; else -> "无" }) { showPriority = true }
             EditorRow("提醒", Reminds.label(reminders)) { showReminders = true }
-            EditorRow("清单", listId?.let { id ->
-                app.db.yiqi.listsQueries.selectAllLists().executeAsList().firstOrNull { it._id == id && it.deleted == 0L }?.name
-            } ?: "收集箱") { showListPick = true }
             if (!isInstance) {
                 EditorRow("重复", listOf("无", "每天", "每周", "每月")[repeatFreq]) { showRepeat = true }
             } else {
@@ -211,7 +208,11 @@ fun EditorSheet(
             text = {
                 Column {
                     listOf(0L to "无", 2L to "中", 3L to "高").forEach { (v, name) ->
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { priority = v; showPriority = false }) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().clickable { priority = v; showPriority = false }
+                                .padding(vertical = 10.dp),
+                        ) {
                             RadioButton(v == priority, onClick = { priority = v; showPriority = false })
                             Box(Modifier.size(12.dp).background(Pal.priority(v), androidx.compose.foundation.shape.CircleShape))
                             Spacer(Modifier.width(8.dp))
@@ -232,26 +233,6 @@ fun EditorSheet(
             if (existing != null) { reschedule(); onBump() }
         }
     }
-    if (showListPick) {
-        val lists = remember { app.db.yiqi.listsQueries.selectAllLists().executeAsList().filter { it.deleted == 0L && it.default_kind == 1L } }
-        AlertDialog(
-            onDismissRequest = { showListPick = false },
-            title = { Text("清单") },
-            text = {
-                Column {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { listId = null; showListPick = false }) {
-                        RadioButton(listId == null, onClick = { listId = null; showListPick = false }); Text("收集箱")
-                    }
-                    lists.forEach { l ->
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { listId = l._id; showListPick = false }) {
-                            RadioButton(listId == l._id, onClick = { listId = l._id; showListPick = false }); Text(l.name)
-                        }
-                    }
-                }
-            },
-            confirmButton = {},
-        )
-    }
     if (showRepeat) {
         AlertDialog(
             onDismissRequest = { showRepeat = false },
@@ -259,7 +240,11 @@ fun EditorSheet(
             text = {
                 Column {
                     listOf(0 to "无", 1 to "每天", 2 to "每周", 3 to "每月").forEach { (v, name) ->
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { repeatFreq = v; showRepeat = false }) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().clickable { repeatFreq = v; showRepeat = false }
+                                .padding(vertical = 10.dp),
+                        ) {
                             RadioButton(repeatFreq == v, onClick = { repeatFreq = v; showRepeat = false }); Text(name)
                         }
                     }

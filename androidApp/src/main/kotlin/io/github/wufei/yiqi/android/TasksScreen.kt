@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,21 +18,25 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -47,9 +52,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
@@ -60,13 +62,10 @@ import kotlinx.datetime.TimeZone
 import kotlinx.datetime.atTime
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
-import io.github.wufei.yiqi.core.QuickAdd
 import io.github.wufei.yiqi.core.TaskGrouper
-import io.github.wufei.yiqi.db.Db
 import io.github.wufei.yiqi.db.Tasks
-import java.util.UUID
 
-/** 待办页：快速添加 + 分组列表（可折叠）+ 长按多选批量操作 + 标题即时搜索。 */
+/** 待办页：列表⇄日历双态。FAB 新建（与记事页一致）+ 分组列表 + 批量操作 + 搜索。 */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun TasksScreen(
@@ -74,34 +73,32 @@ fun TasksScreen(
     listKey: String,
     dataVersion: Int,
     drawerState: DrawerState,
-    focusSignal: Int,
     onBump: () -> Unit,
-    onOpenSettings: () -> Unit,
     onOpenList: (String) -> Unit,
-    onEdit: (Long, Long?) -> Unit,
+    onEdit: (Long, Long?, Long?) -> Unit,
 ) {
     val app = LocalContext.current.app
     val scope = rememberCoroutineScope()
     val all = remember(dataVersion) { app.db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L } }
-    val lists = remember(dataVersion) { app.db.yiqi.listsQueries.selectAllLists().executeAsList().filter { it.deleted == 0L } }
-    val listId = listKey.removePrefix("list:").toLongOrNull()
 
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf(setOf<Long>()) }
     var manualCollapsed by remember { mutableStateOf(mapOf<String, Boolean>()) }
     var showReschedule by remember { mutableStateOf(false) }
-    var showMove by remember { mutableStateOf(false) }
+    var calendarMode by remember { mutableStateOf(false) }
+    // 从抽屉切换视图时退出日历态回列表
+    LaunchedEffect(listKey) { calendarMode = false }
 
     val selecting = selected.isNotEmpty()
     val title = when {
         searchOpen -> "搜索"
-        listKey == "inbox" -> "收集箱"
         listKey == "today" -> "今天"
         listKey == "week" -> "最近7天"
         listKey == "plan" -> "计划"
+        listKey == "nodate" -> "无日期"
         listKey == "done" -> "已完成"
-        else -> lists.firstOrNull { it._id == listId }?.name ?: "意栖"
+        else -> "待办"
     }
 
     fun toggleSelect(id: Long) {
@@ -124,85 +121,105 @@ fun TasksScreen(
         onBump()
     }
 
-    Column(Modifier.fillMaxSize()) {
-        TopAppBar(
-            navigationIcon = {
-                IconButton(onClick = { scope.launch { drawerState.open() } }) { Icon(Icons.Filled.Menu, "抽屉") }
-            },
-            title = { Text(title) },
-            actions = {
-                IconButton(onClick = { searchOpen = !searchOpen; if (!searchOpen) query = ""; selected = setOf() }) {
-                    Icon(if (searchOpen) Icons.Filled.Close else Icons.Filled.Search, "搜索")
-                }
-                IconButton(onClick = onOpenSettings) { Icon(Icons.Filled.Settings, "设置") }
-            },
-        )
-
-        if (searchOpen) {
-            OutlinedTextField(
-                value = query, onValueChange = { query = it },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                placeholder = { Text("输入关键词开始搜索") }, singleLine = true,
+    Scaffold(
+        // 外层 Scaffold 已消费系统栏 inset，这里关掉避免双重状态栏留白
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        floatingActionButton = {
+            if (!selecting) {
+                FloatingActionButton(
+                    onClick = { onEdit(-1L, null, null) },
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ) { Icon(Icons.Filled.Add, "新建待办") }
+            }
+        },
+    ) { pad ->
+        Column(Modifier.fillMaxSize().padding(pad)) {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = { scope.launch { drawerState.open() } }) { Icon(Icons.Filled.Menu, "抽屉") }
+                },
+                title = { Text(if (calendarMode) "日历" else title) },
+                actions = {
+                    IconButton(onClick = { searchOpen = !searchOpen; if (!searchOpen) query = ""; selected = setOf() }) {
+                        Icon(if (searchOpen) Icons.Filled.Close else Icons.Filled.Search, "搜索")
+                    }
+                    IconButton(onClick = { calendarMode = !calendarMode; selected = setOf() }) {
+                        Icon(if (calendarMode) Icons.Filled.List else Icons.Filled.DateRange, if (calendarMode) "列表视图" else "日历视图")
+                    }
+                },
             )
-        } else if (!selecting) {
-            QuickAddRow(listKey, onBump, focusSignal)
-        }
 
-        val groups = remember(all, listKey, dataVersion) { TaskGrouper.group(all, listKey, Ui.zone, System.currentTimeMillis()) }
-        val searchResults = remember(all, query) {
-            if (query.isBlank()) emptyList()
-            else all.filter { it.title.contains(query, ignoreCase = true) }
-                .sortedWith(compareBy<Tasks> { it.done != 0L }.thenBy { it.due == null }.thenByDescending { it.due ?: 0L })
-        }
-
-        LazyColumn(Modifier.weight(1f)) {
-            if (searchOpen) {
-                item { Text("匹配 ${searchResults.size} 项", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) }
-                items(searchResults.size, key = { "s-${searchResults[it]._id}" }) { i ->
-                    TaskRow(dark, searchResults[i], selecting, searchResults[i]._id in selected, { toggleSelect(searchResults[i]._id) }, onBump, onEdit)
-                }
-                if (query.isNotBlank() && searchResults.isEmpty()) item { Text("没有匹配的任务", color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(24.dp)) }
+            if (calendarMode) {
+                // 日历是待办的时间维度视图：看与点选，捕获仍走列表态的快速添加
+                CalendarScreen(dataVersion, onBump = onBump, onEdit = { id, prefill -> onEdit(id, prefill, null) })
             } else {
-                groups.forEach { (name, rows) ->
-                    val key = "$listKey|$name"
-                    val collapsed = manualCollapsed[key] ?: (name == "逾期" && rows.size >= 5)
-                    item(key = "head-$name") {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth().clickable { manualCollapsed = manualCollapsed + (key to !collapsed) }
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                        ) {
-                            Text(name, fontSize = 13.sp, color = if (name == "逾期") Pal.danger else MaterialTheme.colorScheme.outline)
-                            Spacer(Modifier.weight(1f))
-                            Text("${rows.size}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (collapsed) "▸" else "▾", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
-                        }
-                    }
-                    if (!collapsed) {
-                        items(rows.size, key = { "task-${rows[it]._id}" }) { i ->
-                            TaskRow(dark, rows[i], selecting, rows[i]._id in selected, { toggleSelect(rows[i]._id) }, onBump, onEdit)
-                        }
-                    }
-                    item(key = "foot-$name") { Spacer(Modifier.height(4.dp)) }
-                }
-                if (groups.isEmpty()) item { Text("想法有落脚处", color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(32.dp)) }
+            if (searchOpen) {
+                OutlinedTextField(
+                    value = query, onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    placeholder = { Text("输入关键词开始搜索") }, singleLine = true,
+                )
             }
-        }
 
-        if (selecting) {
-            Row(
-                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = { selected = if (searchOpen) searchResults.map { it._id }.toSet() else groups.flatMap { it.second }.map { it._id }.toSet() }) { Text("全选") }
-                TextButton(onClick = { showReschedule = true }) { Text("改期") }
-                TextButton(onClick = { showMove = true }) { Text("移动") }
-                TextButton(onClick = { batchComplete() }) { Text("完成") }
-                TextButton(onClick = { batchDelete() }) { Text("删除", color = Pal.danger) }
-                Spacer(Modifier.weight(1f))
-                IconButton(onClick = { selected = setOf() }) { Icon(Icons.Filled.Close, "退出选择") }
+            val groups = remember(all, listKey, dataVersion) { TaskGrouper.group(all, listKey, Ui.zone, System.currentTimeMillis()) }
+            val searchResults = remember(all, query) {
+                if (query.isBlank()) emptyList()
+                else all.filter { it.title.contains(query, ignoreCase = true) }
+                    .sortedWith(compareBy<Tasks> { it.done != 0L }.thenBy { it.due == null }.thenByDescending { it.due ?: 0L })
             }
+
+            LazyColumn(Modifier.weight(1f)) {
+                if (searchOpen) {
+                    item { Text("匹配 ${searchResults.size} 项", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) }
+                    items(searchResults.size, key = { "s-${searchResults[it]._id}" }) { i ->
+                        TaskRow(dark, searchResults[i], selecting, searchResults[i]._id in selected, { toggleSelect(searchResults[i]._id) }, onBump, onEdit)
+                    }
+                    if (query.isNotBlank() && searchResults.isEmpty()) item { Text("没有匹配的任务", color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(24.dp)) }
+                } else {
+                    groups.forEach { (name, rows) ->
+                        val key = "$listKey|$name"
+                        val collapsed = manualCollapsed[key] ?: (name == "逾期" && rows.size >= 5)
+                        item(key = "head-$name") {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth().clickable { manualCollapsed = manualCollapsed + (key to !collapsed) }
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                            ) {
+                                // 数量紧跟分组名（逾期 3 / 今天 5），行尾只留折叠箭头
+                                Text(name, fontSize = 13.sp, color = if (name == "逾期") Pal.danger else MaterialTheme.colorScheme.outline)
+                                Spacer(Modifier.width(6.dp))
+                                Text("${rows.size}", fontSize = 13.sp, color = if (name == "逾期") Pal.danger else MaterialTheme.colorScheme.outline)
+                                Spacer(Modifier.weight(1f))
+                                Text(if (collapsed) "▸" else "▾", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                            }
+                        }
+                        if (!collapsed) {
+                            items(rows.size, key = { "task-${rows[it]._id}" }) { i ->
+                                TaskRow(dark, rows[i], selecting, rows[i]._id in selected, { toggleSelect(rows[i]._id) }, onBump, onEdit)
+                            }
+                        }
+                        item(key = "foot-$name") { Spacer(Modifier.height(4.dp)) }
+                    }
+                    if (groups.isEmpty()) item { Text("想法有落脚处", color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(32.dp)) }
+                }
+            }
+
+            if (selecting) {
+                Row(
+                    Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = { selected = if (searchOpen) searchResults.map { it._id }.toSet() else groups.flatMap { it.second }.map { it._id }.toSet() }) { Text("全选") }
+                    TextButton(onClick = { showReschedule = true }) { Text("改期") }
+                    TextButton(onClick = { batchComplete() }) { Text("完成") }
+                    TextButton(onClick = { batchDelete() }) { Text("删除", color = Pal.danger) }
+                    Spacer(Modifier.weight(1f))
+                    IconButton(onClick = { selected = setOf() }) { Icon(Icons.Filled.Close, "退出选择") }
+                }
+            }
+            } // calendarMode 列表态
         }
     }
 
@@ -231,27 +248,6 @@ fun TasksScreen(
             dismissButton = { TextButton(onClick = { showReschedule = false }) { Text("取消") } },
         ) { DatePicker(state) }
     }
-
-    if (showMove) {
-        AlertDialog(
-            onDismissRequest = { showMove = false },
-            title = { Text("移动 ${selected.size} 项到") },
-            text = {
-                Column {
-                    Row(Modifier.fillMaxWidth().clickable { moveSelected(app.db, null, selected); selected = setOf(); showMove = false; onBump() }.padding(vertical = 10.dp)) { Text("收集箱") }
-                    lists.filter { it.default_kind == 1L }.forEach { l ->
-                        Row(Modifier.fillMaxWidth().clickable { moveSelected(app.db, l._id, selected); selected = setOf(); showMove = false; onBump() }.padding(vertical = 10.dp)) { Text(l.name) }
-                    }
-                }
-            },
-            confirmButton = {},
-        )
-    }
-}
-
-private fun moveSelected(db: Db, listId: Long?, ids: Set<Long>) {
-    val now = System.currentTimeMillis()
-    ids.forEach { db.yiqi.tasksQueries.setTaskList(listId, now, it) }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -263,14 +259,14 @@ private fun TaskRow(
     isSelected: Boolean,
     onToggle: () -> Unit,
     onBump: () -> Unit,
-    onEdit: (Long, Long?) -> Unit,
+    onEdit: (Long, Long?, Long?) -> Unit,
 ) {
     val done = t.done != 0L
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth()
             .combinedClickable(
-                onClick = { if (selecting) onToggle() else onEdit(t._id, null) },
+                onClick = { if (selecting) onToggle() else onEdit(t._id, null, null) },
                 onLongClick = { onToggle() },
             )
             .padding(horizontal = 16.dp, vertical = 10.dp),
@@ -297,53 +293,13 @@ private fun TaskRow(
                 color = if (done) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
             )
             if (t.due != null && !done) {
-                Text(Ui.time(t.due!!) + if (t.end != null) " – " + Ui.time(t.end!!) else "", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                val overdue = t.due!! < System.currentTimeMillis()
+                Text(
+                    Ui.dueTag(t.due!!) + if (t.end != null) " – " + Ui.time(t.end!!) else "",
+                    fontSize = 12.sp,
+                    color = if (overdue) Pal.danger else MaterialTheme.colorScheme.outline,
+                )
             }
-        }
-    }
-}
-
-@Composable
-private fun QuickAddRow(listKey: String, onBump: () -> Unit, focusSignal: Int) {
-    val app = LocalContext.current.app
-    var input by remember { mutableStateOf("") }
-    val parsed = remember(input) { QuickAdd.parse(input.ifBlank { null }, System.currentTimeMillis(), Ui.zone) }
-    val focusRequester = remember { FocusRequester() }
-    val keyboard = LocalSoftwareKeyboardController.current
-    LaunchedEffect(focusSignal) {
-        if (focusSignal > 0) {
-            focusRequester.requestFocus()
-            keyboard?.show()
-        }
-    }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-        OutlinedTextField(
-            value = input, onValueChange = { input = it },
-            modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
-            placeholder = { Text("明天下午3点 项目会议 !2") }, singleLine = true,
-            trailingIcon = {
-                IconButton(onClick = {
-                    if (input.isBlank()) return@IconButton
-                    val now = System.currentTimeMillis()
-                    val kindList = listKey.startsWith("list:")
-                    if (!kindList && listKey == "inbox" && parsed.due == 0L && parsed.priority == 0) {
-                        app.db.yiqi.notesQueries.insertNote(null, parsed.title, "", null, now, now, UUID.randomUUID().toString(), now)
-                    } else {
-                        app.db.yiqi.tasksQueries.insertOneOff(
-                            parsed.title, "", parsed.priority.toLong(), 0, now,
-                            parsed.due.takeIf { it > 0 }, parsed.end.takeIf { it > 0 },
-                            listKey.removePrefix("list:").toLongOrNull(),
-                            UUID.randomUUID().toString(), now,
-                        )
-                        Reminders.rescheduleAll(app)
-                    }
-                    input = ""
-                    onBump()
-                }) { Icon(Icons.Filled.Check, "添加") }
-            },
-        )
-        if (input.isNotBlank()) {
-            Text(parsed.summary.ifBlank { parsed.title }, fontSize = 12.sp, color = Pal.accent, modifier = Modifier.padding(top = 4.dp, start = 8.dp))
         }
     }
 }

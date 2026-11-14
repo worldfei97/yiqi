@@ -16,6 +16,7 @@
 - 序列化：kotlinx.serialization——备份格式就是未来的同步协议，必须放在 shared。
 - 业务层只写一份：QuickAdd 中文自然语言解析、Recurrence 月末/夏令时数学、Reminds 提醒偏移，全部进 shared 并配 JVM 单测。
 - 平台差异走 expect/actual：闹钟（AlarmManager vs 托盘常驻 + ScheduledExecutor）、通知、开机自启、偏好存储。
+- 应用图标：源稿 `design/icon.svg`（1024 设计坐标）；Android 前景矢量按 ×108/1024 手写同坐标，桌面 ico/托盘/窗口 PNG 由 `design/tools/GenIcon.java` 生成——改图标需三处同步，见 `design/README.md`。
 
 ## 命名规范
 

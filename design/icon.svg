@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- 意栖应用图标 · 正式稿「落点」
+       对勾＝待办；长笔收平成一根栖木＝「想法有落脚处」；黄点＝记事/想法落在栖上。
+       配色：品牌蓝渐变 #4F83F2→#3E68DE（中点≈主色 #4778E8），白勾，黄点取清单色板 #F2C94C。
+       起笔收到 (240,578)：保证全部笔迹（含圆头端帽）落在 Android 自适应图标 66dp 安全区内。
+       桌面端 ico/托盘/窗口图标由 design/tools/GenIcon.java 按同一几何生成。 -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4F83F2"/>
+      <stop offset="1" stop-color="#3E68DE"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="232" fill="url(#bg)"/>
+  <path d="M240 578 L400 720 C490 650 600 520 758 504"
+        fill="none" stroke="#FFFFFF" stroke-width="90"
+        stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="690" cy="414" r="62" fill="#F2C94C"/>
+</svg>

@@ -13,11 +13,21 @@ object Pal {
     val danger = Color(0xFFE03131)
     var accent by mutableStateOf(Color(0xFF4778EB))
 
-    /** 强调色四档（蓝/绿/紫/青）；优先级三色不随皮肤变（一个颜色一个含义）。 */
-    val accentPresets = listOf(Color(0xFF4778EB), Color(0xFF3FAE7A), Color(0xFF9B51E0), Color(0xFF2D9CDB))
-    val accentPresetsDark = listOf(Color(0xFF7BA1F7), Color(0xFF6FCF97), Color(0xFFBB86FC), Color(0xFF56CCF2))
+    /** 主题模式（0 跟随系统 1 浅色 2 深色），全局响应式——设置后即时生效，不等重组链。 */
+    var themeMode by mutableStateOf(0)
+
+    /** 强调色八档（蓝/绿/紫/青/橙/玫红/靛蓝/石墨）；优先级三色不随皮肤变（一个颜色一个含义）。 */
+    val accentPresets = listOf(
+        Color(0xFF4778EB), Color(0xFF3FAE7A), Color(0xFF9B51E0), Color(0xFF2D9CDB),
+        Color(0xFFE8752A), Color(0xFFD64C8B), Color(0xFF5E6AD2), Color(0xFF5F6B7A),
+    )
+    val accentPresetsDark = listOf(
+        Color(0xFF7BA1F7), Color(0xFF6FCF97), Color(0xFFBB86FC), Color(0xFF56CCF2),
+        Color(0xFFF5A15C), Color(0xFFE88BC0), Color(0xFF8E97E8), Color(0xFF9AA5B1),
+    )
+    val accentNames = listOf("蓝色", "绿色", "紫色", "青色", "橙色", "玫红", "靛蓝", "石墨")
     fun applyAccent(index: Int, dark: Boolean) {
-        accent = (if (dark) accentPresetsDark else accentPresets)[index.coerceIn(0, 3)]
+        accent = (if (dark) accentPresetsDark else accentPresets)[index.coerceIn(0, accentPresets.lastIndex)]
     }
 
     fun priority(p: Long): Color = when (p) {

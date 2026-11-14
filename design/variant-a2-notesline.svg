@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- 方案 A 变体「勾尾 + 记事横线」：长笔收平成栖木，尾下加一条短横线，
+       两道线正是记事的文字行——小鸟站在第一行上。对勾=待办，横线=记事，鸟=想法落脚。 -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4F83F2"/>
+      <stop offset="1" stop-color="#3E68DE"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="232" fill="url(#bg)"/>
+  <!-- 对勾：收笔放平成栖木 -->
+  <path d="M225 570 L400 720 C490 650 600 520 758 504"
+        fill="none" stroke="#FFFFFF" stroke-width="90"
+        stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- 记事第二行 -->
+  <path d="M658 636 L778 624"
+        fill="none" stroke="#FFFFFF" stroke-width="84" stroke-linecap="round"/>
+  <!-- 双圆鸟 -->
+  <g fill="#F2C94C">
+    <path d="M585 395 L515 352 L570 440 Z"/>
+    <circle cx="640" cy="415" r="62"/>
+    <circle cx="696" cy="372" r="46"/>
+    <path d="M735 365 L788 380 L738 396 Z"/>
+  </g>
+  <circle cx="706" cy="364" r="9" fill="#FFFFFF"/>
+</svg>

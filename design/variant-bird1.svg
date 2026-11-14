@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- 鸟形 1「雏鸟」：圆身 + 白色眼睛 + 喙，极简 -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4F83F2"/>
+      <stop offset="1" stop-color="#3E68DE"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="232" fill="url(#bg)"/>
+  <path d="M225 570 L400 720 C490 650 600 520 758 504"
+        fill="none" stroke="#FFFFFF" stroke-width="90"
+        stroke-linecap="round" stroke-linejoin="round"/>
+  <g>
+    <ellipse cx="672" cy="418" rx="76" ry="58" fill="#F2C94C"/>
+    <path d="M742 400 L798 416 L746 434 Z" fill="#F2C94C"/>
+    <circle cx="704" cy="394" r="10" fill="#FFFFFF"/>
+  </g>
+</svg>

@@ -14,19 +14,28 @@ import kotlin.time.Instant
  */
 object TaskGrouper {
 
+    /** 三个时间锚点（UTC 日初口径）：今天 0 点 / 明天 0 点 / 7 天后 0 点。 */
+    private fun anchors(zone: TimeZone, nowMillis: Long): Triple<Long, Long, Long> {
+        val todayStart = Instant.fromEpochMilliseconds(nowMillis).toLocalDateTime(zone).date
+            .atStartOfDayIn(zone).toEpochMilliseconds()
+        val tomorrowStart = todayStart + 86400000L
+        val weekEnd = todayStart + 7 * 86400000L
+        return Triple(todayStart, tomorrowStart, weekEnd)
+    }
+
     fun group(
         tasks: List<io.github.wufei.yiqi.db.Tasks>,
         listKey: String,
         zone: TimeZone,
         nowMillis: Long,
     ): List<Pair<String, List<io.github.wufei.yiqi.db.Tasks>>> {
-        val todayStart = Instant.fromEpochMilliseconds(nowMillis).toLocalDateTime(zone).date
-            .atStartOfDayIn(zone).toEpochMilliseconds()
-        val tomorrowStart = todayStart + 86400000L
+        val (todayStart, tomorrowStart, weekEnd) = anchors(zone, nowMillis)
         val dayAfter = tomorrowStart + 86400000L
-        val weekEnd = todayStart + 7 * 86400000L
 
         val alive = when (listKey) {
+            // 无日期桶：未完成且没定日子（Android 待办域的五条固定视图之一）
+            "nodate" -> tasks.filter { it.done == 0L && it.due == null }
+            // inbox/list: 为桌面端遗留口径（Android 已改为想法域 + 无日期桶）
             "inbox" -> tasks.filter { it.list_id == null }
             "today" -> tasks.filter { it.done == 0L && it.due != null && (it.end ?: it.due!!) < tomorrowStart }
             "week" -> tasks.filter { it.done == 0L && it.due != null && (it.end ?: it.due!!) < weekEnd }
@@ -54,5 +63,27 @@ object TaskGrouper {
             "已完成" to done,
         )
         return g.filter { it.value.isNotEmpty() }.map { it.key to it.value }
+    }
+
+    /**
+     * 抽屉固定视图的数量徽标（两端共用）。调用方先滤掉软删。
+     * 口径与 group 的 alive 集一致：今天/最近7天/计划只数未完成（负担指示），
+     * 无日期数未定日子的未完成，inbox 为桌面遗留口径，已完成数完成态。
+     */
+    fun counts(
+        tasks: List<io.github.wufei.yiqi.db.Tasks>,
+        zone: TimeZone,
+        nowMillis: Long,
+    ): Map<String, Int> {
+        val (_, tomorrowStart, weekEnd) = anchors(zone, nowMillis)
+        fun deadline(t: io.github.wufei.yiqi.db.Tasks): Long = t.end ?: t.due ?: 0L
+        return linkedMapOf(
+            "nodate" to tasks.count { it.done == 0L && it.due == null },
+            "inbox" to tasks.count { it.list_id == null && it.done == 0L },
+            "today" to tasks.count { it.done == 0L && it.due != null && deadline(it) < tomorrowStart },
+            "week" to tasks.count { it.done == 0L && it.due != null && deadline(it) < weekEnd },
+            "plan" to tasks.count { it.done == 0L && it.due != null && deadline(it) >= tomorrowStart },
+            "done" to tasks.count { it.done != 0L },
+        )
     }
 }

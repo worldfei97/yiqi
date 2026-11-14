@@ -95,7 +95,14 @@ object DesktopApp {
 
     private fun startTray() {
         val iconFile = File(dataDir, "tray.png")
-        if (!iconFile.exists()) {
+        val resBytes = runCatching {
+            DesktopApp::class.java.classLoader.getResourceAsStream("icon/tray-32.png")?.use { it.readBytes() }
+        }.getOrNull()
+        if (resBytes != null) {
+            // 每次启动覆盖写：托盘图跟随应用版本更新，不残留旧图
+            iconFile.writeBytes(resBytes)
+        } else {
+            // 兜底：资源缺失（不应发生）时仍画一枚占位圆点
             val img = BufferedImage(32, 32, BufferedImage.TYPE_INT_ARGB)
             val g = img.createGraphics()
             g.setColor(java.awt.Color(0x47, 0x78, 0xE8))

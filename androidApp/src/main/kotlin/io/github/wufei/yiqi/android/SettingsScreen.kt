@@ -2,7 +2,12 @@ package io.github.wufei.yiqi.android
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,10 +15,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -21,7 +30,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -34,6 +45,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -83,6 +95,7 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                     }
                 }
                 Recurrence.expand(app.db, System.currentTimeMillis())
+                app.ensureUnfiledList()
                 Reminders.rescheduleAll(context)
                 onBump()
                 importResult = "已导入 ${result.tasks} 条任务、${result.notes} 条记事\n导入前副本：${result.safety}"
@@ -98,10 +111,7 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
             title = { Text("设置") },
         )
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
-            Spacer(Modifier.height(16.dp))
-            Text("意栖", fontSize = 24.sp)
-            Text("想法有落脚处", fontSize = 13.sp, color = MaterialTheme.colorScheme.outline)
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(8.dp))
             HorizontalDivider()
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { showTheme = true }.padding(vertical = 14.dp)) {
                 Text("主题")
@@ -148,16 +158,18 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
             onDismissRequest = { showTheme = false },
             title = { Text("主题") },
             text = {
-                Column {
-                    listOf(0 to "跟随系统", 1 to "浅色", 2 to "深色").forEach { (v, name) ->
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable {
-                            app.prefs.edit().putInt("theme_mode", v).apply()
-                            showTheme = false
-                            onBump()
-                        }) {
-                            RadioButton(app.prefs.getInt("theme_mode", 0) == v, onClick = null)
-                            Text(name)
-                        }
+                // 分段按钮即点即生效，弹窗保持打开可反复试
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    listOf(0 to "跟随系统", 1 to "浅色", 2 to "深色").forEachIndexed { i, (v, name) ->
+                        SegmentedButton(
+                            selected = Pal.themeMode == v,
+                            onClick = {
+                                app.prefs.edit().putInt("theme_mode", v).apply()
+                                Pal.themeMode = v
+                                onBump()
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(index = i, count = 3),
+                        ) { Text(name) }
                     }
                 }
             },
@@ -169,15 +181,39 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
             onDismissRequest = { showAccent = false },
             title = { Text("强调色") },
             text = {
-                Column {
-                    listOf(0 to "蓝色", 1 to "绿色", 2 to "紫色", 3 to "青色").forEach { (v, name) ->
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable {
-                            app.prefs.edit().putInt("accent", v).apply()
-                            showAccent = false
-                            onBump()
-                        }) {
-                            RadioButton(app.prefs.getInt("accent", 0) == v, onClick = null)
-                            Text(name)
+                // 色板即点即生效（写入前后台读 Pal.accent 保证选中圈同步）；8 色 4 列两行
+                val presets = if (dark) Pal.accentPresetsDark else Pal.accentPresets
+                val selectedIndex = presets.indexOf(Pal.accent)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Pal.accentNames.chunked(4).forEachIndexed { row, names ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            names.forEachIndexed { col, name ->
+                                val v = row * 4 + col
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            app.prefs.edit().putInt("accent", v).apply()
+                                            Pal.applyAccent(v, dark)
+                                            onBump()
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                ) {
+                                    Box(
+                                        Modifier.size(44.dp)
+                                            .background(presets[v], CircleShape)
+                                            .border(
+                                                if (selectedIndex == v) BorderStroke(3.dp, MaterialTheme.colorScheme.onSurface) else BorderStroke(0.dp, androidx.compose.ui.graphics.Color.Transparent),
+                                                CircleShape,
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (selectedIndex == v) Icon(Icons.Filled.Check, null, Modifier.size(22.dp), tint = androidx.compose.ui.graphics.Color.White)
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(name, fontSize = 11.sp, color = if (selectedIndex == v) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline)
+                                }
+                            }
                         }
                     }
                 }
@@ -200,12 +236,7 @@ private fun themeName(mode: Int) = when (mode) {
     else -> "跟随系统"
 }
 
-private fun accentName(index: Int) = when (index) {
-    1 -> "绿色"
-    2 -> "紫色"
-    3 -> "青色"
-    else -> "蓝色"
-}
+private fun accentName(index: Int) = Pal.accentNames.getOrElse(index) { "蓝色" }
 
 /** 回收站：任务与记事的软删行，恢复或永久删除；「清空」连附件媒体一起清。 */
 @OptIn(ExperimentalMaterial3Api::class)
