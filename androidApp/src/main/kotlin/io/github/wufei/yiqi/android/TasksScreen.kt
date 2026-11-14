@@ -7,12 +7,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,9 +26,11 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -37,22 +41,28 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -87,6 +97,8 @@ fun TasksScreen(
     var manualCollapsed by remember { mutableStateOf(mapOf<String, Boolean>()) }
     var showReschedule by remember { mutableStateOf(false) }
     var calendarMode by remember { mutableStateOf(false) }
+    // 左滑删除的确认对象；与想法页同构：滑到底弹确认框，软删进回收站
+    var deleteFor by remember { mutableStateOf<Tasks?>(null) }
     // 从抽屉切换视图时退出日历态回列表
     LaunchedEffect(listKey) { calendarMode = false }
 
@@ -121,6 +133,15 @@ fun TasksScreen(
         onBump()
     }
 
+    // 点行首圆圈：直接切换完成态，不进编辑器
+    fun toggleDone(t: Tasks) {
+        val now = System.currentTimeMillis()
+        if (t.done == 0L) app.db.yiqi.tasksQueries.markCompleted(now, now, t._id)
+        else app.db.yiqi.tasksQueries.unmarkTask(now, t._id)
+        Reminders.rescheduleAll(app)
+        onBump()
+    }
+
     Scaffold(
         // 外层 Scaffold 已消费系统栏 inset，这里关掉避免双重状态栏留白
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -138,9 +159,10 @@ fun TasksScreen(
         Column(Modifier.fillMaxSize().padding(pad)) {
             TopAppBar(
                 navigationIcon = {
-                    IconButton(onClick = { scope.launch { drawerState.open() } }) { Icon(Icons.Filled.Menu, "抽屉") }
+                    IconButton(onClick = { scope.launch { drawerState.open() } }) { Icon(Icons.Filled.Menu, "打开导航抽屉") }
                 },
-                title = { Text(if (calendarMode) "日历" else title) },
+                title = { Text(if (calendarMode) "日历" else title, fontWeight = FontWeight.SemiBold) },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 actions = {
                     IconButton(onClick = { searchOpen = !searchOpen; if (!searchOpen) query = ""; selected = setOf() }) {
                         Icon(if (searchOpen) Icons.Filled.Close else Icons.Filled.Search, "搜索")
@@ -158,7 +180,8 @@ fun TasksScreen(
             if (searchOpen) {
                 OutlinedTextField(
                     value = query, onValueChange = { query = it },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(12.dp),
                     placeholder = { Text("输入关键词开始搜索") }, singleLine = true,
                 )
             }
@@ -170,11 +193,11 @@ fun TasksScreen(
                     .sortedWith(compareBy<Tasks> { it.done != 0L }.thenBy { it.due == null }.thenByDescending { it.due ?: 0L })
             }
 
-            LazyColumn(Modifier.weight(1f)) {
+            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 84.dp)) {
                 if (searchOpen) {
                     item { Text("匹配 ${searchResults.size} 项", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) }
                     items(searchResults.size, key = { "s-${searchResults[it]._id}" }) { i ->
-                        TaskRow(dark, searchResults[i], selecting, searchResults[i]._id in selected, { toggleSelect(searchResults[i]._id) }, onBump, onEdit)
+                        TaskRow(dark, searchResults[i], selecting, searchResults[i]._id in selected, { toggleSelect(searchResults[i]._id) }, { toggleDone(searchResults[i]) }, { deleteFor = searchResults[i] }, onBump, onEdit)
                     }
                     if (query.isNotBlank() && searchResults.isEmpty()) item { Text("没有匹配的任务", color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(24.dp)) }
                 } else {
@@ -185,19 +208,19 @@ fun TasksScreen(
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth().clickable { manualCollapsed = manualCollapsed + (key to !collapsed) }
-                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
                             ) {
                                 // 数量紧跟分组名（逾期 3 / 今天 5），行尾只留折叠箭头
-                                Text(name, fontSize = 13.sp, color = if (name == "逾期") Pal.danger else MaterialTheme.colorScheme.outline)
+                                Text(name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = if (name == "逾期") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                                 Spacer(Modifier.width(6.dp))
-                                Text("${rows.size}", fontSize = 13.sp, color = if (name == "逾期") Pal.danger else MaterialTheme.colorScheme.outline)
+                                Text("${rows.size}", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = if (name == "逾期") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                                 Spacer(Modifier.weight(1f))
-                                Text(if (collapsed) "▸" else "▾", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                                Text(if (collapsed) "▸" else "▾", fontSize = 14.sp, color = MaterialTheme.colorScheme.outline)
                             }
                         }
                         if (!collapsed) {
                             items(rows.size, key = { "task-${rows[it]._id}" }) { i ->
-                                TaskRow(dark, rows[i], selecting, rows[i]._id in selected, { toggleSelect(rows[i]._id) }, onBump, onEdit)
+                                TaskRow(dark, rows[i], selecting, rows[i]._id in selected, { toggleSelect(rows[i]._id) }, { toggleDone(rows[i]) }, { deleteFor = rows[i] }, onBump, onEdit)
                             }
                         }
                         item(key = "foot-$name") { Spacer(Modifier.height(4.dp)) }
@@ -248,6 +271,8 @@ fun TasksScreen(
             dismissButton = { TextButton(onClick = { showReschedule = false }) { Text("取消") } },
         ) { DatePicker(state) }
     }
+
+    deleteFor?.let { DeleteTaskDialog(it, onBump = onBump, onDismiss = { deleteFor = null }) }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -258,48 +283,97 @@ private fun TaskRow(
     selecting: Boolean,
     isSelected: Boolean,
     onToggle: () -> Unit,
+    onToggleDone: () -> Unit,
+    onDelete: () -> Unit,
     onBump: () -> Unit,
     onEdit: (Long, Long?, Long?) -> Unit,
 ) {
     val done = t.done != 0L
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth()
-            .combinedClickable(
-                onClick = { if (selecting) onToggle() else onEdit(t._id, null, null) },
-                onLongClick = { onToggle() },
-            )
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-    ) {
-        if (selecting) {
-            Checkbox(isSelected, onCheckedChange = { onToggle() })
-            Spacer(Modifier.width(8.dp))
-        } else {
-            val ring = if (done) Pal.accent else Pal.priority(t.priority)
+    // SwipeToDismissBox 的 confirmValueChange 只在创建时捕获一次，读最新回调防数据刷新后拿到陈旧条目
+    val currentOnDelete by rememberUpdatedState(onDelete)
+    val dismissState = rememberSwipeToDismissBoxState(confirmValueChange = { value ->
+        if (value == SwipeToDismissBoxValue.EndToStart) currentOnDelete()
+        false // 不真正滑走：确认删除后由数据刷新移除，取消则弹回
+    })
+    // 任务数据一变（编辑保存、完成切换）就复位滑删状态，防止红色删除背景残留在行上
+    LaunchedEffect(t.updated_at) { dismissState.snapTo(SwipeToDismissBoxValue.Settled) }
+    SwipeToDismissBox(
+        state = dismissState,
+        enableDismissFromStartToEnd = false,
+        // 多选态禁滑：长按进选择后滑动会跟 Checkbox 冲突
+        enableDismissFromEndToStart = !selecting,
+        backgroundContent = {
             Box(
-                Modifier.size(22.dp)
-                    .background(if (done) Pal.accent else Color.Transparent, CircleShape)
-                    .border(if (t.priority == 3L) 3.dp else 2.dp, ring, CircleShape),
-                contentAlignment = Alignment.Center,
+                Modifier.fillMaxSize().padding(horizontal = 12.dp)
+                    .background(Pal.danger, RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.CenterEnd,
             ) {
-                if (done) Icon(Icons.Filled.Check, null, Modifier.size(16.dp), tint = Color.White)
+                Icon(Icons.Filled.Delete, "删除", Modifier.padding(horizontal = 20.dp), tint = Color.White)
             }
-            Spacer(Modifier.width(12.dp))
-        }
-        Column(Modifier.weight(1f)) {
-            Text(
-                t.title, fontSize = 16.sp,
-                textDecoration = if (done) TextDecoration.LineThrough else null,
-                color = if (done) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
-            )
-            if (t.due != null && !done) {
-                val overdue = t.due!! < System.currentTimeMillis()
-                Text(
-                    Ui.dueTag(t.due!!) + if (t.end != null) " – " + Ui.time(t.end!!) else "",
-                    fontSize = 12.sp,
-                    color = if (overdue) Pal.danger else MaterialTheme.colorScheme.outline,
+        },
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+                .combinedClickable(
+                    onClick = { if (selecting) onToggle() else onEdit(t._id, null, null) },
+                    onLongClick = { onToggle() },
                 )
+                .heightIn(min = 52.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+        ) {
+            if (selecting) {
+                Checkbox(isSelected, onCheckedChange = { onToggle() })
+                Spacer(Modifier.width(8.dp))
+            } else {
+                val ring = if (done) MaterialTheme.colorScheme.primary else Pal.priorityRing(t.priority, dark)
+                Box(
+                    Modifier.size(22.dp)
+                        .background(if (done) MaterialTheme.colorScheme.primary else Color.Transparent, CircleShape)
+                        .border(if (t.priority == 3L && !done) 2.5.dp else 1.8.dp, ring, CircleShape)
+                        .clickable { onToggleDone() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (done) Icon(Icons.Filled.Check, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onPrimary)
+                }
+                Spacer(Modifier.width(14.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    t.title, style = MaterialTheme.typography.bodyLarge,
+                    textDecoration = if (done) TextDecoration.LineThrough else null,
+                    color = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                )
+                if (t.due != null && !done) {
+                    val overdue = t.due!! < System.currentTimeMillis()
+                    Text(
+                        Ui.dueTag(t.due!!) + if (t.end != null) " – " + Ui.time(t.end!!) else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (overdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 3.dp),
+                    )
+                }
             }
         }
     }
+}
+
+/** 滑动删除待办：确认后软删进回收站，并重排提醒。 */
+@Composable
+private fun DeleteTaskDialog(t: Tasks, onBump: () -> Unit, onDismiss: () -> Unit) {
+    val app = LocalContext.current.app
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("删除待办") },
+        text = { Text("删掉这条待办？可在回收站恢复。") },
+        confirmButton = {
+            TextButton(onClick = {
+                val now = System.currentTimeMillis()
+                app.db.yiqi.tasksQueries.softDeleteTask(now, now, t._id)
+                Reminders.rescheduleAll(app)
+                onBump(); onDismiss()
+            }) { Text("删除", color = Pal.danger) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
 }

@@ -21,6 +21,9 @@ INSERT INTO lists (name, color, icon, default_kind, uuid, updated_at) VALUES (?,
 selectListByName:
 SELECT * FROM lists WHERE name = ?;
 
+selectListIdByUuid:
+SELECT _id FROM lists WHERE uuid = ?;
+
 selectAllLists:
 SELECT * FROM lists;
 

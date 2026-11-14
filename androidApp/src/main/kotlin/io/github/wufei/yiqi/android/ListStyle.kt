@@ -4,7 +4,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Create
@@ -56,18 +56,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.atan2
-import kotlin.math.cos
 import kotlin.math.hypot
-import kotlin.math.sin
 
 /** 20 个清单图标（material-icons-core 子集），索引存 lists.icon。 */
 val listIcons: List<ImageVector> = listOf(
@@ -76,6 +78,11 @@ val listIcons: List<ImageVector> = listOf(
     Icons.Filled.Build, Icons.Filled.Edit, Icons.Filled.Create, Icons.Filled.Lock,
     Icons.Filled.List, Icons.Filled.Search, Icons.Filled.Settings, Icons.Filled.Share,
     Icons.Filled.Send, Icons.Filled.Refresh, Icons.Filled.Info, Icons.Filled.Warning,
+)
+
+private val listIconNames = listOf(
+    "家", "星标", "收藏", "联系人", "电话", "邮件", "地点", "购物", "工具", "编辑",
+    "铅笔", "锁", "清单", "搜索", "设置", "分享", "发送", "刷新", "信息", "提醒",
 )
 
 fun listIcon(index: Long): ImageVector = listIcons[index.toInt().coerceIn(0, listIcons.size - 1)]
@@ -113,7 +120,7 @@ fun StylePanelDialog(initialColor: Color, initialIcon: Long, onConfirm: (Color, 
     val picked = hsvToColor(hue, sat, value)
 
     fun syncFromHsv() {
-        hex = "#%06X".format(0xFFFFFF and picked.toArgb())
+        hex = "#%06X".format(0xFFFFFF and hsvToColor(hue, sat, value).toArgb())
     }
 
     AlertDialog(
@@ -126,18 +133,36 @@ fun StylePanelDialog(initialColor: Color, initialIcon: Long, onConfirm: (Color, 
                     TextButton(onClick = { tab = 1 }) { Text("图标", color = if (tab == 1) Pal.accent else MaterialTheme.colorScheme.outline) }
                 }
                 if (tab == 0) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        Pal.listColors.forEach { c ->
-                            Box(
-                                Modifier.size(32.dp).background(c, CircleShape)
-                                    .border(if (c.toArgb() == picked.toArgb()) 3.dp else 0.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                                    .clickable {
-                                        val h = colorToHsv(c); hue = h[0]; sat = h[1]; value = h[2]; syncFromHsv()
-                                    },
-                            )
+                    Column {
+                        Pal.listColors.chunked(4).forEach { colors ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                                colors.forEach { c ->
+                                    val isSelected = c.toArgb() == snapColor(picked.toArgb())
+                                    Box(
+                                        Modifier.size(44.dp).clip(CircleShape)
+                                            .semantics {
+                                                contentDescription = "#%06X".format(0xFFFFFF and c.toArgb())
+                                                selected = isSelected
+                                            }
+                                            .clickable {
+                                                val h = colorToHsv(c)
+                                                hue = h[0]
+                                                sat = h[1]
+                                                value = h[2]
+                                                syncFromHsv()
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Box(Modifier.size(30.dp).background(c, CircleShape).then(
+                                            if (isSelected) Modifier.border(3.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                                            else Modifier,
+                                        ))
+                                    }
+                                }
+                            }
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(10.dp))
                     Canvas(Modifier.size(160.dp).align(Alignment.CenterHorizontally).pointerInput(Unit) {
                         detectTapGestures { off ->
                             val c = Offset(size.width / 2f, size.height / 2f)
@@ -157,23 +182,34 @@ fun StylePanelDialog(initialColor: Color, initialIcon: Long, onConfirm: (Color, 
                     OutlinedTextField(
                         value = hex,
                         onValueChange = { s ->
-                            val t = s.filter { it.isDigit() || it in "abcdefABCDEF" }.take(6)
+                            val t = s.filter { it in '0'..'9' || it in "abcdefABCDEF" }.take(6)
                             hex = "#" + t
                             if (t.length == 6) {
                                 val h = colorToHsv(Color(0xFF000000 or t.toLong(16)))
                                 hue = h[0]; sat = h[1]; value = h[2]
                             }
                         },
-                        singleLine = true, label = { Text("色值 #RRGGBB") },
+                        singleLine = true, shape = RoundedCornerShape(12.dp), label = { Text("色值 #RRGGBB") },
                     )
                 } else {
                     LazyVerticalGrid(columns = GridCells.Fixed(5), modifier = Modifier.height(200.dp)) {
                         items(listIcons.size) { i ->
+                            val isSelected = icon == i.toLong()
                             Box(
-                                Modifier.size(40.dp).clickable { icon = i.toLong() },
+                                Modifier.size(46.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isSelected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                                    .semantics {
+                                        contentDescription = listIconNames[i]
+                                        selected = isSelected
+                                    }
+                                    .clickable { icon = i.toLong() },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(listIcons[i], null, tint = if (icon == i.toLong()) Pal.accent else MaterialTheme.colorScheme.outline)
+                                Icon(
+                                    listIcons[i], null,
+                                    tint = if (isSelected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                         }
                     }

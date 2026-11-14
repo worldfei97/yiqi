@@ -1,9 +1,13 @@
 package io.github.wufei.yiqi.android
 
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance as relativeLuminance
 
 /** 优先级三档与清单常用色，日历/待办/抽屉共用同一份色表（Pal 的职责）。 */
 object Pal {
@@ -35,6 +39,85 @@ object Pal {
         3L -> priorityHigh
         else -> priorityNone
     }
+
+    /** 任务勾选圆环色：深色下无优先级用柔和灰，避免过亮刺眼。 */
+    fun priorityRing(p: Long, dark: Boolean): Color = when (p) {
+        2L -> priorityMid
+        3L -> priorityHigh
+        else -> if (dark) Color(0xFF5A6270) else priorityNone
+    }
+
+    /** 构造随强调色同步的中性灰+强调色容器色表，消除 Material3 默认紫调底色。 */
+    fun colorScheme(dark: Boolean): ColorScheme = if (dark) {
+        val bg = Color(0xFF111317)
+        val surf = Color(0xFF181B21)
+        val container = blend(accent, surf, 0.22f)
+        val onContainer = blend(accent, Color.White, 0.82f)
+        darkColorScheme(
+            primary = accent,
+            onPrimary = Color(0xFF0E131B),
+            primaryContainer = container,
+            onPrimaryContainer = onContainer,
+            secondary = accent,
+            onSecondary = Color(0xFF0E131B),
+            secondaryContainer = container,
+            onSecondaryContainer = onContainer,
+            background = bg,
+            onBackground = Color(0xFFE8EAEE),
+            surface = surf,
+            onSurface = Color(0xFFE8EAEE),
+            surfaceVariant = Color(0xFF232730),
+            onSurfaceVariant = Color(0xFFA0A7B4),
+            surfaceContainer = Color(0xFF1B1E25),
+            surfaceContainerLow = Color(0xFF15181D),
+            surfaceContainerHigh = Color(0xFF22262F),
+            surfaceContainerHighest = Color(0xFF2A2F3A),
+            outline = Color(0xFF88909E),
+            outlineVariant = Color(0xFF2C313C),
+            error = Color(0xFFFF6B6B),
+        )
+    } else {
+        val bg = Color(0xFFF7F8FA)
+        val surf = Color(0xFFFFFFFF)
+        val ink = Color(0xFF141820)
+        val container = blend(accent, surf, 0.14f)
+        val onContainer = blend(accent, ink, 0.42f)
+        // Material 按钮和聚焦标签共用主色，浅色主题下保留白字的可读性。
+        var primary = accent
+        while (primary.relativeLuminance() > 0.175f) {
+            primary = blend(ink, primary, 0.06f)
+        }
+        lightColorScheme(
+            primary = primary,
+            onPrimary = Color.White,
+            primaryContainer = container,
+            onPrimaryContainer = onContainer,
+            secondary = primary,
+            onSecondary = Color.White,
+            secondaryContainer = container,
+            onSecondaryContainer = onContainer,
+            background = bg,
+            onBackground = Color(0xFF1A1C1E),
+            surface = surf,
+            onSurface = Color(0xFF1A1C1E),
+            surfaceVariant = Color(0xFFEEF1F5),
+            onSurfaceVariant = Color(0xFF565D68),
+            surfaceContainer = Color(0xFFF3F5F8),
+            surfaceContainerLow = Color(0xFFFAFBFD),
+            surfaceContainerHigh = Color(0xFFECEFF4),
+            surfaceContainerHighest = Color(0xFFE4E8EF),
+            outline = Color(0xFF7B828E),
+            outlineVariant = Color(0xFFE2E6ED),
+            error = danger,
+        )
+    }
+
+    private fun blend(fg: Color, bg: Color, alpha: Float): Color = Color(
+        red = fg.red * alpha + bg.red * (1f - alpha),
+        green = fg.green * alpha + bg.green * (1f - alpha),
+        blue = fg.blue * alpha + bg.blue * (1f - alpha),
+        alpha = 1f,
+    )
 
     val listColors = listOf(
         Color(0xFF4778E8), Color(0xFF3FAE7A), Color(0xFFF2994A), Color(0xFFEB5757),

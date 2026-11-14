@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -41,26 +42,35 @@ class VoiceMemo internal constructor(
     private var file: File? = null
     private var startedAt = 0L
 
-    fun toggle() {
-        if (recording) {
-            stop()
-        } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+    fun startPress() {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             begin()
         } else {
             requestPermission?.invoke()
         }
     }
 
-    internal fun begin() {
+    private fun begin() {
         if (recording) return
         val f = File(context.app.mediaDir, UUID.randomUUID().toString() + ".m4a")
         val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(context) else @Suppress("DEPRECATION") MediaRecorder()
-        r.setAudioSource(MediaRecorder.AudioSource.MIC)
-        r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-        r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-        r.setOutputFile(f.absolutePath)
-        r.prepare(); r.start()
-        recorder = r; file = f; startedAt = System.currentTimeMillis()
+        val started = runCatching {
+            r.setAudioSource(MediaRecorder.AudioSource.MIC)
+            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            r.setOutputFile(f.absolutePath)
+            r.prepare()
+            r.start()
+        }.isSuccess
+        if (!started) {
+            r.release()
+            f.delete()
+            hint = "无法开始录音"
+            return
+        }
+        recorder = r
+        file = f
+        startedAt = SystemClock.elapsedRealtime()
         recording = true
         hint = ""
     }
@@ -71,20 +81,23 @@ class VoiceMemo internal constructor(
         return runCatching { (r.maxAmplitude / 32767f).coerceIn(0f, 1f) }.getOrDefault(0f)
     }
 
-    private fun stop() {
+    fun finishPress(save: Boolean) {
         val r = recorder ?: return
-        runCatching { r.stop() }
+        val stopped = runCatching { r.stop() }.isSuccess
         r.release()
         recorder = null
         recording = false
         val f = file ?: return
-        val dur = System.currentTimeMillis() - startedAt
+        val dur = SystemClock.elapsedRealtime() - startedAt
         file = null
         // 按住说话场景下过短按视为误触：丢弃文件不落想法
-        if (f.length() > 0L && dur >= 500L) currentOnTake().invoke(VoiceTake(f, dur)) else f.delete()
+        if (save && stopped && f.length() > 0L && dur >= 500L) {
+            currentOnTake().invoke(VoiceTake(f, dur))
+        } else {
+            f.delete()
+        }
     }
 
-    internal fun clearHint() { hint = "" }
 }
 
 /** 录音控制器 + 权限申请封装。 */
@@ -94,11 +107,14 @@ fun rememberVoiceMemo(onTake: (VoiceTake) -> Unit): VoiceMemo {
     val currentOnTake = rememberUpdatedState(onTake)
     val memo = remember { VoiceMemo(context) { { t -> currentOnTake.value(t) } } }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) memo.begin() else memo.hint = "需要麦克风权限"
+        memo.hint = if (granted) "按住麦克风开始录音" else "需要麦克风权限"
     }
     DisposableEffect(memo) {
         memo.requestPermission = { launcher.launch(Manifest.permission.RECORD_AUDIO) }
-        onDispose { memo.requestPermission = null }
+        onDispose {
+            memo.requestPermission = null
+            memo.finishPress(save = false)
+        }
     }
     return memo
 }

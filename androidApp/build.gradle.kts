@@ -22,6 +22,9 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    buildFeatures {
+        buildConfig = true
+    }
     // lifecycle-lint 的 NonNullableMutableLiveDataDetector 与 Kotlin 2.2.x 分析 API 不兼容，
     // lintVital 崩溃（IncompatibleClassChangeError）；只禁这一个探测器。
     lint {

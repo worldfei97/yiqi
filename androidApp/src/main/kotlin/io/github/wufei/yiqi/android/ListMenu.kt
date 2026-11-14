@@ -7,7 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,26 +30,31 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.wufei.yiqi.db.Lists
 
-/** 清单菜单：重命名 / 样式 / 置顶 / 删除（删除回落收集箱）。 */
+/** 记事清单菜单：重命名、样式、置顶和删除。 */
 @Composable
-fun ListMenuDialog(list: Lists, onDismiss: () -> Unit, onBump: () -> Unit) {
+fun ListMenuDialog(list: Lists, onDismiss: () -> Unit, onBump: () -> Unit, onDeleted: () -> Unit) {
     val app = LocalContext.current.app
     var showRename by remember { mutableStateOf(false) }
     var showStyle by remember { mutableStateOf(false) }
     var showDelete by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf(list.name) }
 
-    AlertDialog(
+    if (!showRename && !showStyle && !showDelete) AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(list.name) },
         text = {
@@ -70,10 +75,10 @@ fun ListMenuDialog(list: Lists, onDismiss: () -> Unit, onBump: () -> Unit) {
         AlertDialog(
             onDismissRequest = { showRename = false },
             title = { Text("重命名") },
-            text = { OutlinedTextField(name, { name = it }, singleLine = true) },
+            text = { OutlinedTextField(name, { name = it }, singleLine = true, label = { Text("清单名称") }) },
             confirmButton = {
-                TextButton(onClick = {
-                    if (name.isNotBlank()) app.db.yiqi.listsQueries.renameList(name.trim(), System.currentTimeMillis(), list._id)
+                TextButton(enabled = name.isNotBlank(), onClick = {
+                    app.db.yiqi.listsQueries.renameList(name.trim(), System.currentTimeMillis(), list._id)
                     showRename = false; onBump(); onDismiss()
                 }) { Text("保存") }
             },
@@ -85,8 +90,10 @@ fun ListMenuDialog(list: Lists, onDismiss: () -> Unit, onBump: () -> Unit) {
             initialColor = Color(list.color.toInt()),
             initialIcon = list.icon,
             onConfirm = { c, icon ->
-                app.db.yiqi.listsQueries.setListColor(c.toArgb().toLong(), list._id)
-                app.db.yiqi.listsQueries.setListIcon(icon, System.currentTimeMillis(), list._id)
+                app.db.yiqi.transaction {
+                    app.db.yiqi.listsQueries.setListColor(c.toArgb().toLong(), list._id)
+                    app.db.yiqi.listsQueries.setListIcon(icon, System.currentTimeMillis(), list._id)
+                }
                 showStyle = false; onBump(); onDismiss()
             },
             onDismiss = { showStyle = false },
@@ -100,9 +107,11 @@ fun ListMenuDialog(list: Lists, onDismiss: () -> Unit, onBump: () -> Unit) {
             confirmButton = {
                 TextButton(onClick = {
                     val now = System.currentTimeMillis()
-                    // 记事域的清单删除：记事回到未分类（仍属记事，不是想法）
-                    app.db.yiqi.notesQueries.moveNotesList(app.unfiledListId(), now, list._id)
-                    app.db.yiqi.listsQueries.tombstoneList(now, now, list._id)
+                    app.db.yiqi.transaction {
+                        app.db.yiqi.notesQueries.moveNotesList(app.unfiledListId(), now, list._id)
+                        app.db.yiqi.listsQueries.tombstoneList(now, now, list._id)
+                    }
+                    onDeleted()
                     showDelete = false; onBump(); onDismiss()
                 }) { Text("删除", color = Pal.danger) }
             },
@@ -113,14 +122,26 @@ fun ListMenuDialog(list: Lists, onDismiss: () -> Unit, onBump: () -> Unit) {
 
 /** 清单菜单行：图标 + 文案，整行可点（清单菜单与想法操作菜单共用）。 */
 @Composable
-fun MenuRow(icon: ImageVector, text: String, danger: Boolean = false, onClick: () -> Unit) {
+fun MenuRow(
+    icon: ImageVector,
+    text: String,
+    danger: Boolean = false,
+    iconTint: Color = Color.Unspecified,
+    onClick: () -> Unit,
+) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth().height(44.dp)
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp),
     ) {
-        Icon(icon, null, Modifier.size(20.dp), tint = if (danger) Pal.danger else MaterialTheme.colorScheme.onSurfaceVariant)
+        val tint = when {
+            danger -> Pal.danger
+            iconTint != Color.Unspecified -> iconTint
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
+        }
+        Icon(icon, null, Modifier.size(20.dp), tint = tint)
         Spacer(Modifier.width(14.dp))
         Text(text, fontSize = 15.sp, color = if (danger) Pal.danger else MaterialTheme.colorScheme.onSurface)
     }
@@ -140,54 +161,76 @@ fun DraggableListSection(
     var order by remember(lists) { mutableStateOf(lists.map { it._id }) }
     val byId = remember(lists) { lists.associateBy { it._id } }
     var dragAcc by remember { mutableStateOf(0f) }
-    val rowH = 48f
-    val rowPx = with(LocalDensity.current) { rowH.dp.toPx() }
+    // 拖动中的行：高亮 + 跟手平移，给拖动以视觉反馈（此前只有整列瞬间换位，手感差）
+    var draggingId by remember { mutableStateOf<Long?>(null) }
 
     Column {
         order.forEach { id ->
             val l = byId[id] ?: return@forEach
             val rowKey = "$keyPrefix${l._id}"
+            val active = selectedKey == rowKey
             key(id) {
-            var moved by remember(id) { mutableStateOf(false) }
-            // pointerInput(id) 不随数据重启，闭包须读最新对象，否则长按菜单拿到陈旧的 pin/名称
-            val currentList by rememberUpdatedState(l)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 8.dp).fillMaxWidth().height(rowH.dp)
-                    .background(if (selectedKey == rowKey) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent, RoundedCornerShape(8.dp))
-                    .clickable { onSelect(rowKey) }
-                    .pointerInput(id) {
-                        detectDragGesturesAfterLongPress(
-                            onDragStart = { moved = false },
-                            onDragEnd = { if (moved) onReorder(order) else onMenu(currentList); dragAcc = 0f },
-                            onDragCancel = { dragAcc = 0f },
-                        ) { change, drag ->
-                            change.consume()
-                            moved = true
-                            dragAcc += drag.y
-                            while (dragAcc > rowPx) {
-                                val i = order.indexOf(id)
-                                if (i < order.size - 1) {
-                                    order = order.toMutableList().also { it[i] = it[i + 1]; it[i + 1] = id }
+                var moved by remember(id) { mutableStateOf(false) }
+                // pointerInput(id) 不随数据重启，闭包须读最新对象，否则长按菜单拿到陈旧的 pin/名称
+                val currentList by rememberUpdatedState(l)
+                var rowPx by remember { mutableStateOf(1) }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.zIndex(if (draggingId == id) 1f else 0f)
+                        .graphicsLayer { translationY = if (draggingId == id) dragAcc else 0f }
+                        .onSizeChanged { rowPx = it.height.coerceAtLeast(1) }
+                        .padding(horizontal = 12.dp, vertical = 1.dp).fillMaxWidth().heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            when {
+                                draggingId == id -> MaterialTheme.colorScheme.surfaceVariant
+                                active -> MaterialTheme.colorScheme.secondaryContainer
+                                else -> Color.Transparent
+                            },
+                        )
+                        .clickable { onSelect(rowKey) }
+                        .pointerInput(id) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { moved = false; draggingId = id },
+                                onDragEnd = { draggingId = null; if (moved) onReorder(order) else onMenu(currentList); dragAcc = 0f },
+                                onDragCancel = { draggingId = null; dragAcc = 0f },
+                            ) { change, drag ->
+                                change.consume()
+                                moved = true
+                                dragAcc += drag.y
+                                // 拖过 60% 行高就换位，比整行高度更跟手
+                                val threshold = rowPx * 0.6f
+                                while (dragAcc > threshold) {
+                                    val i = order.indexOf(id)
+                                    if (i < order.size - 1) {
+                                        order = order.toMutableList().also { it[i] = it[i + 1]; it[i + 1] = id }
+                                    }
+                                    dragAcc -= rowPx
                                 }
-                                dragAcc -= rowH
-                            }
-                            while (dragAcc < -rowPx) {
-                                val i = order.indexOf(id)
-                                if (i > 0) {
-                                    order = order.toMutableList().also { it[i] = it[i - 1]; it[i - 1] = id }
+                                while (dragAcc < -threshold) {
+                                    val i = order.indexOf(id)
+                                    if (i > 0) {
+                                        order = order.toMutableList().also { it[i] = it[i - 1]; it[i - 1] = id }
+                                    }
+                                    dragAcc += rowPx
                                 }
-                                dragAcc += rowH
                             }
                         }
-                    }
-                    .padding(horizontal = 12.dp),
-            ) {
-                Icon(listIcon(l.icon), null, Modifier.size(18.dp), tint = Pal.paint(Color(l.color.toInt()), dark))
-                Spacer(Modifier.width(10.dp))
-                Text(l.name, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                if (l.pin != 0L) Text("📌", fontSize = 12.sp)
-            }
+                        .padding(horizontal = 12.dp),
+                ) {
+                    Icon(listIcon(l.icon), null, Modifier.size(20.dp), tint = Pal.paint(Color(l.color.toInt()), dark))
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        l.name, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                        color = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (l.pin != 0L) Icon(
+                        IcPushPin, "置顶", Modifier.size(14.dp),
+                        tint = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.outline,
+                    )
+                }
             }
         }
     }

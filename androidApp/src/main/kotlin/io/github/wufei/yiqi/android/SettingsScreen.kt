@@ -3,6 +3,7 @@ package io.github.wufei.yiqi.android
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,6 +39,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -46,18 +49,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.wufei.yiqi.AppInfo
 import io.github.wufei.yiqi.backup.Backup
 import io.github.wufei.yiqi.core.Recurrence
+import io.github.wufei.yiqi.db.Notes
+import io.github.wufei.yiqi.db.Tasks
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
-/** 设置：品牌区、主题、通知标题开关、回收站、备份导出/导入（SAF，无需权限）。 */
+/** 设置：主题、提醒、回收站、备份和关于信息。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTrash: () -> Unit, onClose: () -> Unit) {
@@ -65,6 +73,7 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
     val app = context.app
     var showTheme by remember { mutableStateOf(false) }
     var showAccent by remember { mutableStateOf(false) }
+    var showAbout by remember { mutableStateOf(false) }
     var importResult by remember { mutableStateOf<String?>(null) }
 
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
@@ -108,26 +117,29 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
             navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } },
-            title = { Text("设置") },
+            title = { Text("设置", fontWeight = FontWeight.SemiBold) },
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
         )
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
-            Spacer(Modifier.height(8.dp))
-            HorizontalDivider()
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { showTheme = true }.padding(vertical = 14.dp)) {
-                Text("主题")
+            val divColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+            Spacer(Modifier.height(4.dp))
+            HorizontalDivider(color = divColor)
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { showTheme = true }.padding(vertical = 16.dp)) {
+                Text("主题", fontSize = 16.sp)
                 Spacer(Modifier.weight(1f))
-                Text(themeName(app.prefs.getInt("theme_mode", 0)), color = MaterialTheme.colorScheme.outline)
+                Text(themeName(app.prefs.getInt("theme_mode", 0)), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            HorizontalDivider()
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { showAccent = true }.padding(vertical = 14.dp)) {
-                Text("强调色")
+            HorizontalDivider(color = divColor)
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { showAccent = true }.padding(vertical = 16.dp)) {
+                Text("强调色", fontSize = 16.sp)
                 Spacer(Modifier.weight(1f))
-                Text(accentName(app.prefs.getInt("accent", 0)), color = MaterialTheme.colorScheme.outline)
+                Text(accentName(app.prefs.getInt("accent", 0)), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            HorizontalDivider()
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+            HorizontalDivider(color = divColor)
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
                 Column(Modifier.weight(1f)) {
-                    Text("通知显示任务标题")
+                    Text("通知显示任务标题", fontSize = 16.sp)
+                    Spacer(Modifier.height(2.dp))
                     Text(if (app.prefs.getBoolean("show_title", false)) "开：通知正文显示任务标题" else "关：通知正文一律「你有一条提醒」", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                 }
                 Switch(app.prefs.getBoolean("show_title", false), {
@@ -135,21 +147,25 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                     onBump()
                 })
             }
-            HorizontalDivider()
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { onOpenTrash() }.padding(vertical = 14.dp)) {
-                Text("回收站")
+            HorizontalDivider(color = divColor)
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { onOpenTrash() }.padding(vertical = 16.dp)) {
+                Text("回收站", fontSize = 16.sp)
                 Spacer(Modifier.weight(1f))
                 val trashCount = remember(dataVersion) {
                     app.db.yiqi.tasksQueries.selectAllTasks().executeAsList().count { it.deleted != 0L } +
                         app.db.yiqi.notesQueries.selectAllNotes().executeAsList().count { it.deleted != 0L }
                 }
-                Text("$trashCount 项", color = MaterialTheme.colorScheme.outline)
+                Text("$trashCount 项", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            HorizontalDivider()
-            Text("导出备份", modifier = Modifier.fillMaxWidth().clickable { export.launch("yiqi-backup.zip") }.padding(vertical = 14.dp))
-            HorizontalDivider()
-            Text("导入备份", modifier = Modifier.fillMaxWidth().clickable { import.launch(arrayOf("application/zip")) }.padding(vertical = 14.dp))
-            HorizontalDivider()
+            HorizontalDivider(color = divColor)
+            Text("导出备份", fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable { export.launch("yiqi-backup.zip") }.padding(vertical = 16.dp))
+            HorizontalDivider(color = divColor)
+            Text("导入备份", fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable { import.launch(arrayOf("application/zip")) }.padding(vertical = 16.dp))
+            HorizontalDivider(color = divColor)
+            Text(
+                "关于意栖", fontSize = 16.sp,
+                modifier = Modifier.fillMaxWidth().clickable { showAbout = true }.padding(vertical = 16.dp),
+            )
         }
     }
 
@@ -208,10 +224,13 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                                             ),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        if (selectedIndex == v) Icon(Icons.Filled.Check, null, Modifier.size(22.dp), tint = androidx.compose.ui.graphics.Color.White)
+                                        if (selectedIndex == v) Icon(
+                                            Icons.Filled.Check, null, Modifier.size(22.dp),
+                                            tint = if (dark) androidx.compose.ui.graphics.Color(0xFF0E131B) else androidx.compose.ui.graphics.Color.White,
+                                        )
                                     }
                                     Spacer(Modifier.height(4.dp))
-                                    Text(name, fontSize = 11.sp, color = if (selectedIndex == v) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline)
+                                    Text(name, fontSize = 12.sp, color = if (selectedIndex == v) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline)
                                 }
                             }
                         }
@@ -219,6 +238,36 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                 }
             },
             confirmButton = {},
+        )
+    }
+    if (showAbout) {
+        AlertDialog(
+            onDismissRequest = { showAbout = false },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    // 头部小图标 + 应用名；标语只留在抽屉一处，这里不重复
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(BrandTileBrush),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            // 品牌标含黄点，不能走 Icon 的单色 tint，用 Image 原样渲染（同抽屉头部）
+                            Image(
+                                painter = rememberVectorPainter(IcBrandMark),
+                                contentDescription = null,
+                                modifier = Modifier.size(32.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text(AppInfo.appName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    }
+                    HorizontalDivider()
+                    AboutRow("版本", "${BuildConfig.VERSION_NAME}")
+                    AboutRow("开发者", AppInfo.developerName)
+                    AboutRow("隐私", AppInfo.privacyNote)
+                }
+            },
+            confirmButton = { TextButton(onClick = { showAbout = false }) { Text("关闭") } },
         )
     }
     importResult?.let { msg ->
@@ -230,6 +279,15 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
     }
 }
 
+/** 关于对话框的信息行。 */
+@Composable
+private fun AboutRow(label: String, value: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text(label, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(52.dp))
+        Text(value, fontSize = 14.sp, modifier = Modifier.weight(1f))
+    }
+}
+
 private fun themeName(mode: Int) = when (mode) {
     1 -> "浅色"
     2 -> "深色"
@@ -238,32 +296,23 @@ private fun themeName(mode: Int) = when (mode) {
 
 private fun accentName(index: Int) = Pal.accentNames.getOrElse(index) { "蓝色" }
 
-/** 回收站：任务与记事的软删行，恢复或永久删除；「清空」连附件媒体一起清。 */
+/** 回收站：任务与记事的软删行，恢复或永久删除；「清空」连附件媒体一起清——清空与永久删除都先弹确认。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
     val app = LocalContext.current.app
     val tasks = remember(dataVersion) { app.db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted != 0L } }
     val notes = remember(dataVersion) { app.db.yiqi.notesQueries.selectAllNotes().executeAsList().filter { it.deleted != 0L } }
+    var confirmEmpty by remember { mutableStateOf(false) }
+    var purgeTask by remember { mutableStateOf<Tasks?>(null) }
+    var purgeNote by remember { mutableStateOf<Notes?>(null) }
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
             navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } },
-            title = { Text("回收站") },
+            title = { Text("回收站", fontWeight = FontWeight.SemiBold) },
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
             actions = {
-                TextButton(onClick = {
-                    val now = System.currentTimeMillis()
-                    val deletedNoteIds = app.db.yiqi.notesQueries.selectAllNotes().executeAsList().filter { it.deleted != 0L }.map { it._id }
-                    app.db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
-                        .filter { it.note in deletedNoteIds }
-                        .forEach { java.io.File(app.mediaDir, it.path).delete() }
-                    app.db.yiqi.tasksQueries.deleteOrphanReminders()
-                    app.db.yiqi.tasksQueries.deleteOrphanSubs()
-                    app.db.yiqi.tasksQueries.deleteOrphanTags()
-                    app.db.yiqi.tasksQueries.purgeDeletedTasks()
-                    app.db.yiqi.notesQueries.deleteOrphanAttachments()
-                    app.db.yiqi.notesQueries.purgeDeletedNotes()
-                    onBump()
-                }) { Text("清空", color = Pal.danger) }
+                TextButton(onClick = { confirmEmpty = true }) { Text("清空", color = Pal.danger) }
             },
         )
         LazyColumn(Modifier.fillMaxSize()) {
@@ -279,13 +328,7 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                             Reminders.rescheduleAll(app)
                             onBump()
                         }) { Text("恢复") }
-                        TextButton(onClick = {
-                            app.db.yiqi.remindersQueries.deleteForTask(t._id)
-                            app.db.yiqi.subsQueries.deleteForTask(t._id)
-                            app.db.yiqi.tagsQueries.deleteForTask(t._id)
-                            app.db.yiqi.tasksQueries.deleteTaskHard(t._id)
-                            onBump()
-                        }) { Text("永久删除", color = Pal.danger) }
+                        TextButton(onClick = { purgeTask = t }) { Text("永久删除", color = Pal.danger) }
                     }
                 }
             }
@@ -300,11 +343,7 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                             app.db.yiqi.notesQueries.restoreNote(System.currentTimeMillis(), n._id)
                             onBump()
                         }) { Text("恢复") }
-                        TextButton(onClick = {
-                            app.db.yiqi.attachmentsQueries.deleteForNote(n._id)
-                            app.db.yiqi.notesQueries.deleteNoteHard(n._id)
-                            onBump()
-                        }) { Text("永久删除", color = Pal.danger) }
+                        TextButton(onClick = { purgeNote = n }) { Text("永久删除", color = Pal.danger) }
                     }
                 }
             }
@@ -312,5 +351,64 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                 item { Text("回收站是空的", color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(24.dp)) }
             }
         }
+    }
+    if (confirmEmpty) {
+        AlertDialog(
+            onDismissRequest = { confirmEmpty = false },
+            title = { Text("清空回收站") },
+            text = { Text("彻底删除回收站里的全部任务和记事（含附件媒体），不可恢复。确定清空吗？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmEmpty = false
+                    val now = System.currentTimeMillis()
+                    val deletedNoteIds = app.db.yiqi.notesQueries.selectAllNotes().executeAsList().filter { it.deleted != 0L }.map { it._id }
+                    app.db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
+                        .filter { it.note in deletedNoteIds }
+                        .forEach { java.io.File(app.mediaDir, it.path).delete() }
+                    app.db.yiqi.tasksQueries.deleteOrphanReminders()
+                    app.db.yiqi.tasksQueries.deleteOrphanSubs()
+                    app.db.yiqi.tasksQueries.deleteOrphanTags()
+                    app.db.yiqi.tasksQueries.purgeDeletedTasks()
+                    app.db.yiqi.notesQueries.deleteOrphanAttachments()
+                    app.db.yiqi.notesQueries.purgeDeletedNotes()
+                    onBump()
+                }) { Text("清空", color = Pal.danger) }
+            },
+            dismissButton = { TextButton(onClick = { confirmEmpty = false }) { Text("取消") } },
+        )
+    }
+    purgeTask?.let { t ->
+        AlertDialog(
+            onDismissRequest = { purgeTask = null },
+            title = { Text("永久删除") },
+            text = { Text("彻底删除「${t.title}」？不可恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    purgeTask = null
+                    app.db.yiqi.remindersQueries.deleteForTask(t._id)
+                    app.db.yiqi.subsQueries.deleteForTask(t._id)
+                    app.db.yiqi.tagsQueries.deleteForTask(t._id)
+                    app.db.yiqi.tasksQueries.deleteTaskHard(t._id)
+                    onBump()
+                }) { Text("永久删除", color = Pal.danger) }
+            },
+            dismissButton = { TextButton(onClick = { purgeTask = null }) { Text("取消") } },
+        )
+    }
+    purgeNote?.let { n ->
+        AlertDialog(
+            onDismissRequest = { purgeNote = null },
+            title = { Text("永久删除") },
+            text = { Text("彻底删除「${n.title.ifBlank { "(无标题)" }}」？附件媒体一并删除，不可恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    purgeNote = null
+                    app.db.yiqi.attachmentsQueries.deleteForNote(n._id)
+                    app.db.yiqi.notesQueries.deleteNoteHard(n._id)
+                    onBump()
+                }) { Text("永久删除", color = Pal.danger) }
+            },
+            dismissButton = { TextButton(onClick = { purgeNote = null }) { Text("取消") } },
+        )
     }
 }

@@ -9,3 +9,6 @@ local.properties
 /*.png
 docs/**/*.png
 design/*.png
+
+# 打包产物不入仓（dist/yiqi-*.apk）
+dist/

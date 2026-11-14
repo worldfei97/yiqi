@@ -23,12 +23,21 @@ dependencies {
     implementation("org.jetbrains.compose.foundation:foundation:1.9.0")
 }
 
+val yiqiPackageVersion = "0.1.0"
+
+tasks.processResources {
+    inputs.property("yiqiPackageVersion", yiqiPackageVersion)
+    filesMatching("yiqi-version.txt") {
+        expand("version" to yiqiPackageVersion)
+    }
+}
+
 compose.desktop.application {
     mainClass = "io.github.wufei.yiqi.desktop.MainKt"
     nativeDistributions {
         targetFormats(org.jetbrains.compose.desktop.application.dsl.TargetFormat.Msi)
         packageName = "yiqi"
-        packageVersion = "0.1.0"
+        packageVersion = yiqiPackageVersion
         vendor = "wufei"
         windows {
             iconFile = file("icons/yiqi.ico")

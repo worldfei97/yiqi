@@ -5,6 +5,7 @@ package io.github.wufei.yiqi.desktop
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,6 +66,7 @@ import androidx.compose.ui.graphics.decodeToImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -75,6 +77,7 @@ import androidx.compose.ui.window.rememberWindowState
 import androidx.compose.ui.window.Window
 import androidx.compose.runtime.LaunchedEffect
 import io.github.wufei.yiqi.backup.Backup
+import io.github.wufei.yiqi.AppInfo
 import io.github.wufei.yiqi.core.QuickAdd
 import io.github.wufei.yiqi.core.Recurrence
 import io.github.wufei.yiqi.core.Reminds
@@ -752,8 +755,36 @@ fun SettingsDialog(onClose: () -> Unit) {
     var message by remember { mutableStateOf("") }
     var autostart by remember { mutableStateOf(DesktopApp.autostartEnabled()) }
     var autostartMsg by remember { mutableStateOf("") }
+    var showAbout by remember { mutableStateOf(false) }
     val canAutostart = remember { DesktopApp.launcherPath() != null }
     val scope = rememberCoroutineScope()
+    if (showAbout) {
+        val version = remember {
+            checkNotNull(DesktopApp::class.java.getResource("/yiqi-version.txt")).readText(Charsets.UTF_8).trim()
+        }
+        val brandIcon = remember { loadWindowIcon() }
+        AlertDialog(
+            onDismissRequest = { showAbout = false },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    // 头部小图标 + 应用名；标语只留在托盘 tooltip，这里不重复
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (brandIcon != null) {
+                            Image(bitmap = brandIcon, contentDescription = null, modifier = Modifier.size(32.dp))
+                            Spacer(Modifier.width(10.dp))
+                        }
+                        Text(AppInfo.appName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    }
+                    HorizontalDivider()
+                    AboutRow("版本", "$version")
+                    AboutRow("开发者", AppInfo.developerName)
+                    AboutRow("隐私", AppInfo.privacyNote)
+                }
+            },
+            confirmButton = { TextButton(onClick = { showAbout = false }) { Text("关闭") } },
+        )
+        return
+    }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("设置") },
@@ -812,6 +843,8 @@ fun SettingsDialog(onClose: () -> Unit) {
                     }
                 }) { Text("导入备份") }
                 if (message.isNotBlank()) Text(message, fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                HorizontalDivider()
+                TextButton(onClick = { showAbout = true }) { Text("关于意栖") }
             }
         },
         confirmButton = { TextButton(onClick = onClose) { Text("关闭") } },
@@ -984,5 +1017,14 @@ fun CalendarPane(version: Long, onEdit: (Long, Long?) -> Unit) {
                 item { Text("这一天还没有任务", color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(16.dp)) }
             }
         }
+    }
+}
+
+/** 关于对话框的信息行。 */
+@Composable
+private fun AboutRow(label: String, value: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text(label, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(52.dp))
+        Text(value, fontSize = 14.sp, modifier = Modifier.weight(1f))
     }
 }

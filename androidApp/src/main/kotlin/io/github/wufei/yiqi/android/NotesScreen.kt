@@ -8,18 +8,23 @@ import android.media.MediaRecorder
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,13 +38,17 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,27 +56,36 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.github.wufei.yiqi.db.Attachments
+import io.github.wufei.yiqi.db.Notes
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
@@ -76,19 +94,20 @@ import java.util.UUID
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun NotesScreen(
-    listKey: String,
+    listId: Long?,
+    listName: String,
     dataVersion: Int,
     drawerState: DrawerState,
     onBump: () -> Unit,
     onEdit: (Long) -> Unit,
+    onManageList: (() -> Unit)?,
 ) {
     val app = LocalContext.current.app
     val scope = rememberCoroutineScope()
-    val listId = listKey.removePrefix("note:").toLongOrNull()
-    var searchOpen by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
+    var searchOpen by remember(listId) { mutableStateOf(false) }
+    var query by remember(listId) { mutableStateOf("") }
     // 记事 tab 只呈现已归清单的记事（未归类记事属于想法域，不在这里出现）
-    val allNotes = remember(dataVersion) {
+    val allNotes = remember(dataVersion, listId) {
         app.db.yiqi.notesQueries.selectAllNotes().executeAsList()
             .filter { it.deleted == 0L && it.list_id != null && (listId == null || it.list_id == listId) }
     }
@@ -99,10 +118,8 @@ fun NotesScreen(
     val atts = remember(dataVersion) {
         app.db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList().groupBy { it.note }
     }
-    val title = listId?.let { id ->
-        app.db.yiqi.listsQueries.selectAllLists().executeAsList().firstOrNull { it._id == id }?.name
-    } ?: "全部记事"
-
+    // 左滑删除的确认对象；与想法页同构：滑到底弹确认框，软删进回收站
+    var deleteFor by remember { mutableStateOf<Notes?>(null) }
     Scaffold(
         // 与待办页同构：外层 Scaffold 已消费系统栏 inset，这里置零避免 FAB 被导航条 inset 抬高
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -118,67 +135,139 @@ fun NotesScreen(
         Column(Modifier.fillMaxSize().padding(pad)) {
             TopAppBar(
                 navigationIcon = {
-                    IconButton(onClick = { scope.launch { drawerState.open() } }) { Icon(Icons.Filled.Menu, "抽屉") }
+                    IconButton(onClick = { scope.launch { drawerState.open() } }) { Icon(Icons.Filled.Menu, "打开导航抽屉") }
                 },
-                title = { Text(if (searchOpen) "搜索" else title) },
+                title = { Text(if (searchOpen) "搜索" else listName, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 actions = {
                     IconButton(onClick = { searchOpen = !searchOpen; if (!searchOpen) query = "" }) {
                         Icon(if (searchOpen) Icons.Filled.Close else Icons.Filled.Search, "搜索")
+                    }
+                    if (onManageList != null) {
+                        IconButton(onClick = onManageList) { Icon(Icons.Filled.MoreVert, "管理记事清单") }
                     }
                 },
             )
             if (searchOpen) {
                 OutlinedTextField(
                     value = query, onValueChange = { query = it },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(12.dp),
                     placeholder = { Text("输入关键词开始搜索") }, singleLine = true,
                 )
             }
-            LazyColumn(Modifier.fillMaxSize()) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = 84.dp)) {
                 items(notes.size, key = { "note-${notes[it]._id}" }) { i ->
                     val n = notes[i]
-                    val meta = mediaCounts(atts[n._id].orEmpty())
-                    Card(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
-                            .combinedClickable(onClick = { onEdit(n._id) }, onLongClick = {
-                                app.db.yiqi.notesQueries.softDeleteNote(System.currentTimeMillis(), System.currentTimeMillis(), n._id)
-                                onBump()
-                            }),
-                    ) {
-                        Column(Modifier.padding(12.dp)) {
-                            if (n.title.isNotBlank()) Text(n.title, fontSize = 16.sp)
-                            if (n.body.isNotBlank()) Text(
-                                n.body, fontSize = 13.sp, color = MaterialTheme.colorScheme.outline,
-                                maxLines = 3, overflow = TextOverflow.Ellipsis,
-                            )
-                            if (meta.isNotEmpty()) {
-                                Row(
-                                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.padding(top = 5.dp),
-                                ) {
-                                    meta.forEach { (ic, count) ->
-                                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                                            Icon(ic, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.outline)
-                                            Spacer(Modifier.width(3.dp))
-                                            Text("$count", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
-                                        }
-                                    }
-                                    Spacer(Modifier.weight(1f))
-                                    Text(noteDate(n.updated), fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
-                                }
-                            } else {
-                                Text(
-                                    noteDate(n.updated),
-                                    fontSize = 12.sp, color = MaterialTheme.colorScheme.outline,
-                                    modifier = Modifier.align(androidx.compose.ui.Alignment.End).padding(top = 5.dp),
-                                )
-                            }
-                        }
-                    }
+                    NoteCard(
+                        n,
+                        meta = mediaCounts(atts[n._id].orEmpty()),
+                        onOpen = { onEdit(n._id) },
+                        onDelete = { deleteFor = n },
+                        onLongDelete = {
+                            app.db.yiqi.notesQueries.softDeleteNote(System.currentTimeMillis(), System.currentTimeMillis(), n._id)
+                            onBump()
+                        },
+                    )
                 }
                 if (notes.isEmpty()) {
-                    item { Text("长期保留的信息放在这里", color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(24.dp)) }
+                    item { Text("长期保留的信息放在这里", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(24.dp)) }
+                }
+            }
+        }
+    }
+
+    deleteFor?.let { DeleteNoteDialog(it, onBump = onBump, onDismiss = { deleteFor = null }) }
+}
+
+/** 滑动删除记事：确认后软删进回收站。 */
+@Composable
+private fun DeleteNoteDialog(n: Notes, onBump: () -> Unit, onDismiss: () -> Unit) {
+    val app = LocalContext.current.app
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("删除记事") },
+        text = { Text("删掉这条记事？可在回收站恢复。") },
+        confirmButton = {
+            TextButton(onClick = {
+                app.db.yiqi.notesQueries.softDeleteNote(System.currentTimeMillis(), System.currentTimeMillis(), n._id)
+                onBump(); onDismiss()
+            }) { Text("删除", color = Pal.danger) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+/** 记事卡片：标题/正文摘要 + 附件元信息；卡片左滑露出删除区（滑到底弹确认框），点卡片进编辑，长按快捷删除。 */
+@Composable
+private fun NoteCard(
+    n: Notes,
+    meta: List<Pair<ImageVector, Int>>,
+    onOpen: () -> Unit,
+    onDelete: () -> Unit,
+    onLongDelete: () -> Unit,
+) {
+    // SwipeToDismissBox 的 confirmValueChange 只在创建时捕获一次，读最新回调防数据刷新后拿到陈旧条目
+    val currentOnDelete by rememberUpdatedState(onDelete)
+    val dismissState = rememberSwipeToDismissBoxState(confirmValueChange = { value ->
+        if (value == SwipeToDismissBoxValue.EndToStart) currentOnDelete()
+        false // 不真正滑走：确认删除后由数据刷新移除，取消则弹回
+    })
+    // 记事数据一变（编辑保存）就复位滑删状态，防止红色删除背景残留在卡片上
+    LaunchedEffect(n.updated) { dismissState.snapTo(SwipeToDismissBoxValue.Settled) }
+    SwipeToDismissBox(
+        state = dismissState,
+        enableDismissFromStartToEnd = false,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp),
+        backgroundContent = {
+            Box(
+                Modifier.fillMaxSize().background(Pal.danger, RoundedCornerShape(14.dp)),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Icon(Icons.Filled.Delete, "删除", Modifier.padding(horizontal = 24.dp), tint = Color.White)
+            }
+        },
+    ) {
+        Card(
+            modifier = Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .combinedClickable(onClick = onOpen, onLongClick = onLongDelete),
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        ) {
+            Column(Modifier.padding(16.dp)) {
+                if (n.title.isNotBlank()) Text(
+                    n.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium,
+                )
+                if (n.title.isNotBlank() && n.body.isNotBlank()) Spacer(Modifier.height(4.dp))
+                if (n.body.isNotBlank()) Text(
+                    n.body, style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3, overflow = TextOverflow.Ellipsis,
+                )
+                if (meta.isNotEmpty()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(top = 8.dp),
+                    ) {
+                        meta.forEach { (ic, count) ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(ic, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Spacer(Modifier.width(4.dp))
+                                Text("$count", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Text(noteDate(n.updated), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
+                    Text(
+                        noteDate(n.updated),
+                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.align(Alignment.End).padding(top = 8.dp),
+                    )
                 }
             }
         }
@@ -209,19 +298,26 @@ private data class StagedFile(val name: String, val mime: String, val duration: 
 private fun AttachAction(icon: ImageVector, label: String, danger: Boolean = false, onClick: () -> Unit) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.clip(RoundedCornerShape(8.dp))
+        modifier = Modifier.heightIn(min = 52.dp).clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
-        Icon(icon, label, Modifier.size(22.dp), tint = if (danger) Pal.danger else MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(2.dp))
-        Text(label, fontSize = 10.sp, color = if (danger) Pal.danger else MaterialTheme.colorScheme.outline)
+        Icon(icon, null, Modifier.size(20.dp), tint = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(4.dp))
+        Text(label, style = MaterialTheme.typography.labelMedium, color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun NoteEditorSheet(noteId: Long?, dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
+fun NoteEditorSheet(
+    noteId: Long?,
+    prefillListId: Long?,
+    dataVersion: Int,
+    onBump: () -> Unit,
+    onClose: () -> Unit,
+) {
     val app = LocalContext.current.app
     val context = LocalContext.current
     val existing = remember(noteId, dataVersion) {
@@ -230,7 +326,7 @@ fun NoteEditorSheet(noteId: Long?, dataVersion: Int, onBump: () -> Unit, onClose
     var title by remember(existing) { mutableStateOf(existing?.title ?: "") }
     var body by remember(existing) { mutableStateOf(existing?.body ?: "") }
     // 清单归属：新建默认未分类（记事域入口）；想法转记事时同样落到这里，保存即离开想法域
-    var listId: Long by remember(existing) { mutableStateOf(existing?.list_id ?: app.unfiledListId()) }
+    var listId: Long by remember(existing) { mutableStateOf(existing?.list_id ?: prefillListId ?: app.unfiledListId()) }
     var showListPick by remember { mutableStateOf(false) }
     var attachments by remember(existing, dataVersion) {
         mutableStateOf(existing?.let { app.db.yiqi.attachmentsQueries.selectForNote(it._id).executeAsList() } ?: emptyList())
@@ -357,91 +453,103 @@ fun NoteEditorSheet(noteId: Long?, dataVersion: Int, onBump: () -> Unit, onClose
         }
     }
 
-    ModalBottomSheet(onDismissRequest = { abandonStaged(); onClose() }) {
+    val listName = remember(listId, dataVersion) {
+        app.db.yiqi.listsQueries.selectAllLists().executeAsList()
+            .firstOrNull { it._id == listId && it.deleted == 0L }?.name ?: "未分类"
+    }
+    ModalBottomSheet(
+        onDismissRequest = { abandonStaged(); onClose() },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
         val sheetScroll = rememberScrollState()
-        // 附件增减后自动滚到底部，让新行和保存按钮可见（效果放在弹层组合里才能响应 staged 变化）
+        // 附件增减后自动滚到底部，让新行可见（效果放在弹层组合里才能响应 staged 变化）
         LaunchedEffect(staged.size, attachments.size) {
             if (staged.isNotEmpty() || attachments.isNotEmpty()) {
                 kotlinx.coroutines.delay(200)
                 sheetScroll.animateScrollTo(sheetScroll.maxValue)
             }
         }
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).verticalScroll(sheetScroll)) {
-            Text(if (existing == null) "新建记事" else "记事", fontSize = 18.sp)
-            Spacer(Modifier.height(12.dp))
-            OutlinedTextField(title, { title = it }, modifier = Modifier.fillMaxWidth(), label = { Text("标题") }, singleLine = true)
-            Spacer(Modifier.height(10.dp))
-            OutlinedTextField(body, { body = it }, modifier = Modifier.fillMaxWidth(), label = { Text("正文") }, minLines = 4)
-            Spacer(Modifier.height(10.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().clickable { showListPick = true }.padding(vertical = 10.dp),
-            ) {
-                Text("清单", fontSize = 14.sp, color = MaterialTheme.colorScheme.outline)
-                Spacer(Modifier.weight(1f))
-                Text(
-                    app.db.yiqi.listsQueries.selectAllLists().executeAsList()
-                        .firstOrNull { it._id == listId && it.deleted == 0L }?.name ?: "未分类",
-                    fontSize = 15.sp,
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+            EditorHeading(if (existing == null) "新建记事" else "编辑记事")
+            Column(Modifier.weight(1f, fill = false).verticalScroll(sheetScroll)) {
+                OutlinedTextField(
+                    title, { title = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    label = { Text("标题") },
+                    singleLine = true,
                 )
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    body, { body = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    label = { Text("正文") },
+                    minLines = 4,
+                    maxLines = 8,
+                )
+                Spacer(Modifier.height(4.dp))
+                EditorRow("清单", listName) { showListPick = true }
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AttachAction(IcCamera, "拍照") { takePhoto() }
+                    AttachAction(IcImage, "图片") {
+                        pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }
+                    AttachAction(Icons.Filled.PlayArrow, "视频") {
+                        pickVideo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                    }
+                    AttachAction(IcMic, if (recording) "停止录音" else "录音", danger = recording) {
+                        if (recording) stopRecording()
+                        else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) startRecording()
+                        else recordPermission.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                    AttachAction(IcFile, "文件") { pickFile.launch(arrayOf("*/*")) }
+                }
+                attachments.forEach { a ->
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Icon(
+                            when {
+                                a.mime.startsWith("audio/") -> IcMic
+                                a.mime.startsWith("video/") -> Icons.Filled.PlayArrow
+                                else -> IcImage
+                            },
+                            null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(a.path, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        TextButton(onClick = { openAttachment(a) }) { Text(if (a.mime.startsWith("audio/")) "播放" else "查看") }
+                        TextButton(onClick = {
+                            app.db.yiqi.attachmentsQueries.deleteAttachment(a._id)
+                            File(app.mediaDir, a.path).delete()
+                            refreshAttachments(); onBump()
+                        }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                    }
+                }
+                staged.forEach { s ->
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Icon(
+                            when {
+                                s.mime.startsWith("audio/") -> IcMic
+                                s.mime.startsWith("video/") -> Icons.Filled.PlayArrow
+                                else -> IcImage
+                            },
+                            null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(s.name, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        TextButton(onClick = {
+                            File(app.mediaDir, s.name).delete()
+                            staged = staged - s
+                        }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                    }
+                }
             }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(0.dp),
-            ) {
-                AttachAction(IcCamera, "拍照") { takePhoto() }
-                AttachAction(IcImage, "图片") {
-                    pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                }
-                AttachAction(Icons.Filled.PlayArrow, "视频") {
-                    pickVideo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                }
-                AttachAction(IcMic, if (recording) "停止录音" else "录音", danger = recording) {
-                    if (recording) stopRecording()
-                    else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) startRecording()
-                    else recordPermission.launch(Manifest.permission.RECORD_AUDIO)
-                }
-                AttachAction(IcFile, "文件") { pickFile.launch(arrayOf("*/*")) }
-            }
-            attachments.forEach { a ->
-                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Icon(
-                        when {
-                            a.mime.startsWith("audio/") -> IcMic
-                            a.mime.startsWith("video/") -> Icons.Filled.PlayArrow
-                            else -> IcImage
-                        },
-                        null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline,
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(a.path, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    TextButton(onClick = { openAttachment(a) }) { Text(if (a.mime.startsWith("audio/")) "播放" else "查看") }
-                    TextButton(onClick = {
-                        app.db.yiqi.attachmentsQueries.deleteAttachment(a._id)
-                        File(app.mediaDir, a.path).delete()
-                        refreshAttachments(); onBump()
-                    }) { Text("删除", color = Pal.danger) }
-                }
-            }
-            staged.forEach { s ->
-                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Icon(
-                        when {
-                            s.mime.startsWith("audio/") -> IcMic
-                            s.mime.startsWith("video/") -> Icons.Filled.PlayArrow
-                            else -> IcImage
-                        },
-                        null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline,
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(s.name, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    TextButton(onClick = {
-                        File(app.mediaDir, s.name).delete()
-                        staged = staged - s
-                    }) { Text("删除", color = Pal.danger) }
-                }
-            }
-            Spacer(Modifier.height(12.dp))
+            HorizontalDivider(Modifier.padding(top = 12.dp, bottom = 8.dp))
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 if (existing != null) {
                     TextButton(onClick = {
@@ -449,34 +557,31 @@ fun NoteEditorSheet(noteId: Long?, dataVersion: Int, onBump: () -> Unit, onClose
                         app.db.yiqi.notesQueries.softDeleteNote(System.currentTimeMillis(), System.currentTimeMillis(), existing._id)
                         abandonStaged(); onBump(); onClose()
                     }) {
-                        Icon(Icons.Filled.Delete, null, tint = Pal.danger)
-                        Text("删除", color = Pal.danger)
+                        Icon(Icons.Filled.Delete, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
+                        Spacer(Modifier.width(6.dp))
+                        Text("删除", color = MaterialTheme.colorScheme.error)
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = {
+                Button(enabled = title.isNotBlank() || body.isNotBlank(), onClick = {
                     if (recording) stopRecording()
                     val now = System.currentTimeMillis()
-                    if (title.isNotBlank() || body.isNotBlank()) {
-                        if (existing == null) {
-                            app.db.yiqi.notesQueries.insertNote(listId, title.trim(), body, null, now, now, newNoteUuid, now)
-                            val newId = app.db.yiqi.notesQueries.selectNoteIdByUuid(newNoteUuid).executeAsOne()
-                            staged.forEachIndexed { i, s ->
-                                app.db.yiqi.attachmentsQueries.insertAttachment(newId, s.name, s.mime, File(app.mediaDir, s.name).length(), s.duration, i.toLong())
-                            }
-                        } else {
-                            app.db.yiqi.notesQueries.updateNote(title.trim(), body, now, now, existing._id)
-                            if (listId != existing.list_id) {
-                                app.db.yiqi.notesQueries.setNoteList(listId, now, existing._id)
-                            }
+                    if (existing == null) {
+                        app.db.yiqi.notesQueries.insertNote(listId, title.trim(), body, null, now, now, newNoteUuid, now)
+                        val newId = app.db.yiqi.notesQueries.selectNoteIdByUuid(newNoteUuid).executeAsOne()
+                        staged.forEachIndexed { i, s ->
+                            app.db.yiqi.attachmentsQueries.insertAttachment(newId, s.name, s.mime, File(app.mediaDir, s.name).length(), s.duration, i.toLong())
                         }
-                        staged = emptyList()
-                        onBump()
                     } else {
-                        abandonStaged()
+                        app.db.yiqi.notesQueries.updateNote(title.trim(), body, now, now, existing._id)
+                        if (listId != existing.list_id) {
+                            app.db.yiqi.notesQueries.setNoteList(listId, now, existing._id)
+                        }
                     }
+                    staged = emptyList()
+                    onBump()
                     onClose()
-                }) { Text("保存", color = Pal.accent) }
+                }) { Text("保存") }
             }
             Spacer(Modifier.height(12.dp))
         }
@@ -490,7 +595,7 @@ fun NoteEditorSheet(noteId: Long?, dataVersion: Int, onBump: () -> Unit, onClose
             onDismissRequest = { showListPick = false },
             title = { Text("清单") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     noteLists.forEach { l ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,

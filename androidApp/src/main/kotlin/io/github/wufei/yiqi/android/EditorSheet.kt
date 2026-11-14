@@ -9,12 +9,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -32,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -43,6 +47,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.wufei.yiqi.core.Reminds
@@ -95,32 +101,40 @@ fun EditorSheet(
 
     fun reschedule() = Reminders.rescheduleAll(app)
 
-    ModalBottomSheet(onDismissRequest = onClose) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).verticalScroll(rememberScrollState())) {
-            OutlinedTextField(
-                value = title, onValueChange = { title = it },
-                modifier = Modifier.fillMaxWidth(), placeholder = { Text("标题") }, singleLine = true,
-            )
-            Spacer(Modifier.height(8.dp))
-            EditorRow("开始时间", due?.let { Ui.dateHead(it) + " " + Ui.time(it) } ?: "未设置") {
-                if (due == null) showDatePick = true else showTimePick = true
-            }
-            EditorRow("结束时间", end?.let { Ui.time(it) } ?: "（可选）") { if (due != null) showEndPick = true }
-            EditorRow("优先级", when (priority) { 2L -> "中"; 3L -> "高"; else -> "无" }) { showPriority = true }
-            EditorRow("提醒", Reminds.label(reminders)) { showReminders = true }
-            if (!isInstance) {
-                EditorRow("重复", listOf("无", "每天", "每周", "每月")[repeatFreq]) { showRepeat = true }
-            } else {
-                EditorRow("停止重复", "移除整组未完成实例") {
-                    val now = System.currentTimeMillis()
-                    app.db.yiqi.tasksQueries.softDeleteFutureInstances(now, now, existing!!.series!!)
-                    app.db.yiqi.seriesQueries.tombstoneSeries(now, now, existing.series!!)
-                    reschedule()
-                    onBump()
-                    onClose()
+    ModalBottomSheet(
+        onDismissRequest = onClose,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+            EditorHeading(if (existing == null) "新建待办" else "编辑待办")
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    value = title, onValueChange = { title = it },
+                    modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
+                    label = { Text("待办标题") }, singleLine = true,
+                )
+                Spacer(Modifier.height(8.dp))
+                EditorRow("开始时间", due?.let { Ui.dateHead(it) + " " + Ui.time(it) } ?: "未设置") {
+                    if (due == null) showDatePick = true else showTimePick = true
+                }
+                EditorRow("结束时间", end?.let { Ui.time(it) } ?: "可选", enabled = due != null) { showEndPick = true }
+                EditorRow("优先级", when (priority) { 2L -> "中"; 3L -> "高"; else -> "无" }) { showPriority = true }
+                EditorRow("提醒", Reminds.label(reminders)) { showReminders = true }
+                if (!isInstance) {
+                    EditorRow("重复", listOf("无", "每天", "每周", "每月")[repeatFreq]) { showRepeat = true }
+                } else {
+                    EditorRow("停止重复", "移除整组未完成实例") {
+                        val now = System.currentTimeMillis()
+                        app.db.yiqi.tasksQueries.softDeleteFutureInstances(now, now, existing!!.series!!)
+                        app.db.yiqi.seriesQueries.tombstoneSeries(now, now, existing.series!!)
+                        reschedule()
+                        onBump()
+                        onClose()
+                    }
                 }
             }
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            HorizontalDivider(Modifier.padding(top = 4.dp, bottom = 8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (existing != null) {
                     TextButton(onClick = {
@@ -130,20 +144,20 @@ fun EditorSheet(
                         onBump()
                         onClose()
                     }) {
-                        Icon(Icons.Filled.Delete, null, tint = Pal.danger)
-                        Text("删除", color = Pal.danger)
+                        Icon(Icons.Filled.Delete, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
+                        Spacer(Modifier.width(6.dp))
+                        Text("删除", color = MaterialTheme.colorScheme.error)
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                Button(onClick = {
-                    if (title.isBlank()) return@Button
+                Button(enabled = title.isNotBlank(), onClick = {
                     saveTask(app, existing, title.trim(), priority, due, end, listId, reminders, repeatFreq)
                     reschedule()
                     onBump()
                     onClose()
                 }) { Text("保存") }
             }
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(12.dp))
         }
     }
 
@@ -307,14 +321,36 @@ private fun insertSeriesAndExpand(
 }
 
 @Composable
-private fun EditorRow(label: String, value: String, onClick: () -> Unit) {
+internal fun EditorHeading(title: String) {
+    Text(
+        title,
+        modifier = Modifier.padding(bottom = 12.dp),
+        style = MaterialTheme.typography.titleLarge,
+        fontWeight = FontWeight.SemiBold,
+    )
+}
+
+@Composable
+internal fun EditorRow(label: String, value: String, enabled: Boolean = true, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val labelColor = colors.onSurfaceVariant.copy(alpha = if (enabled) 1f else 0.55f)
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 8.dp),
     ) {
-        Text(label, fontSize = 14.sp, color = MaterialTheme.colorScheme.outline)
-        Spacer(Modifier.weight(1f))
-        Text(value, fontSize = 15.sp)
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = labelColor)
+        Text(
+            value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (enabled) colors.onSurface else labelColor,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f),
+        )
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(20.dp), tint = labelColor)
     }
 }
 

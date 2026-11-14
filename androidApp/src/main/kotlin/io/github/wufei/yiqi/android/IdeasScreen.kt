@@ -1,13 +1,15 @@
 package io.github.wufei.yiqi.android
 
 import android.media.MediaPlayer
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -40,26 +43,28 @@ import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -102,14 +107,19 @@ fun IdeasScreen(
                 navigationIcon = {
                     IconButton(onClick = { scope.launch { drawerState.open() } }) { Icon(Icons.Filled.Menu, "抽屉") }
                 },
-                title = { Text("想法") },
+                title = { Text("想法", fontWeight = FontWeight.SemiBold) },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
             )
             if (ideas.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Text("想法有落脚处", color = MaterialTheme.colorScheme.outline)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(IcIdea, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                        Spacer(Modifier.height(10.dp))
+                        Text("想法有落脚处", fontSize = 15.sp, color = MaterialTheme.colorScheme.outline)
+                    }
                 }
             } else {
-                LazyColumn(Modifier.weight(1f)) {
+                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp)) {
                     items(ideas.size, key = { "idea-${ideas[it]._id}" }) { i ->
                         IdeaCard(
                             idea = ideas[i],
@@ -163,41 +173,49 @@ private fun CaptureBar(focusSignal: Int, onBump: () -> Unit) {
     val voice = rememberVoiceMemo { take ->
         val now = System.currentTimeMillis()
         val uuid = UUID.randomUUID().toString()
-        app.db.yiqi.notesQueries.insertNote(null, "语音速记 " + Ui.time(now), "", null, now, now, uuid, now)
-        val noteId = app.db.yiqi.notesQueries.selectNoteIdByUuid(uuid).executeAsOne()
-        app.db.yiqi.attachmentsQueries.insertAttachment(noteId, take.file.name, "audio/mp4", take.file.length(), take.durationMs, 0)
+        app.db.yiqi.transaction {
+            app.db.yiqi.notesQueries.insertNote(null, "语音速记 " + Ui.time(now), "", null, now, now, uuid, now)
+            val noteId = app.db.yiqi.notesQueries.selectNoteIdByUuid(uuid).executeAsOne()
+            app.db.yiqi.attachmentsQueries.insertAttachment(noteId, take.file.name, "audio/mp4", take.file.length(), take.durationMs, 0)
+        }
         onBump()
     }
     // 录音波形：50ms 轮询峰值振幅，滚动绘制在输入框上（按住说话的画面反馈）
     var wave by remember { mutableStateOf(List(48) { 0.08f }) }
     LaunchedEffect(voice.recording) {
-        if (!voice.recording) return@LaunchedEffect
+        wave = List(48) { 0.08f }
         while (voice.recording) {
             wave = (wave + voice.amplitude().coerceAtLeast(0.08f)).takeLast(48)
             delay(50)
         }
-        wave = List(48) { 0.08f }
     }
 
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
         Box {
             OutlinedTextField(
                 value = input, onValueChange = { input = it },
                 modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
-                placeholder = { if (!voice.recording) Text("记个想法…") }, singleLine = true,
+                shape = RoundedCornerShape(24.dp),
+                placeholder = { if (!voice.recording) Text("记个想法…", fontSize = 15.sp) }, singleLine = true,
                 trailingIcon = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 4.dp)) {
                     Box(
                         Modifier.size(40.dp)
                             .pointerInput(Unit) {
-                                detectTapGestures(
-                                    // 按住说话：按下开始录音，松手结束保存
-                                    onPress = {
-                                        voice.toggle()
-                                        try { awaitRelease() } finally {}
-                                        if (voice.recording) voice.toggle()
-                                    },
-                                )
+                                // 按住说话：按下即录，手指移出按钮甚至划过别的控件都不断，
+                                // 只要还按着就继续录，松手（全部指针抬起）才结束并保存。
+                                // 不用 detectTapGestures——它的 onPress 在指针移出边界时会判定
+                                // 手势取消（tryAwaitRelease 返回 false），稍微移开就会丢录音。
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false)
+                                    voice.startPress()
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        if (event.changes.none { it.pressed }) break
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                    voice.finishPress(save = true)
+                                }
                             },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -205,7 +223,7 @@ private fun CaptureBar(focusSignal: Int, onBump: () -> Unit) {
                             IcMic,
                             if (voice.recording) "松手结束录音" else "语音想法（按住说话）",
                             tint = if (voice.recording) Pal.danger else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp).graphicsLayer {
+                            modifier = Modifier.size(22.dp).graphicsLayer {
                                 // 录音中随音量起伏缩放，与输入框上的波形同一份振幅数据
                                 if (voice.recording) {
                                     val s = 1f + (wave.lastOrNull() ?: 0f) * 0.6f
@@ -225,10 +243,10 @@ private fun CaptureBar(focusSignal: Int, onBump: () -> Unit) {
                         modifier = Modifier.size(44.dp),
                     ) {
                         Box(
-                            Modifier.fillMaxSize().background(Pal.accent, CircleShape),
+                            Modifier.size(36.dp).background(MaterialTheme.colorScheme.primary, CircleShape),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(Icons.Filled.Send, "存为想法", tint = Color.White, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Filled.Send, "存为想法", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -236,24 +254,12 @@ private fun CaptureBar(focusSignal: Int, onBump: () -> Unit) {
             )
             // 录音中：实时波形铺在输入框上（无 pointerInput，触摸穿透不影响按住的手势）
             if (voice.recording) {
-                Canvas(
-                    Modifier.matchParentSize().padding(start = 16.dp, end = 92.dp, top = 14.dp, bottom = 14.dp),
-                ) {
-                    val n = wave.size
-                    val step = size.width / n
-                    wave.forEachIndexed { i, a ->
-                        val h = size.height * a
-                        val x = i * step + step / 2f
-                        drawLine(
-                            Pal.accent,
-                            Offset(x, (size.height - h) / 2f),
-                            Offset(x, (size.height + h) / 2f),
-                            strokeWidth = step * 0.5f,
-                            cap = StrokeCap.Round,
-                        )
-                    }
-                }
+                Waveform(wave, Pal.accent, Modifier.matchParentSize().padding(start = 16.dp, end = 92.dp, top = 14.dp, bottom = 14.dp))
             }
+        }
+        if (voice.hint.isNotBlank()) {
+            Text(voice.hint, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(start = 12.dp, top = 4.dp))
         }
     }
 }
@@ -273,7 +279,7 @@ private fun IdeaCard(
         if (value == SwipeToDismissBoxValue.EndToStart) currentOnDelete()
         false // 不真正滑走：确认删除后由数据刷新移除，取消则弹回
     })
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         Text(
             ideaTime(idea.created),
             fontSize = 12.sp, color = MaterialTheme.colorScheme.outline,
@@ -285,7 +291,7 @@ private fun IdeaCard(
             backgroundContent = {
                 Box(
                     Modifier.fillMaxSize()
-                        .background(Pal.danger, RoundedCornerShape(12.dp)),
+                        .background(Pal.danger, RoundedCornerShape(14.dp)),
                     contentAlignment = Alignment.CenterEnd,
                 ) {
                     Icon(Icons.Filled.Delete, "删除", Modifier.padding(horizontal = 24.dp), tint = Color.White)
@@ -293,36 +299,51 @@ private fun IdeaCard(
             },
         ) {
             Card(
-                Modifier.fillMaxWidth().clickable(onClick = onOpen),
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick = onOpen),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
             ) {
-                Column(Modifier.padding(12.dp)) {
-                    // 语音卡只显示 录音图标+时长+播放；默认占位标题（语音速记 HH:mm）不展示，改过名才显示
+                Column(Modifier.padding(14.dp)) {
+                    // 默认录音标题省略，自定义标题仍保留在语音波形上方。
                     val showTitle = audio == null || !idea.title.startsWith("语音速记")
                     if (showTitle) {
-                        Text(idea.title, fontSize = 16.sp)
+                        Text(idea.title, fontSize = 16.sp, lineHeight = 23.sp)
                     }
                     if (audio != null) {
+                        val mediaDir = LocalContext.current.app.mediaDir
+                        val samples by produceState(emptyList<Float>(), audio.path, audio.size, audio.duration) {
+                            value = emptyList()
+                            value = readAudioWaveform(File(mediaDir, audio.path), audio.duration)
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.padding(top = if (showTitle) 8.dp else 0.dp),
+                            modifier = Modifier.fillMaxWidth().padding(top = if (showTitle) 8.dp else 0.dp),
                         ) {
-                            Icon(IcMic, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(durationLabel(audio.duration), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Box(
                                 Modifier.size(36.dp)
-                                    .background(Pal.accent, androidx.compose.foundation.shape.CircleShape)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary)
                                     .clickable { onPlay(audio.path) },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Filled.PlayArrow, "播放", Modifier.size(22.dp), tint = Color.White)
+                                Icon(Icons.Filled.PlayArrow, "播放", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onPrimary)
                             }
+                            Box(Modifier.weight(1f).height(30.dp), contentAlignment = Alignment.CenterStart) {
+                                if (samples.isEmpty()) {
+                                    Icon(IcMic, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                } else {
+                                    Waveform(samples, MaterialTheme.colorScheme.primary, Modifier.fillMaxSize())
+                                }
+                            }
+                            Text(durationLabel(audio.duration), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
     }
 }
 
