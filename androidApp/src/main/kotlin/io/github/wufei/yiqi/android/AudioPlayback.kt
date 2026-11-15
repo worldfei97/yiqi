@@ -1,0 +1,187 @@
+package io.github.wufei.yiqi.android
+
+import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
+
+internal class AudioPlayback {
+    private var player: MediaPlayer? = null
+    private var pending = false
+    var file by mutableStateOf<File?>(null)
+        private set
+    var playing by mutableStateOf(false)
+        private set
+    var progress by mutableStateOf(0f)
+        private set
+
+    fun toggle(source: File) {
+        val current = player
+        if (file == source && current != null) {
+            if (!pending) {
+                runCatching {
+                    if (playing) current.pause() else current.start()
+                    playing = !playing
+                }.onFailure { stop() }
+            }
+            return
+        }
+        stop()
+        if (!source.isFile) return
+        val next = MediaPlayer()
+        player = next
+        file = source
+        pending = true
+        runCatching {
+            next.setDataSource(source.absolutePath)
+            next.setOnPreparedListener {
+                if (player === it) {
+                    pending = false
+                    runCatching { it.start(); playing = true }.onFailure { stop() }
+                }
+            }
+            next.setOnCompletionListener { if (player === it) stop() }
+            next.setOnErrorListener { failed, _, _ ->
+                if (player === failed) stop()
+                true
+            }
+            next.prepareAsync()
+        }.onFailure { stop() }
+    }
+
+    fun stop() {
+        val previous = player
+        player = null
+        pending = false
+        file = null
+        playing = false
+        progress = 0f
+        previous?.release()
+    }
+
+    fun updateProgress() {
+        val current = player ?: return
+        runCatching {
+            val duration = current.duration
+            if (duration > 0) progress = (current.currentPosition.toFloat() / duration).coerceIn(0f, 1f)
+        }.onFailure { stop() }
+    }
+}
+
+@Composable
+internal fun rememberAudioPlayback(): AudioPlayback {
+    val playback = remember { AudioPlayback() }
+    DisposableEffect(playback) { onDispose { playback.stop() } }
+    LaunchedEffect(playback.file, playback.playing) {
+        while (playback.playing) {
+            playback.updateProgress()
+            delay(100)
+        }
+    }
+    return playback
+}
+
+@Composable
+internal fun AudioPlaybackRow(
+    file: File,
+    durationMs: Long,
+    playback: AudioPlayback,
+    modifier: Modifier = Modifier,
+    action: @Composable (() -> Unit)? = null,
+) {
+    key(file, durationMs) {
+        val duration by produceState(durationMs) {
+            if (durationMs <= 0) value = readAudioDuration(file)
+        }
+        val samples by produceState(emptyList<Float>(), duration) {
+            value = readAudioWaveform(file, duration)
+        }
+        val playing = playback.file == file && playback.playing
+        val progress = if (playback.file == file) playback.progress else 0f
+        val colors = MaterialTheme.colorScheme
+        Row(
+            modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FilledIconButton(
+                onClick = { playback.toggle(file) },
+                modifier = Modifier.size(44.dp)
+                    .semantics { contentDescription = if (playing) "暂停" else "播放" },
+            ) {
+                if (playing) {
+                    Row {
+                        Spacer(Modifier.size(3.dp, 13.dp).background(colors.onPrimary))
+                        Spacer(Modifier.width(3.dp))
+                        Spacer(Modifier.size(3.dp, 13.dp).background(colors.onPrimary))
+                    }
+                } else {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
+                }
+            }
+            Box(Modifier.weight(1f).height(26.dp), contentAlignment = Alignment.CenterStart) {
+                if (samples.isEmpty()) {
+                    Icon(IcMic, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                } else {
+                    Waveform(
+                        samples,
+                        color = if (progress > 0f) colors.outlineVariant else colors.primary,
+                        modifier = Modifier.fillMaxSize(),
+                        playedColor = colors.primary,
+                        progress = if (progress > 0f) progress else -1f,
+                    )
+                }
+            }
+            Text(
+                if (duration > 0) "%d:%02d".format(duration / 60_000, duration / 1000 % 60) else "–:–",
+                color = colors.onSurfaceVariant,
+                style = MaterialTheme.typography.labelMedium,
+            )
+            action?.invoke()
+        }
+    }
+}
+
+private suspend fun readAudioDuration(file: File): Long = withContext(Dispatchers.IO) {
+    val retriever = MediaMetadataRetriever()
+    try {
+        runCatching {
+            retriever.setDataSource(file.absolutePath)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        }.getOrDefault(0L)
+    } finally {
+        retriever.release()
+    }
+}

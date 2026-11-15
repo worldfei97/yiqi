@@ -18,12 +18,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -176,6 +179,7 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, bump: () ->
         app.db.yiqi.notesQueries.selectAllNotes().executeAsList().count { it.deleted == 0L && it.list_id == null }
     }
     var menuList by remember { mutableStateOf<io.github.wufei.yiqi.db.Lists?>(null) }
+    var reorderingNoteLists by remember { mutableStateOf(false) }
     fun persistSort(ids: List<Long>) {
         val now = System.currentTimeMillis()
         ids.forEachIndexed { i, id -> app.db.yiqi.listsQueries.setListSort(i.toLong(), now, id) }
@@ -186,7 +190,7 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, bump: () ->
         drawerState = drawerState,
         drawerContent = {
             ModalDrawerSheet(drawerContainerColor = MaterialTheme.colorScheme.surface) {
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState(), enabled = !reorderingNoteLists)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(start = 18.dp, end = 20.dp, top = 16.dp, bottom = 14.dp),
@@ -277,6 +281,7 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, bump: () ->
                         lists = noteSorted, selectedKey = if (tab == 2) "note:$noteListId" else "", keyPrefix = "note:", dark = dark,
                         onSelect = { open(it); scope.launch { drawerState.close() } },
                         onMenu = { menuList = it },
+                        onDragActiveChange = { reorderingNoteLists = it },
                         onReorder = { persistSort(it) },
                     )
                 }
@@ -327,7 +332,12 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, bump: () ->
                 }
             },
         ) { padding ->
-            Box(Modifier.fillMaxSize().padding(padding)) {
+            val keyboardPadding = if (tab == 0 && !showSettings && !showTrash) {
+                // 底栏已经留出了空间，只补足键盘超出这部分的高度。
+                Modifier.consumeWindowInsets(PaddingValues(bottom = padding.calculateBottomPadding()))
+                    .imePadding()
+            } else Modifier
+            Box(Modifier.fillMaxSize().padding(padding).then(keyboardPadding)) {
                 when {
                     showSettings -> SettingsScreen(dark, dataVersion, onBump = bump, onOpenTrash = { showSettings = false; showTrash = true }, onClose = { showSettings = false })
                     showTrash -> TrashScreen(dataVersion, onBump = bump, onClose = { showTrash = false; showSettings = true })
@@ -353,7 +363,6 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, bump: () ->
                                 notePrefillListId = noteListId
                                 noteId = id
                             },
-                            onManageList = selectedList?.let { list -> { menuList = list } },
                         )
                     }
                 }

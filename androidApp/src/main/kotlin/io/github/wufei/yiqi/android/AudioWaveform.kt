@@ -123,8 +123,15 @@ private fun decodeWaveform(file: File, durationMs: Long, checkCancellation: () -
     }
 }
 
+/** 波形条：progress 传 0..1 时已播放部分用 playedColor 高亮，<0 时单色。 */
 @Composable
-internal fun Waveform(samples: List<Float>, color: Color, modifier: Modifier = Modifier) {
+internal fun Waveform(
+    samples: List<Float>,
+    color: Color,
+    modifier: Modifier = Modifier,
+    playedColor: Color = color,
+    progress: Float = -1f,
+) {
     Canvas(modifier) {
         if (samples.isEmpty()) return@Canvas
         val step = size.width / samples.size
@@ -132,8 +139,10 @@ internal fun Waveform(samples: List<Float>, color: Color, modifier: Modifier = M
         samples.forEachIndexed { i, amplitude ->
             val height = (size.height - stroke) * amplitude.coerceIn(0.07f, 1f)
             val x = (i + 0.5f) * step
+            val played = progress >= 0f && (i + 0.5f) / samples.size <= progress
             drawLine(
-                color, Offset(x, (size.height - height) / 2f), Offset(x, (size.height + height) / 2f),
+                if (played) playedColor else color,
+                Offset(x, (size.height - height) / 2f), Offset(x, (size.height + height) / 2f),
                 strokeWidth = stroke, cap = StrokeCap.Round,
             )
         }

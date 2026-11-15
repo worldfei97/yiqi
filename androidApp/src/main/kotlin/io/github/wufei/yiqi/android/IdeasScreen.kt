@@ -1,11 +1,11 @@
 package io.github.wufei.yiqi.android
 
-import android.media.MediaPlayer
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,23 +16,26 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -49,7 +52,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -60,9 +62,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -76,7 +79,7 @@ import io.github.wufei.yiqi.db.Notes
 import java.io.File
 import java.util.UUID
 
-/** 想法页：常驻捕获（文字 / 点🎤录音 / 长按🎤转文字）+ 想法流（未归类记事，含语音速记）。独立的孤岛，没有对外出口。 */
+/** 想法页：底部可输入文字或按住录音，上方显示未归类的想法。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun IdeasScreen(
@@ -92,11 +95,19 @@ fun IdeasScreen(
             .filter { it.deleted == 0L && it.list_id == null }
             .sortedByDescending { it.created }
     }
+    // LazyColumn 会锚定旧首条目的 key：新记的想法插在最顶上却藏在视口外，
+    // 最新一条一变就滚回顶部，让刚存的想法立刻可见
+    val ideaListState = rememberLazyListState()
+    LaunchedEffect(ideas.firstOrNull()?._id) {
+        if (ideas.isNotEmpty()) ideaListState.scrollToItem(0)
+    }
     val atts = remember(dataVersion) {
         app.db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList().groupBy { it.note }
     }
     var deleteFor by remember { mutableStateOf<Notes?>(null) }
     var editFor by remember { mutableStateOf<Notes?>(null) }
+
+    val playback = rememberAudioPlayback()
 
     Scaffold(
         // 外层 Scaffold 已消费系统栏 inset，这里关掉避免双重状态栏留白
@@ -119,19 +130,20 @@ fun IdeasScreen(
                     }
                 }
             } else {
-                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp)) {
+                LazyColumn(Modifier.weight(1f), ideaListState, contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp)) {
                     items(ideas.size, key = { "idea-${ideas[it]._id}" }) { i ->
+                        val audio = atts[ideas[i]._id].orEmpty().firstOrNull { it.mime.startsWith("audio/") }
                         IdeaCard(
                             idea = ideas[i],
-                            audio = atts[ideas[i]._id].orEmpty().firstOrNull { it.mime.startsWith("audio/") },
+                            audio = audio,
                             onOpen = { editFor = ideas[i] },
                             onDelete = { deleteFor = ideas[i] },
-                            onPlay = { playIdeaAudio(app, it) },
+                            playback = playback,
                         )
                     }
                 }
             }
-            // 捕获条常驻底部：拇指可达；adjustResize 让键盘弹出时窗口收缩、输入框浮在键盘上
+            // 捕获条常驻底部，外层按键盘高度收缩内容区。
             CaptureBar(focusSignal, onBump)
             Spacer(Modifier.height(8.dp))
         }
@@ -145,18 +157,7 @@ fun IdeasScreen(
     }
 }
 
-/** 点播放按钮：mediaDir 下的音频直接起 MediaPlayer，播完释放。 */
-private fun playIdeaAudio(app: App, path: String) {
-    val f = File(app.mediaDir, path)
-    if (!f.isFile) return
-    MediaPlayer().apply {
-        setDataSource(f.absolutePath)
-        setOnCompletionListener { it.release() }
-        prepare(); start()
-    }
-}
-
-/** 常驻捕获条：文本 + 🎤（按住说话）+ 存为想法。想法就是原始文本，不做解析定型。 */
+/** 常驻捕获条：文本 + 🎤（有字单点存文本，无字长按录音）。想法就是原始文本，不做解析定型。 */
 @Composable
 private fun CaptureBar(focusSignal: Int, onBump: () -> Unit) {
     val app = LocalContext.current.app
@@ -180,7 +181,7 @@ private fun CaptureBar(focusSignal: Int, onBump: () -> Unit) {
         }
         onBump()
     }
-    // 录音波形：50ms 轮询峰值振幅，滚动绘制在输入框上（按住说话的画面反馈）
+    // 录音波形：每 50ms 读取一次峰值振幅。
     var wave by remember { mutableStateOf(List(48) { 0.08f }) }
     LaunchedEffect(voice.recording) {
         wave = List(48) { 0.08f }
@@ -190,71 +191,80 @@ private fun CaptureBar(focusSignal: Int, onBump: () -> Unit) {
         }
     }
 
+    val density = LocalDensity.current
+    val keyboardVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-        Box {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = input, onValueChange = { input = it },
-                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+                modifier = Modifier.weight(1f).focusRequester(focusRequester),
                 shape = RoundedCornerShape(24.dp),
-                placeholder = { if (!voice.recording) Text("记个想法…", fontSize = 15.sp) }, singleLine = true,
-                trailingIcon = {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 4.dp)) {
-                    Box(
-                        Modifier.size(40.dp)
-                            .pointerInput(Unit) {
-                                // 按住说话：按下即录，手指移出按钮甚至划过别的控件都不断，
-                                // 只要还按着就继续录，松手（全部指针抬起）才结束并保存。
-                                // 不用 detectTapGestures——它的 onPress 在指针移出边界时会判定
-                                // 手势取消（tryAwaitRelease 返回 false），稍微移开就会丢录音。
-                                awaitEachGesture {
-                                    awaitFirstDown(requireUnconsumed = false)
-                                    voice.startPress()
-                                    while (true) {
-                                        val event = awaitPointerEvent()
-                                        if (event.changes.none { it.pressed }) break
+                placeholder = { Text("记个想法…", fontSize = 15.sp) },
+                singleLine = true,
+            )
+            FilledIconButton(
+                onClick = {
+                    val now = System.currentTimeMillis()
+                    app.db.yiqi.notesQueries.insertNote(null, input.trim(), "", null, now, now, UUID.randomUUID().toString(), now)
+                    input = ""
+                    onBump()
+                },
+                enabled = input.isNotBlank() && !voice.recording,
+                modifier = Modifier.size(48.dp),
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Send, "记为想法", modifier = Modifier.size(20.dp))
+            }
+        }
+        if (!keyboardVisible || voice.recording) {
+            val recording = voice.recording
+            val colors = MaterialTheme.colorScheme
+            val foreground = if (recording) colors.onErrorContainer else colors.onPrimaryContainer
+            Spacer(Modifier.height(8.dp))
+            Column(
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+                    .width(180.dp).heightIn(min = 56.dp)
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(if (recording) colors.errorContainer else colors.primaryContainer)
+                    .pointerInput(voice) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown()
+                            down.consume()
+                            awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+                            voice.startPress()
+                            var released = false
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    if (event.changes.none { it.pressed }) {
+                                        released = event.changes.any { it.changedToUp() }
                                         event.changes.forEach { it.consume() }
+                                        break
                                     }
-                                    voice.finishPress(save = true)
+                                    event.changes.forEach { it.consume() }
                                 }
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            IcMic,
-                            if (voice.recording) "松手结束录音" else "语音想法（按住说话）",
-                            tint = if (voice.recording) Pal.danger else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(22.dp).graphicsLayer {
-                                // 录音中随音量起伏缩放，与输入框上的波形同一份振幅数据
-                                if (voice.recording) {
-                                    val s = 1f + (wave.lastOrNull() ?: 0f) * 0.6f
-                                    scaleX = s; scaleY = s
-                                }
-                            },
-                        )
-                    }
-                    IconButton(
-                        onClick = {
-                            if (input.isBlank()) return@IconButton
-                            val now = System.currentTimeMillis()
-                            app.db.yiqi.notesQueries.insertNote(null, input.trim(), "", null, now, now, UUID.randomUUID().toString(), now)
-                            input = ""
-                            onBump()
-                        },
-                        modifier = Modifier.size(44.dp),
-                    ) {
-                        Box(
-                            Modifier.size(36.dp).background(MaterialTheme.colorScheme.primary, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Filled.Send, "存为想法", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(18.dp))
+                            } finally {
+                                voice.finishPress(save = released)
+                            }
                         }
                     }
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(IcMic, contentDescription = null, tint = foreground, modifier = Modifier.size(24.dp))
+                    Text(
+                        if (recording) "松手保存" else "按住说话",
+                        color = foreground,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
                 }
-            },
-            )
-            // 录音中：实时波形铺在输入框上（无 pointerInput，触摸穿透不影响按住的手势）
-            if (voice.recording) {
-                Waveform(wave, Pal.accent, Modifier.matchParentSize().padding(start = 16.dp, end = 92.dp, top = 14.dp, bottom = 14.dp))
+                if (recording) {
+                    Waveform(wave, foreground, Modifier.fillMaxWidth().height(14.dp))
+                }
             }
         }
         if (voice.hint.isNotBlank()) {
@@ -271,7 +281,7 @@ private fun IdeaCard(
     audio: Attachments?,
     onOpen: () -> Unit,
     onDelete: () -> Unit,
-    onPlay: (String) -> Unit,
+    playback: AudioPlayback,
 ) {
     // SwipeToDismissBox 的 confirmValueChange 只在创建时捕获一次，读最新回调防数据刷新后拿到陈旧条目
     val currentOnDelete by rememberUpdatedState(onDelete)
@@ -311,34 +321,12 @@ private fun IdeaCard(
                         Text(idea.title, fontSize = 16.sp, lineHeight = 23.sp)
                     }
                     if (audio != null) {
-                        val mediaDir = LocalContext.current.app.mediaDir
-                        val samples by produceState(emptyList<Float>(), audio.path, audio.size, audio.duration) {
-                            value = emptyList()
-                            value = readAudioWaveform(File(mediaDir, audio.path), audio.duration)
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxWidth().padding(top = if (showTitle) 8.dp else 0.dp),
-                        ) {
-                            Box(
-                                Modifier.size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary)
-                                    .clickable { onPlay(audio.path) },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Filled.PlayArrow, "播放", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onPrimary)
-                            }
-                            Box(Modifier.weight(1f).height(30.dp), contentAlignment = Alignment.CenterStart) {
-                                if (samples.isEmpty()) {
-                                    Icon(IcMic, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                } else {
-                                    Waveform(samples, MaterialTheme.colorScheme.primary, Modifier.fillMaxSize())
-                                }
-                            }
-                            Text(durationLabel(audio.duration), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                        AudioPlaybackRow(
+                            file = File(LocalContext.current.app.mediaDir, audio.path),
+                            durationMs = audio.duration,
+                            playback = playback,
+                            modifier = Modifier.padding(top = if (showTitle) 8.dp else 0.dp),
+                        )
                     }
                 }
             }
@@ -399,9 +387,4 @@ private fun ideaTime(created: Long): String {
         today.minus(DatePeriod(days = 1)) -> "昨天 $hm"
         else -> "${d.monthNumber}月${d.dayOfMonth}日 $hm"
     }
-}
-
-private fun durationLabel(ms: Long): String {
-    val s = ms / 1000
-    return "%d:%02d".format(s / 60, s % 60)
 }

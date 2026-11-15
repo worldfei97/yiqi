@@ -101,7 +101,6 @@ fun CalendarScreen(dataVersion: Int, onBump: () -> Unit, onEdit: (Long, Long?) -
                     else -> selected = selected.plus(DatePeriod(days = 1))
                 }
             }) { Text("›", fontSize = 20.sp) }
-            TextButton(onClick = { year = today.year; month = today.monthNumber; selected = today }) { Text("今天") }
         }
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp)) {
             listOf(0 to "月", 1 to "周", 2 to "日").forEachIndexed { i, (m, name) ->

@@ -3,7 +3,6 @@ package io.github.wufei.yiqi.android
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.MediaPlayer
 import android.media.MediaRecorder
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -38,7 +37,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -56,6 +54,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
@@ -65,6 +64,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -90,6 +90,8 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
 
+private const val RECORDINGS_PER_PAGE = 3
+
 /** 记事页：卡片列表（含附件元信息）+ 标题即时搜索 + 编辑（标题/正文/媒体附件/清单），Keep 式。 */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -100,10 +102,16 @@ fun NotesScreen(
     drawerState: DrawerState,
     onBump: () -> Unit,
     onEdit: (Long) -> Unit,
-    onManageList: (() -> Unit)?,
 ) {
     val app = LocalContext.current.app
     val scope = rememberCoroutineScope()
+    val playback = rememberAudioPlayback()
+    LaunchedEffect(listId) { playback.stop() }
+
+    fun openNote(id: Long) {
+        playback.stop()
+        onEdit(id)
+    }
     var searchOpen by remember(listId) { mutableStateOf(false) }
     var query by remember(listId) { mutableStateOf("") }
     // 记事 tab 只呈现已归清单的记事（未归类记事属于想法域，不在这里出现）
@@ -120,12 +128,14 @@ fun NotesScreen(
     }
     // 左滑删除的确认对象；与想法页同构：滑到底弹确认框，软删进回收站
     var deleteFor by remember { mutableStateOf<Notes?>(null) }
+    var imagePreview by remember(listId) { mutableStateOf<Pair<Long, Int>?>(null) }
+    var videoPreview by remember(listId) { mutableStateOf<File?>(null) }
     Scaffold(
         // 与待办页同构：外层 Scaffold 已消费系统栏 inset，这里置零避免 FAB 被导航条 inset 抬高
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         floatingActionButton = {
             FloatingActionButton(
-                onClick = { onEdit(-1L) },
+                onClick = { openNote(-1L) },
                 shape = RoundedCornerShape(16.dp),
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -143,9 +153,6 @@ fun NotesScreen(
                     IconButton(onClick = { searchOpen = !searchOpen; if (!searchOpen) query = "" }) {
                         Icon(if (searchOpen) Icons.Filled.Close else Icons.Filled.Search, "搜索")
                     }
-                    if (onManageList != null) {
-                        IconButton(onClick = onManageList) { Icon(Icons.Filled.MoreVert, "管理记事清单") }
-                    }
                 },
             )
             if (searchOpen) {
@@ -159,12 +166,28 @@ fun NotesScreen(
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = 84.dp)) {
                 items(notes.size, key = { "note-${notes[it]._id}" }) { i ->
                     val n = notes[i]
+                    val attachments = atts[n._id].orEmpty()
+                    val images = remember(attachments) {
+                        orderedMediaAttachments(attachments, "image/").map { File(app.mediaDir, it.path) }
+                    }
+                    val recordings = remember(attachments) { orderedMediaAttachments(attachments, "audio/") }
+                    val videos = remember(attachments) { orderedMediaAttachments(attachments, "video/") }
                     NoteCard(
                         n,
-                        meta = mediaCounts(atts[n._id].orEmpty()),
-                        onOpen = { onEdit(n._id) },
+                        meta = mediaCounts(attachments),
+                        images = images,
+                        recordings = recordings,
+                        playback = playback,
+                        videos = videos,
+                        onOpenVideo = {
+                            playback.stop()
+                            videoPreview = it
+                        },
+                        onOpenImage = { imagePreview = n._id to it },
+                        onOpen = { openNote(n._id) },
                         onDelete = { deleteFor = n },
                         onLongDelete = {
+                            playback.stop()
                             app.db.yiqi.notesQueries.softDeleteNote(System.currentTimeMillis(), System.currentTimeMillis(), n._id)
                             onBump()
                         },
@@ -177,7 +200,30 @@ fun NotesScreen(
         }
     }
 
-    deleteFor?.let { DeleteNoteDialog(it, onBump = onBump, onDismiss = { deleteFor = null }) }
+    deleteFor?.let { DeleteNoteDialog(it, onBump = { playback.stop(); onBump() }, onDismiss = { deleteFor = null }) }
+    videoPreview?.let { file -> NoteVideoViewer(file) { videoPreview = null } }
+    imagePreview?.let { (noteId, index) ->
+        val images = remember(atts, noteId) { orderedMediaAttachments(atts[noteId].orEmpty(), "image/") }
+        NoteImageViewer(
+            files = images.map { File(app.mediaDir, it.path) },
+            initialImage = index,
+            onDelete = {
+                app.deleteNoteAttachment(images[it])
+                if (images.size == 1) imagePreview = null
+                onBump()
+            },
+            onClose = { imagePreview = null },
+        )
+    }
+}
+
+private fun orderedMediaAttachments(attachments: List<Attachments>, mimePrefix: String): List<Attachments> =
+    attachments.filter { it.mime.startsWith(mimePrefix) }
+        .sortedWith(compareBy<Attachments> { it.sort }.thenBy { it._id })
+
+private fun App.deleteNoteAttachment(attachment: Attachments) {
+    db.yiqi.attachmentsQueries.deleteAttachment(attachment._id)
+    File(mediaDir, attachment.path).delete()
 }
 
 /** 滑动删除记事：确认后软删进回收站。 */
@@ -203,6 +249,12 @@ private fun DeleteNoteDialog(n: Notes, onBump: () -> Unit, onDismiss: () -> Unit
 private fun NoteCard(
     n: Notes,
     meta: List<Pair<ImageVector, Int>>,
+    images: List<File>,
+    recordings: List<Attachments>,
+    playback: AudioPlayback,
+    videos: List<Attachments>,
+    onOpenVideo: (File) -> Unit,
+    onOpenImage: (Int) -> Unit,
     onOpen: () -> Unit,
     onDelete: () -> Unit,
     onLongDelete: () -> Unit,
@@ -213,8 +265,6 @@ private fun NoteCard(
         if (value == SwipeToDismissBoxValue.EndToStart) currentOnDelete()
         false // 不真正滑走：确认删除后由数据刷新移除，取消则弹回
     })
-    // 记事数据一变（编辑保存）就复位滑删状态，防止红色删除背景残留在卡片上
-    LaunchedEffect(n.updated) { dismissState.snapTo(SwipeToDismissBoxValue.Settled) }
     SwipeToDismissBox(
         state = dismissState,
         enableDismissFromStartToEnd = false,
@@ -237,6 +287,10 @@ private fun NoteCard(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
         ) {
             Column(Modifier.padding(16.dp)) {
+                if (images.isNotEmpty()) {
+                    NoteImageThumbnails(images, onOpenImage)
+                    if (n.title.isNotBlank() || n.body.isNotBlank()) Spacer(Modifier.height(8.dp))
+                }
                 if (n.title.isNotBlank()) Text(
                     n.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium,
                 )
@@ -246,6 +300,23 @@ private fun NoteCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 3, overflow = TextOverflow.Ellipsis,
                 )
+                if (recordings.isNotEmpty()) {
+                    val mediaDir = LocalContext.current.app.mediaDir
+                    Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        recordings.take(RECORDINGS_PER_PAGE).forEach { recording ->
+                            AudioPlaybackRow(File(mediaDir, recording.path), recording.duration, playback)
+                        }
+                        if (recordings.size > RECORDINGS_PER_PAGE) {
+                            TextButton(onClick = onOpen) {
+                                Text("还有 ${recordings.size - RECORDINGS_PER_PAGE} 段录音")
+                            }
+                        }
+                    }
+                }
+                videos.firstOrNull()?.let { video ->
+                    val file = File(LocalContext.current.app.mediaDir, video.path)
+                    NoteVideoPoster(file, videos.size, onPlay = { onOpenVideo(file) }, modifier = Modifier.padding(top = 8.dp))
+                }
                 if (meta.isNotEmpty()) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -274,14 +345,12 @@ private fun NoteCard(
     }
 }
 
-/** 卡片附件元信息：图标 + 数量（图片 / 视频 / 录音）。 */
+/** 卡片附件元信息：图片和视频的图标与数量。 */
 private fun mediaCounts(list: List<Attachments>): List<Pair<ImageVector, Int>> = buildList {
     val img = list.count { it.mime.startsWith("image/") }
     val vid = list.count { it.mime.startsWith("video/") }
-    val aud = list.count { it.mime.startsWith("audio/") }
     if (img > 0) add(IcImage to img)
     if (vid > 0) add(Icons.Filled.PlayArrow to vid)
-    if (aud > 0) add(IcMic to aud)
 }
 
 /** 卡片右下角日期：月-日（效果图样式）。 */
@@ -339,6 +408,7 @@ fun NoteEditorSheet(
     // 新建模式下附件先落盘暂存（不入库），保存时随笔记一起提交；取消则清理暂存文件
     var staged by remember(noteId) { mutableStateOf(listOf<StagedFile>()) }
     var newNoteUuid by remember(noteId) { mutableStateOf(UUID.randomUUID().toString()) }
+    val playback = rememberAudioPlayback()
 
     fun refreshAttachments() {
         attachments = existing?.let { app.db.yiqi.attachmentsQueries.selectForNote(it._id).executeAsList() } ?: emptyList()
@@ -355,25 +425,58 @@ fun NoteEditorSheet(
         recorder = r; recordFile = f; recordStart = System.currentTimeMillis(); recording = true
     }
 
-    fun stopRecording() {
-        recorder?.let { runCatching { it.stop() }; it.release() }
+    fun stopRecording(save: Boolean = true) {
+        val activeRecorder = recorder
+        val stopped = activeRecorder != null && runCatching { activeRecorder.stop() }.isSuccess
+        activeRecorder?.release()
         val f = recordFile
         val dur = System.currentTimeMillis() - recordStart
-        if (f != null) {
+        recorder = null
+        recordFile = null
+        recording = false
+        if (!save || !stopped || f == null || f.length() == 0L) {
+            f?.delete()
+            return
+        }
+        if (existing != null) {
+            app.db.yiqi.attachmentsQueries.insertAttachment(existing._id, f.name, "audio/mp4", f.length(), dur, attachments.size.toLong())
+            refreshAttachments()
+            onBump()
+        } else {
+            staged = staged + StagedFile(f.name, "audio/mp4", dur)
+        }
+    }
+
+    fun saveNote() {
+        if (recording) stopRecording()
+        if (title.isBlank() && body.isBlank() && attachments.isEmpty() && staged.isEmpty()) return
+        val now = System.currentTimeMillis()
+        app.db.yiqi.transaction {
             if (existing != null) {
-                app.db.yiqi.attachmentsQueries.insertAttachment(existing._id, f.name, "audio/mp4", f.length(), dur, attachments.size.toLong())
+                app.db.yiqi.notesQueries.updateNote(title.trim(), body, now, now, existing._id)
+                if (listId != existing.list_id) {
+                    app.db.yiqi.notesQueries.setNoteList(listId, now, existing._id)
+                }
             } else {
-                staged = staged + StagedFile(f.name, "audio/mp4", dur)
+                app.db.yiqi.notesQueries.insertNote(listId, title.trim(), body, null, now, now, newNoteUuid, now)
+                val newId = app.db.yiqi.notesQueries.selectNoteIdByUuid(newNoteUuid).executeAsOne()
+                staged.forEachIndexed { i, attachment ->
+                    val file = File(app.mediaDir, attachment.name)
+                    app.db.yiqi.attachmentsQueries.insertAttachment(newId, attachment.name, attachment.mime, file.length(), attachment.duration, i.toLong())
+                }
             }
         }
-        recorder = null; recordFile = null; recording = false
-        refreshAttachments(); onBump()
+        staged = emptyList()
+        onBump()
+        onClose()
     }
 
     fun abandonStaged() {
+        if (recording) stopRecording(save = false)
         staged.forEach { File(app.mediaDir, it.name).delete() }
         staged = emptyList()
     }
+    DisposableEffect(noteId) { onDispose { abandonStaged() } }
 
     /** 任意外部内容 → 复制进 mediaDir → 已有笔记直接入库，新建则进暂存。 */
     fun importUri(uri: android.net.Uri, mimeHint: String?) {
@@ -439,27 +542,49 @@ fun NoteEditorSheet(
     fun openAttachment(a: Attachments) {
         val f = File(app.mediaDir, a.path)
         if (!f.isFile) return
-        if (a.mime.startsWith("audio/")) {
-            MediaPlayer().apply {
-                setDataSource(f.absolutePath)
-                setOnCompletionListener { it.release() }
-                prepare(); start()
-            }
-        } else {
-            val uri = FileProvider.getUriForFile(context, "io.github.wufei.yiqi.fileprovider", f)
-            context.startActivity(
-                Intent(Intent.ACTION_VIEW).setDataAndType(uri, a.mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            )
-        }
+        val uri = FileProvider.getUriForFile(context, "io.github.wufei.yiqi.fileprovider", f)
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW).setDataAndType(uri, a.mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        )
     }
 
     val listName = remember(listId, dataVersion) {
         app.db.yiqi.listsQueries.selectAllLists().executeAsList()
             .firstOrNull { it._id == listId && it.deleted == 0L }?.name ?: "未分类"
     }
+    val savedImages = remember(attachments) { orderedMediaAttachments(attachments, "image/") }
+    val stagedImages = remember(staged) { staged.filter { it.mime.startsWith("image/") } }
+    val imageFiles = remember(savedImages, stagedImages) {
+        savedImages.map { File(app.mediaDir, it.path) } + stagedImages.map { File(app.mediaDir, it.name) }
+    }
+    var imagePreview by remember(noteId) { mutableStateOf<Int?>(null) }
+    var videoPreview by remember(noteId) { mutableStateOf<File?>(null) }
+    val savedRecordings = remember(attachments) { orderedMediaAttachments(attachments, "audio/") }
+    val stagedRecordings = remember(staged) { staged.filter { it.mime.startsWith("audio/") } }
+    val recordings = remember(savedRecordings, stagedRecordings) {
+        savedRecordings.map { File(app.mediaDir, it.path) to it.duration } +
+            stagedRecordings.map { File(app.mediaDir, it.name) to it.duration }
+    }
+    val lastRecordingPage = (recordings.size - 1).coerceAtLeast(0) / RECORDINGS_PER_PAGE
+    var recordingPage by remember(noteId) { mutableStateOf(0) }
+    val displayedRecordingPage = recordingPage.coerceAtMost(lastRecordingPage)
+    var recordingToDelete by remember(noteId) { mutableStateOf<Int?>(null) }
+    val canSave = title.isNotBlank() || body.isNotBlank() || attachments.isNotEmpty() || staged.isNotEmpty() || recording
+    val hasDraft = title != existing?.title.orEmpty() || body != existing?.body.orEmpty() ||
+        (existing != null && listId != existing.list_id) || staged.isNotEmpty() || recording
+    val currentHasDraft by rememberUpdatedState(hasDraft)
+    var confirmExit by remember(noteId) { mutableStateOf(false) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { target ->
+        if (target == SheetValue.Hidden && currentHasDraft) {
+            confirmExit = true
+            false
+        } else true
+    })
     ModalBottomSheet(
-        onDismissRequest = { abandonStaged(); onClose() },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        onDismissRequest = {
+            if (hasDraft) confirmExit = true else onClose()
+        },
+        sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
     ) {
         val sheetScroll = rememberScrollState()
@@ -504,17 +629,50 @@ fun NoteEditorSheet(
                         pickVideo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
                     }
                     AttachAction(IcMic, if (recording) "停止录音" else "录音", danger = recording) {
+                        playback.stop()
                         if (recording) stopRecording()
                         else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) startRecording()
                         else recordPermission.launch(Manifest.permission.RECORD_AUDIO)
                     }
                     AttachAction(IcFile, "文件") { pickFile.launch(arrayOf("*/*")) }
                 }
-                attachments.forEach { a ->
+                NoteImageThumbnails(imageFiles, onOpen = { imagePreview = it }, modifier = Modifier.padding(top = 8.dp))
+                if (recordings.isNotEmpty()) {
+                    Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val first = displayedRecordingPage * RECORDINGS_PER_PAGE
+                        recordings.drop(first).take(RECORDINGS_PER_PAGE).forEachIndexed { offset, (file, duration) ->
+                            AudioPlaybackRow(file, duration, playback) {
+                                IconButton(onClick = { recordingToDelete = first + offset }) {
+                                    Icon(Icons.Filled.Delete, "删除录音", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                        if (lastRecordingPage > 0) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                TextButton(onClick = {
+                                    playback.stop()
+                                    recordingPage = displayedRecordingPage - 1
+                                }, enabled = displayedRecordingPage > 0) { Text("上一组") }
+                                Text(
+                                    "${displayedRecordingPage + 1} / ${lastRecordingPage + 1}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                                TextButton(onClick = {
+                                    playback.stop()
+                                    recordingPage = displayedRecordingPage + 1
+                                }, enabled = displayedRecordingPage < lastRecordingPage) { Text("下一组") }
+                            }
+                        }
+                    }
+                }
+                attachments.filterNot { it.mime.startsWith("image/") || it.mime.startsWith("audio/") }.forEach { a ->
                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Icon(
                             when {
-                                a.mime.startsWith("audio/") -> IcMic
                                 a.mime.startsWith("video/") -> Icons.Filled.PlayArrow
                                 else -> IcImage
                             },
@@ -522,19 +680,24 @@ fun NoteEditorSheet(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(a.path, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        TextButton(onClick = { openAttachment(a) }) { Text(if (a.mime.startsWith("audio/")) "播放" else "查看") }
                         TextButton(onClick = {
-                            app.db.yiqi.attachmentsQueries.deleteAttachment(a._id)
-                            File(app.mediaDir, a.path).delete()
+                            if (a.mime.startsWith("video/")) {
+                                playback.stop()
+                                videoPreview = File(app.mediaDir, a.path)
+                            } else {
+                                openAttachment(a)
+                            }
+                        }) { Text("查看") }
+                        TextButton(onClick = {
+                            app.deleteNoteAttachment(a)
                             refreshAttachments(); onBump()
                         }) { Text("删除", color = MaterialTheme.colorScheme.error) }
                     }
                 }
-                staged.forEach { s ->
+                staged.filterNot { it.mime.startsWith("image/") || it.mime.startsWith("audio/") }.forEach { s ->
                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Icon(
                             when {
-                                s.mime.startsWith("audio/") -> IcMic
                                 s.mime.startsWith("video/") -> Icons.Filled.PlayArrow
                                 else -> IcImage
                             },
@@ -542,6 +705,12 @@ fun NoteEditorSheet(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(s.name, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (s.mime.startsWith("video/")) {
+                            TextButton(onClick = {
+                                playback.stop()
+                                videoPreview = File(app.mediaDir, s.name)
+                            }) { Text("查看") }
+                        }
                         TextButton(onClick = {
                             File(app.mediaDir, s.name).delete()
                             staged = staged - s
@@ -563,28 +732,71 @@ fun NoteEditorSheet(
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                Button(enabled = title.isNotBlank() || body.isNotBlank(), onClick = {
-                    if (recording) stopRecording()
-                    val now = System.currentTimeMillis()
-                    if (existing == null) {
-                        app.db.yiqi.notesQueries.insertNote(listId, title.trim(), body, null, now, now, newNoteUuid, now)
-                        val newId = app.db.yiqi.notesQueries.selectNoteIdByUuid(newNoteUuid).executeAsOne()
-                        staged.forEachIndexed { i, s ->
-                            app.db.yiqi.attachmentsQueries.insertAttachment(newId, s.name, s.mime, File(app.mediaDir, s.name).length(), s.duration, i.toLong())
-                        }
-                    } else {
-                        app.db.yiqi.notesQueries.updateNote(title.trim(), body, now, now, existing._id)
-                        if (listId != existing.list_id) {
-                            app.db.yiqi.notesQueries.setNoteList(listId, now, existing._id)
-                        }
-                    }
-                    staged = emptyList()
-                    onBump()
-                    onClose()
-                }) { Text("保存") }
+                Button(enabled = canSave, onClick = ::saveNote) { Text("保存") }
             }
             Spacer(Modifier.height(12.dp))
         }
+    }
+
+    if (confirmExit) AlertDialog(
+        onDismissRequest = { confirmExit = false },
+        title = { Text("保存这次编辑？") },
+        confirmButton = {
+            TextButton(enabled = canSave, onClick = { confirmExit = false; saveNote() }) { Text("保存") }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = { confirmExit = false }) { Text("继续编辑") }
+                TextButton(onClick = { abandonStaged(); onClose() }) { Text("放弃", color = MaterialTheme.colorScheme.error) }
+            }
+        },
+    )
+
+    videoPreview?.let { file -> NoteVideoViewer(file) { videoPreview = null } }
+
+    recordingToDelete?.let { index ->
+        AlertDialog(
+            onDismissRequest = { recordingToDelete = null },
+            title = { Text("删除这段录音？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    recordingToDelete = null
+                    val file = recordings.getOrNull(index)?.first ?: return@TextButton
+                    if (playback.file == file) playback.stop()
+                    if (index < savedRecordings.size) {
+                        app.deleteNoteAttachment(savedRecordings[index])
+                        refreshAttachments()
+                        onBump()
+                    } else {
+                        file.delete()
+                        staged = staged - stagedRecordings[index - savedRecordings.size]
+                    }
+                    val remainingLastPage = (recordings.size - 2).coerceAtLeast(0) / RECORDINGS_PER_PAGE
+                    recordingPage = displayedRecordingPage.coerceAtMost(remainingLastPage)
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { recordingToDelete = null }) { Text("取消") } },
+        )
+    }
+
+    imagePreview?.let { index ->
+        NoteImageViewer(
+            files = imageFiles,
+            initialImage = index,
+            onDelete = {
+                if (imageFiles.size == 1) imagePreview = null
+                if (it < savedImages.size) {
+                    app.deleteNoteAttachment(savedImages[it])
+                    refreshAttachments()
+                    onBump()
+                } else {
+                    val image = stagedImages[it - savedImages.size]
+                    File(app.mediaDir, image.name).delete()
+                    staged = staged - image
+                }
+            },
+            onClose = { imagePreview = null },
+        )
     }
 
     if (showListPick) {

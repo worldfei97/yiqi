@@ -1,8 +1,10 @@
 package io.github.wufei.yiqi.android
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,7 +35,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -44,6 +48,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.wufei.yiqi.db.Lists
+import kotlin.math.roundToInt
 
 /** 记事清单菜单：重命名、样式、置顶和删除。 */
 @Composable
@@ -147,7 +152,7 @@ fun MenuRow(
     }
 }
 
-/** 抽屉自定义清单区块：图标+名称，行面干净；长按松手弹菜单，长按拖动重排并写 sort。 */
+/** 抽屉自定义清单区块：点按打开清单，长按松手显示菜单，长按拖动排序。 */
 @Composable
 fun DraggableListSection(
     lists: List<Lists>,
@@ -156,82 +161,125 @@ fun DraggableListSection(
     dark: Boolean,
     onSelect: (String) -> Unit,
     onMenu: (Lists) -> Unit,
+    onDragActiveChange: (Boolean) -> Unit,
     onReorder: (List<Long>) -> Unit,
 ) {
     var order by remember(lists) { mutableStateOf(lists.map { it._id }) }
     val byId = remember(lists) { lists.associateBy { it._id } }
-    var dragAcc by remember { mutableStateOf(0f) }
-    // 拖动中的行：高亮 + 跟手平移，给拖动以视觉反馈（此前只有整列瞬间换位，手感差）
     var draggingId by remember { mutableStateOf<Long?>(null) }
+    var dragOffset by remember { mutableStateOf(0f) }
+    var dropLineY by remember { mutableStateOf<Float?>(null) }
+    val currentOnMenu by rememberUpdatedState(onMenu)
+    val currentOnDragActiveChange by rememberUpdatedState(onDragActiveChange)
+    val currentOnReorder by rememberUpdatedState(onReorder)
+    val dropLineColor = MaterialTheme.colorScheme.primary
 
-    Column {
-        order.forEach { id ->
-            val l = byId[id] ?: return@forEach
-            val rowKey = "$keyPrefix${l._id}"
-            val active = selectedKey == rowKey
-            key(id) {
-                var moved by remember(id) { mutableStateOf(false) }
-                // pointerInput(id) 不随数据重启，闭包须读最新对象，否则长按菜单拿到陈旧的 pin/名称
-                val currentList by rememberUpdatedState(l)
-                var rowPx by remember { mutableStateOf(1) }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.zIndex(if (draggingId == id) 1f else 0f)
-                        .graphicsLayer { translationY = if (draggingId == id) dragAcc else 0f }
-                        .onSizeChanged { rowPx = it.height.coerceAtLeast(1) }
-                        .padding(horizontal = 12.dp, vertical = 1.dp).fillMaxWidth().heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(
-                            when {
-                                draggingId == id -> MaterialTheme.colorScheme.surfaceVariant
-                                active -> MaterialTheme.colorScheme.secondaryContainer
-                                else -> Color.Transparent
-                            },
-                        )
-                        .clickable { onSelect(rowKey) }
-                        .pointerInput(id) {
-                            detectDragGesturesAfterLongPress(
-                                onDragStart = { moved = false; draggingId = id },
-                                onDragEnd = { draggingId = null; if (moved) onReorder(order) else onMenu(currentList); dragAcc = 0f },
-                                onDragCancel = { draggingId = null; dragAcc = 0f },
-                            ) { change, drag ->
-                                change.consume()
-                                moved = true
-                                dragAcc += drag.y
-                                // 拖过 60% 行高就换位，比整行高度更跟手
-                                val threshold = rowPx * 0.6f
-                                while (dragAcc > threshold) {
-                                    val i = order.indexOf(id)
-                                    if (i < order.size - 1) {
-                                        order = order.toMutableList().also { it[i] = it[i + 1]; it[i + 1] = id }
-                                    }
-                                    dragAcc -= rowPx
+    Box {
+        Column {
+            order.forEach { id ->
+                val list = byId.getValue(id)
+                val rowKey = "$keyPrefix$id"
+                val active = selectedKey == rowKey
+                key(id) {
+                    var rowPx by remember { mutableStateOf(1) }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.zIndex(if (draggingId == id) 1f else 0f)
+                            .graphicsLayer { translationY = if (draggingId == id) dragOffset else 0f }
+                            .onSizeChanged { rowPx = it.height.coerceAtLeast(1) }
+                            .padding(horizontal = 12.dp, vertical = 1.dp)
+                            .fillMaxWidth().heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                when {
+                                    draggingId == id -> MaterialTheme.colorScheme.surfaceVariant
+                                    active -> MaterialTheme.colorScheme.secondaryContainer
+                                    else -> Color.Transparent
+                                },
+                            )
+                            .clickable { onSelect(rowKey) }
+                            // lists 更新会替换 order 的状态，手势也要切换到新状态。
+                            .pointerInput(id, lists) {
+                                var origin = 0
+                                var target = 0
+                                var firstAllowed = 0
+                                var lastAllowed = 0
+                                var moved = false
+
+                                fun finishDrag() {
+                                    draggingId = null
+                                    dragOffset = 0f
+                                    dropLineY = null
+                                    currentOnDragActiveChange(false)
                                 }
-                                while (dragAcc < -threshold) {
-                                    val i = order.indexOf(id)
-                                    if (i > 0) {
-                                        order = order.toMutableList().also { it[i] = it[i - 1]; it[i - 1] = id }
-                                    }
-                                    dragAcc += rowPx
+
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = start@{
+                                        if (draggingId != null) return@start
+                                        origin = order.indexOf(id)
+                                        target = origin
+                                        firstAllowed = order.indexOfFirst { byId.getValue(it).pin == list.pin }
+                                        lastAllowed = order.indexOfLast { byId.getValue(it).pin == list.pin }
+                                        moved = false
+                                        draggingId = id
+                                        currentOnDragActiveChange(true)
+                                    },
+                                    onDragEnd = end@{
+                                        if (draggingId != id) return@end
+                                        finishDrag()
+                                        if (!moved) {
+                                            currentOnMenu(list)
+                                        } else if (origin != target) {
+                                            order = order.toMutableList().apply { add(target, removeAt(origin)) }
+                                            currentOnReorder(order)
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        if (draggingId == id) finishDrag()
+                                    },
+                                ) drag@{ _, drag ->
+                                    if (draggingId != id) return@drag
+                                    moved = true
+                                    dragOffset = (dragOffset + drag.y).coerceIn(
+                                        (firstAllowed - origin) * rowPx.toFloat(),
+                                        (lastAllowed - origin) * rowPx.toFloat(),
+                                    )
+                                    target = origin + (dragOffset / rowPx).roundToInt()
+                                    // 原列表保留到松手：下拖插在目标行之后，上拖插在目标行之前。
+                                    val insertionIndex = if (target > origin) target + 1 else target
+                                    dropLineY = insertionIndex * rowPx.toFloat()
                                 }
                             }
-                        }
-                        .padding(horizontal = 12.dp),
-                ) {
-                    Icon(listIcon(l.icon), null, Modifier.size(20.dp), tint = Pal.paint(Color(l.color.toInt()), dark))
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        l.name, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-                        color = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (l.pin != 0L) Icon(
-                        IcPushPin, "置顶", Modifier.size(14.dp),
-                        tint = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.outline,
-                    )
+                            .padding(horizontal = 12.dp),
+                    ) {
+                        Icon(listIcon(list.icon), null, Modifier.size(20.dp), tint = Pal.paint(Color(list.color.toInt()), dark))
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            list.name, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                            color = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (list.pin != 0L) Icon(
+                            IcPushPin, "置顶", Modifier.size(14.dp),
+                            tint = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.outline,
+                        )
+                    }
                 }
             }
+        }
+        Canvas(Modifier.matchParentSize()) {
+            val lineY = dropLineY ?: return@Canvas
+            val stroke = 2.dp.toPx()
+            val y = lineY.coerceIn(stroke / 2, size.height - stroke / 2)
+            val inset = 16.dp.toPx()
+            drawLine(
+                color = dropLineColor,
+                start = Offset(inset, y),
+                end = Offset(size.width - inset, y),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
         }
     }
 }

@@ -295,8 +295,6 @@ private fun TaskRow(
         if (value == SwipeToDismissBoxValue.EndToStart) currentOnDelete()
         false // 不真正滑走：确认删除后由数据刷新移除，取消则弹回
     })
-    // 任务数据一变（编辑保存、完成切换）就复位滑删状态，防止红色删除背景残留在行上
-    LaunchedEffect(t.updated_at) { dismissState.snapTo(SwipeToDismissBoxValue.Settled) }
     SwipeToDismissBox(
         state = dismissState,
         enableDismissFromStartToEnd = false,
@@ -320,6 +318,8 @@ private fun TaskRow(
                     onLongClick = { onToggle() },
                 )
                 .heightIn(min = 52.dp)
+                // 内容行必须不透明，否则 SwipeToDismissBox 的红色删除背景会透出来（行内容不再是卡片）
+                .background(MaterialTheme.colorScheme.background)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
         ) {
             if (selecting) {
