@@ -2,6 +2,7 @@ package io.github.wufei.yiqi.android
 
 import android.app.Application
 import android.app.AlarmManager
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -28,7 +29,11 @@ class App : Application() {
         ensureUnfiledList()
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_REMINDERS, "任务提醒", NotificationManager.IMPORTANCE_HIGH)
+            NotificationChannel(CHANNEL_REMINDERS, "任务提醒", NotificationManager.IMPORTANCE_HIGH).apply {
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0, 300, 150, 300)
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+            },
         )
         Recurrence.expand(db, System.currentTimeMillis())
         Reminders.rescheduleAll(this)

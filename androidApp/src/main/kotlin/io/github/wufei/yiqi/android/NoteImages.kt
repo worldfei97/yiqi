@@ -19,7 +19,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -78,17 +81,17 @@ internal fun NoteImageThumbnails(files: List<File>, onOpen: (Int) -> Unit, modif
         2, 4 -> 2
         else -> 3
     }
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         visible.chunked(columns).forEachIndexed { row, images ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 images.forEachIndexed { column, file ->
                     val index = row * columns + column
                     key(file, index) {
                         val bitmap by noteImage(file, THUMBNAIL_SIZE)
                         val label = "查看第 ${index + 1} 张图片"
                         Box(
-                            Modifier.weight(1f).height(if (visible.size == 1) 144.dp else 84.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                            Modifier.weight(1f).height(if (visible.size == 1) 144.dp else 88.dp)
+                                .clip(RoundedCornerShape(10.dp))
                                 .background(MaterialTheme.colorScheme.surfaceVariant)
                                 .clickable(role = Role.Button) { onOpen(index) },
                             contentAlignment = Alignment.Center,
@@ -119,29 +122,33 @@ internal fun NoteImageViewer(files: List<File>, initialImage: Int, onDelete: (In
     val pager = rememberPagerState(initialPage = initialImage.coerceIn(files.indices)) { files.size }
     val current = pager.currentPage.coerceIn(files.indices)
     var pendingDelete by remember { mutableStateOf<Int?>(null) }
+    var zoomed by remember { mutableStateOf(false) }
+    LaunchedEffect(current) { zoomed = false }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxSize().background(Color.Black)) {
+        Column(Modifier.fillMaxSize().background(Color.Black).navigationBarsPadding()) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onClose) {
                     Icon(Icons.Filled.Close, "关闭图片", tint = Color.White)
                 }
-                Text("${current + 1} / ${files.size}", color = Color.White)
+                Text("${current + 1} / ${files.size}", color = Color.White, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 4.dp))
                 Spacer(Modifier.weight(1f))
                 IconButton(onClick = { pendingDelete = current }) {
                     Icon(Icons.Filled.Delete, "删除图片", tint = Color.White)
                 }
             }
-            HorizontalPager(state = pager, modifier = Modifier.fillMaxWidth().weight(1f)) { index ->
+            HorizontalPager(state = pager, userScrollEnabled = !zoomed, modifier = Modifier.fillMaxWidth().weight(1f)) { index ->
                 val file = files[index]
                 key(file) {
                     val result by noteImage(file, PREVIEW_SIZE)
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         val image = result?.getOrNull()
                         when {
-                            image != null -> ZoomableNoteImage(image, "第 ${index + 1} 张图片")
+                            image != null -> ZoomableNoteImage(image, "第 ${index + 1} 张图片") { isZoomed ->
+                                if (index == current) zoomed = isZoomed
+                            }
                             result == null -> CircularProgressIndicator(color = Color.White)
                             else -> Text("无法读取图片", color = Color.White)
                         }
@@ -166,12 +173,13 @@ internal fun NoteImageViewer(files: List<File>, initialImage: Int, onDelete: (In
 }
 
 @Composable
-private fun ZoomableNoteImage(image: ImageBitmap, description: String) {
+private fun ZoomableNoteImage(image: ImageBitmap, description: String, onZoomChange: (Boolean) -> Unit = {}) {
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     var scale by remember { mutableStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     val transform = rememberTransformableState { zoom, pan, _ ->
         scale = (scale * zoom).coerceIn(1f, 5f)
+        onZoomChange(scale > 1.01f)
         val fit = minOf(viewport.width.toFloat() / image.width, viewport.height.toFloat() / image.height)
         val maxX = ((image.width * fit * scale - viewport.width) / 2f).coerceAtLeast(0f)
         val maxY = ((image.height * fit * scale - viewport.height) / 2f).coerceAtLeast(0f)
@@ -186,6 +194,7 @@ private fun ZoomableNoteImage(image: ImageBitmap, description: String) {
                 detectTapGestures(onDoubleTap = {
                     scale = if (scale > 1f) 1f else 2f
                     offset = Offset.Zero
+                    onZoomChange(scale > 1.01f)
                 })
             }
             .transformable(transform, canPan = { scale > 1f }),

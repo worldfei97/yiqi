@@ -1,13 +1,16 @@
 package io.github.wufei.yiqi.android
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -59,6 +62,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
@@ -81,19 +85,38 @@ import java.util.UUID
 
 /** 三个标签页共用抽屉。清单区可滚动，新建清单和设置固定在底部。 */
 class MainActivity : ComponentActivity() {
+    private var openTasksSignal by mutableIntStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
+        }
         super.onCreate(savedInstanceState)
         val quickAdd = intent.getBooleanExtra(EXTRA_QUICK_ADD, false)
-        setContent { Root(quickAdd) }
+        if (intent.getBooleanExtra(EXTRA_OPEN_TASKS, false)) openTasksSignal = 1
+        setContent { Root(quickAdd, openTasksSignal) }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_OPEN_TASKS, false)) openTasksSignal++
     }
 
     companion object {
         const val EXTRA_QUICK_ADD = "io.github.wufei.yiqi.QUICK_ADD"
+        const val EXTRA_OPEN_TASKS = "io.github.wufei.yiqi.OPEN_TASKS"
     }
 }
 
 @Composable
-fun Root(quickAdd: Boolean = false) {
+fun Root(quickAdd: Boolean = false, openTasksSignal: Int = 0) {
     val app = LocalContext.current.app
     var dataVersion by remember { mutableIntStateOf(0) }
     // 主题/强调色经全局状态即时生效；此处从 prefs 同步一次以覆盖冷启动与外部变更
@@ -108,6 +131,11 @@ fun Root(quickAdd: Boolean = false) {
     if (!view.isInEditMode) {
         SideEffect {
             val window = (view.context as? android.app.Activity)?.window ?: return@SideEffect
+            @Suppress("DEPRECATION")
+            run {
+                window.statusBarColor = android.graphics.Color.TRANSPARENT
+                window.navigationBarColor = android.graphics.Color.TRANSPARENT
+            }
             WindowCompat.getInsetsController(window, view).apply {
                 isAppearanceLightStatusBars = !dark
                 isAppearanceLightNavigationBars = !dark
@@ -115,7 +143,7 @@ fun Root(quickAdd: Boolean = false) {
         }
     }
     MaterialTheme(colorScheme = Pal.colorScheme(dark)) {
-        MainScaffold(dark, dataVersion, quickAdd) { dataVersion++ }
+        MainScaffold(dark, dataVersion, quickAdd, openTasksSignal) { dataVersion++ }
     }
     NotificationPermission()
 }
@@ -135,21 +163,29 @@ private fun NotificationPermission() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, bump: () -> Unit) {
+fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSignal: Int = 0, bump: () -> Unit) {
     val app = LocalContext.current.app
-    var tab by remember { mutableIntStateOf(0) } // 0 想法 1 待办 2 记事
+    var tab by rememberSaveable { mutableIntStateOf(if (openTasksSignal > 0) 1 else 0) } // 0 想法 1 待办 2 记事
     var focusSignal by remember { mutableIntStateOf(if (quickAdd) 1 else 0) }
-    var listKey by remember { mutableStateOf("today") }
-    var noteListId by remember { mutableStateOf<Long?>(null) }
+    var listKey by rememberSaveable { mutableStateOf("today") }
+    var noteListId by rememberSaveable { mutableStateOf<Long?>(null) }
     var editorTaskId by remember { mutableStateOf<Long?>(null) } // -1 = 新建
     var editorPrefillDue by remember { mutableStateOf<Long?>(null) }
     var noteId by remember { mutableStateOf<Long?>(null) } // -1 = 新建
     var notePrefillListId by remember { mutableStateOf<Long?>(null) }
-    var showSettings by remember { mutableStateOf(false) }
-    var showTrash by remember { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showTrash by rememberSaveable { mutableStateOf(false) }
     var showNewList by remember { mutableStateOf(false) }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(openTasksSignal) {
+        if (openTasksSignal > 0) {
+            tab = 1
+            showSettings = false
+            showTrash = false
+        }
+    }
 
     fun open(key: String) {
         if (key.startsWith("note:")) {
@@ -163,9 +199,19 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, bump: () ->
         showTrash = false
     }
 
-    BackHandler(enabled = editorTaskId != null || noteId != null) {
-        editorTaskId = null
-        noteId = null
+    BackHandler(enabled = editorTaskId != null || noteId != null || showTrash || showSettings || drawerState.isOpen) {
+        when {
+            editorTaskId != null || noteId != null -> {
+                editorTaskId = null
+                noteId = null
+            }
+            showTrash -> {
+                showTrash = false
+                showSettings = true
+            }
+            showSettings -> showSettings = false
+            drawerState.isOpen -> scope.launch { drawerState.close() }
+        }
     }
 
     val lists = remember(dataVersion) {
@@ -381,7 +427,7 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, bump: () ->
         )
     }
     if (noteId != null) {
-        NoteEditorSheet(noteId!!.takeIf { it > 0 }, notePrefillListId, dataVersion, bump) { noteId = null }
+        NoteEditorSheet(noteId!!.takeIf { it > 0 }, notePrefillListId, dark, dataVersion, bump) { noteId = null }
     }
     if (showNewList) {
         NewListDialog(dark, onCreated = { id ->
@@ -408,7 +454,7 @@ private fun DrawerSectionLabel(text: String) {
 }
 
 @Composable
-private fun NewListDialog(dark: Boolean, onCreated: (Long) -> Unit, onDismiss: () -> Unit) {
+internal fun NewListDialog(dark: Boolean, onCreated: (Long) -> Unit, onDismiss: () -> Unit) {
     val app = LocalContext.current.app
     var name by remember { mutableStateOf("") }
     var color by remember { mutableStateOf(Pal.listColors.first()) }

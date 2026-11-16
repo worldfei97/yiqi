@@ -12,3 +12,7 @@ design/*.png
 
 # 打包产物不入仓（dist/yiqi-*.apk）
 dist/
+
+# 签名材料不入库（出可安装 release 需要，见 docs/legacy.md）
+keystore.properties
+*.keystore

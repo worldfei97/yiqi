@@ -18,8 +18,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -59,8 +61,8 @@ internal fun NoteVideoPoster(file: File, count: Int, onPlay: () -> Unit, modifie
         value = loadVideoPreview(file)
     }
     Box(
-        modifier.fillMaxWidth().height(132.dp)
-            .clip(RoundedCornerShape(8.dp))
+        modifier.fillMaxWidth().height(136.dp)
+            .clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .clickable(role = Role.Button, onClick = onPlay),
         contentAlignment = Alignment.Center,
@@ -76,18 +78,18 @@ internal fun NoteVideoPoster(file: File, count: Int, onPlay: () -> Unit, modifie
             val seconds = duration / 1000
             Text(
                 "%d:%02d".format(seconds / 60, seconds % 60),
-                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
-                    .background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
-                    .padding(horizontal = 5.dp, vertical = 2.dp),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp)
+                    .background(Color.Black.copy(alpha = 0.68f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
                 color = Color.White,
                 style = MaterialTheme.typography.labelSmall,
             )
         }
         if (count > 1) {
             Text(
-                "+${count - 1}", modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
-                    .background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
-                    .padding(horizontal = 5.dp, vertical = 2.dp),
+                "+${count - 1}", modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
+                    .background(Color.Black.copy(alpha = 0.68f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
                 color = Color.White,
                 style = MaterialTheme.typography.labelSmall,
             )
@@ -100,8 +102,8 @@ internal fun NoteVideoViewer(file: File, onClose: () -> Unit) {
     var loading by remember(file) { mutableStateOf(true) }
     var failed by remember(file) { mutableStateOf(false) }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxSize().background(Color.Black)) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.fillMaxSize().background(Color.Black).navigationBarsPadding()) {
+            Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "关闭视频", tint = Color.White) }
             }
             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {

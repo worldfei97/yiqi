@@ -95,6 +95,8 @@ class VoiceMemo internal constructor(
             currentOnTake().invoke(VoiceTake(f, dur))
         } else {
             f.delete()
+            if (!save) hint = "已取消"
+            else if (stopped && dur < 500L) hint = "说话时间太短"
         }
     }
 

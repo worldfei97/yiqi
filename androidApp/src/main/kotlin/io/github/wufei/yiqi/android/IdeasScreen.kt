@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.AlertDialog
@@ -62,10 +63,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -144,7 +147,7 @@ fun IdeasScreen(
                 }
             }
             // 捕获条常驻底部，外层按键盘高度收缩内容区。
-            CaptureBar(focusSignal, onBump)
+            CaptureBar(focusSignal, onStartVoice = { playback.stop() }, onBump = onBump)
             Spacer(Modifier.height(8.dp))
         }
     }
@@ -157,20 +160,21 @@ fun IdeasScreen(
     }
 }
 
-/** 常驻捕获条：文本 + 🎤（有字单点存文本，无字长按录音）。想法就是原始文本，不做解析定型。 */
+/** 常驻捕获条：文本 + 🎤（按下即录，上滑取消，松手保存）。想法就是原始文本，不做解析定型。 */
 @Composable
-private fun CaptureBar(focusSignal: Int, onBump: () -> Unit) {
+private fun CaptureBar(focusSignal: Int, onStartVoice: () -> Unit, onBump: () -> Unit) {
     val app = LocalContext.current.app
     var input by remember { mutableStateOf("") }
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    val haptic = LocalHapticFeedback.current
     LaunchedEffect(focusSignal) {
         if (focusSignal > 0) {
             focusRequester.requestFocus()
             keyboard?.show()
         }
     }
-    // 🎤 按住说话：按住录音、松手结束存为语音想法；过短按视为误触自动丢弃（VoiceMemo 内 500ms 阈值）
+    // 🎤 按住说话：按下开始录音、上滑取消、松手结束存为语音想法；过短按视为误触自动丢弃
     val voice = rememberVoiceMemo { take ->
         val now = System.currentTimeMillis()
         val uuid = UUID.randomUUID().toString()
@@ -181,17 +185,24 @@ private fun CaptureBar(focusSignal: Int, onBump: () -> Unit) {
         }
         onBump()
     }
-    // 录音波形：每 50ms 读取一次峰值振幅。
+    // 录音波形与实时秒数：每 50ms 读取一次峰值振幅
     var wave by remember { mutableStateOf(List(48) { 0.08f }) }
+    var elapsedSec by remember { mutableStateOf(0L) }
+    var cancelZone by remember { mutableStateOf(false) }
     LaunchedEffect(voice.recording) {
         wave = List(48) { 0.08f }
+        elapsedSec = 0L
+        val started = System.currentTimeMillis()
         while (voice.recording) {
             wave = (wave + voice.amplitude().coerceAtLeast(0.08f)).takeLast(48)
+            elapsedSec = (System.currentTimeMillis() - started) / 1000L
             delay(50)
         }
+        cancelZone = false
     }
 
     val density = LocalDensity.current
+    val cancelThresholdPx = with(density) { 60.dp.toPx() }
     val keyboardVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -200,7 +211,12 @@ private fun CaptureBar(focusSignal: Int, onBump: () -> Unit) {
                 modifier = Modifier.weight(1f).focusRequester(focusRequester),
                 shape = RoundedCornerShape(24.dp),
                 placeholder = { Text("记个想法…", fontSize = 15.sp) },
-                singleLine = true,
+                maxLines = 4,
+                trailingIcon = {
+                    if (input.isNotEmpty()) {
+                        IconButton(onClick = { input = "" }) { Icon(Icons.Filled.Close, "清空") }
+                    }
+                },
             )
             FilledIconButton(
                 onClick = {
@@ -218,23 +234,38 @@ private fun CaptureBar(focusSignal: Int, onBump: () -> Unit) {
         if (!keyboardVisible || voice.recording) {
             val recording = voice.recording
             val colors = MaterialTheme.colorScheme
-            val foreground = if (recording) colors.onErrorContainer else colors.onPrimaryContainer
+            val bg = when {
+                recording && cancelZone -> colors.errorContainer
+                recording -> colors.primary
+                else -> colors.primaryContainer
+            }
+            val foreground = when {
+                recording && cancelZone -> colors.onErrorContainer
+                recording -> colors.onPrimary
+                else -> colors.onPrimaryContainer
+            }
             Spacer(Modifier.height(8.dp))
             Column(
                 modifier = Modifier.align(Alignment.CenterHorizontally)
-                    .width(180.dp).heightIn(min = 56.dp)
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(if (recording) colors.errorContainer else colors.primaryContainer)
+                    .width(200.dp).height(64.dp)
+                    .clip(RoundedCornerShape(32.dp))
+                    .background(bg)
                     .pointerInput(voice) {
                         awaitEachGesture {
                             val down = awaitFirstDown()
                             down.consume()
-                            awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+                            onStartVoice()
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             voice.startPress()
+                            cancelZone = false
                             var released = false
                             try {
                                 while (true) {
                                     val event = awaitPointerEvent()
+                                    val active = event.changes.firstOrNull { it.pressed }
+                                    if (active != null) {
+                                        cancelZone = (active.position.y - down.position.y) < -cancelThresholdPx
+                                    }
                                     if (event.changes.none { it.pressed }) {
                                         released = event.changes.any { it.changedToUp() }
                                         event.changes.forEach { it.consume() }
@@ -243,7 +274,9 @@ private fun CaptureBar(focusSignal: Int, onBump: () -> Unit) {
                                     event.changes.forEach { it.consume() }
                                 }
                             } finally {
-                                voice.finishPress(save = released)
+                                val shouldSave = released && !cancelZone
+                                voice.finishPress(save = shouldSave)
+                                cancelZone = false
                             }
                         }
                     }
@@ -255,21 +288,43 @@ private fun CaptureBar(focusSignal: Int, onBump: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(IcMic, contentDescription = null, tint = foreground, modifier = Modifier.size(24.dp))
+                    Icon(IcMic, contentDescription = null, tint = foreground, modifier = Modifier.size(22.dp))
                     Text(
-                        if (recording) "松手保存" else "按住说话",
+                        when {
+                            recording && cancelZone -> "松手取消"
+                            recording -> "松手保存 %d:%02d".format(elapsedSec / 60, elapsedSec % 60)
+                            else -> "按住说话"
+                        },
                         color = foreground,
                         style = MaterialTheme.typography.labelLarge,
                     )
                 }
                 if (recording) {
-                    Waveform(wave, foreground, Modifier.fillMaxWidth().height(14.dp))
+                    if (!cancelZone) {
+                        Waveform(wave, foreground, Modifier.fillMaxWidth().height(14.dp))
+                    } else {
+                        Spacer(Modifier.height(14.dp))
+                    }
                 }
             }
         }
-        if (voice.hint.isNotBlank()) {
-            Text(voice.hint, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(start = 12.dp, top = 4.dp))
+        LaunchedEffect(voice.hint) {
+            if (voice.hint.isNotBlank()) {
+                delay(1500)
+                voice.hint = ""
+            }
+        }
+        Box(
+            modifier = Modifier.fillMaxWidth().height(20.dp).padding(top = 4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (voice.hint.isNotBlank()) {
+                Text(
+                    voice.hint,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
         }
     }
 }
@@ -326,6 +381,7 @@ private fun IdeaCard(
                             durationMs = audio.duration,
                             playback = playback,
                             modifier = Modifier.padding(top = if (showTitle) 8.dp else 0.dp),
+                            container = showTitle,
                         )
                     }
                 }
@@ -362,7 +418,15 @@ private fun EditIdeaDialog(idea: Notes, onBump: () -> Unit, onDismiss: () -> Uni
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("编辑想法") },
-        text = { OutlinedTextField(text, { text = it }, singleLine = true) },
+        text = {
+            OutlinedTextField(
+                text, { text = it },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                minLines = 2,
+                maxLines = 6,
+            )
+        },
         confirmButton = {
             TextButton(onClick = {
                 if (text.isNotBlank() && text.trim() != idea.title) {

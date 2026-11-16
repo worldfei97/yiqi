@@ -183,6 +183,11 @@ fun TasksScreen(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                     shape = RoundedCornerShape(12.dp),
                     placeholder = { Text("输入关键词开始搜索") }, singleLine = true,
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "清空搜索") }
+                        }
+                    },
                 )
             }
 
@@ -193,6 +198,15 @@ fun TasksScreen(
                     .sortedWith(compareBy<Tasks> { it.done != 0L }.thenBy { it.due == null }.thenByDescending { it.due ?: 0L })
             }
 
+            if (!searchOpen && groups.isEmpty()) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(IcDone, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                        Spacer(Modifier.height(10.dp))
+                        Text("暂无待办", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            } else {
             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 84.dp)) {
                 if (searchOpen) {
                     item { Text("匹配 ${searchResults.size} 项", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) }
@@ -225,8 +239,8 @@ fun TasksScreen(
                         }
                         item(key = "foot-$name") { Spacer(Modifier.height(4.dp)) }
                     }
-                    if (groups.isEmpty()) item { Text("想法有落脚处", color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(32.dp)) }
                 }
+            }
             }
 
             if (selecting) {

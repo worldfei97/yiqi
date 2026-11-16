@@ -31,6 +31,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -75,11 +77,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -161,8 +171,22 @@ fun NotesScreen(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                     shape = RoundedCornerShape(12.dp),
                     placeholder = { Text("输入关键词开始搜索") }, singleLine = true,
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "清空搜索") }
+                        }
+                    },
                 )
             }
+            if (notes.isEmpty()) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(IcNote, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                        Spacer(Modifier.height(10.dp))
+                        Text("长期保留的信息放在这里", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            } else {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = 84.dp)) {
                 items(notes.size, key = { "note-${notes[it]._id}" }) { i ->
                     val n = notes[i]
@@ -193,9 +217,7 @@ fun NotesScreen(
                         },
                     )
                 }
-                if (notes.isEmpty()) {
-                    item { Text("长期保留的信息放在这里", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(24.dp)) }
-                }
+            }
             }
         }
     }
@@ -302,14 +324,19 @@ private fun NoteCard(
                 )
                 if (recordings.isNotEmpty()) {
                     val mediaDir = LocalContext.current.app.mediaDir
-                    Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         recordings.take(RECORDINGS_PER_PAGE).forEach { recording ->
                             AudioPlaybackRow(File(mediaDir, recording.path), recording.duration, playback)
                         }
                         if (recordings.size > RECORDINGS_PER_PAGE) {
-                            TextButton(onClick = onOpen) {
-                                Text("还有 ${recordings.size - RECORDINGS_PER_PAGE} 段录音")
-                            }
+                            Text(
+                                "还有 ${recordings.size - RECORDINGS_PER_PAGE} 段录音",
+                                color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.clip(RoundedCornerShape(6.dp))
+                                    .clickable(onClick = onOpen)
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                            )
                         }
                     }
                 }
@@ -345,12 +372,16 @@ private fun NoteCard(
     }
 }
 
-/** 卡片附件元信息：图片和视频的图标与数量。 */
+/** 卡片附件元信息：图片、视频、录音和普通文件的图标与数量。 */
 private fun mediaCounts(list: List<Attachments>): List<Pair<ImageVector, Int>> = buildList {
     val img = list.count { it.mime.startsWith("image/") }
     val vid = list.count { it.mime.startsWith("video/") }
+    val aud = list.count { it.mime.startsWith("audio/") }
+    val files = list.count { !it.mime.startsWith("image/") && !it.mime.startsWith("video/") && !it.mime.startsWith("audio/") }
     if (img > 0) add(IcImage to img)
     if (vid > 0) add(Icons.Filled.PlayArrow to vid)
+    if (aud > 0) add(IcMic to aud)
+    if (files > 0) add(IcFile to files)
 }
 
 /** 卡片右下角日期：月-日（效果图样式）。 */
@@ -383,6 +414,7 @@ private fun AttachAction(icon: ImageVector, label: String, danger: Boolean = fal
 fun NoteEditorSheet(
     noteId: Long?,
     prefillListId: Long?,
+    dark: Boolean = false,
     dataVersion: Int,
     onBump: () -> Unit,
     onClose: () -> Unit,
@@ -397,6 +429,16 @@ fun NoteEditorSheet(
     // 清单归属：新建默认未分类（记事域入口）；想法转记事时同样落到这里，保存即离开想法域
     var listId: Long by remember(existing) { mutableStateOf(existing?.list_id ?: prefillListId ?: app.unfiledListId()) }
     var showListPick by remember { mutableStateOf(false) }
+    var showNewList by remember { mutableStateOf(false) }
+    var recordHint by remember(noteId) { mutableStateOf("") }
+    val titleFocus = remember { FocusRequester() }
+    val bodyFocus = remember { FocusRequester() }
+    LaunchedEffect(noteId) {
+        if (noteId == null) {
+            kotlinx.coroutines.delay(150)
+            titleFocus.requestFocus()
+        }
+    }
     var attachments by remember(existing, dataVersion) {
         mutableStateOf(existing?.let { app.db.yiqi.attachmentsQueries.selectForNote(it._id).executeAsList() } ?: emptyList())
     }
@@ -536,7 +578,12 @@ fun NoteEditorSheet(
     }
 
     val recordPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) startRecording()
+        if (granted) {
+            recordHint = ""
+            startRecording()
+        } else {
+            recordHint = "需要麦克风权限才能录音"
+        }
     }
 
     fun openAttachment(a: Attachments) {
@@ -548,10 +595,11 @@ fun NoteEditorSheet(
         )
     }
 
-    val listName = remember(listId, dataVersion) {
+    val selectedList = remember(listId, dataVersion) {
         app.db.yiqi.listsQueries.selectAllLists().executeAsList()
-            .firstOrNull { it._id == listId && it.deleted == 0L }?.name ?: "未分类"
+            .firstOrNull { it._id == listId && it.deleted == 0L }
     }
+    val listName = selectedList?.name ?: "未分类"
     val savedImages = remember(attachments) { orderedMediaAttachments(attachments, "image/") }
     val stagedImages = remember(staged) { staged.filter { it.mime.startsWith("image/") } }
     val imageFiles = remember(savedImages, stagedImages) {
@@ -588,34 +636,66 @@ fun NoteEditorSheet(
         containerColor = MaterialTheme.colorScheme.surface,
     ) {
         val sheetScroll = rememberScrollState()
-        // 附件增减后自动滚到底部，让新行可见（效果放在弹层组合里才能响应 staged 变化）
+        val consumeSheetScroll = remember {
+            object : NestedScrollConnection {
+                override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
+                    Offset(0f, available.y)
+                override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+                    Velocity(0f, available.y)
+            }
+        }
+        // 仅在新增附件后滚到底部，打开已有长记事时不主动滚动以免与手势冲突
+        var prevAttachmentCount by remember(noteId) { mutableStateOf(staged.size + attachments.size) }
         LaunchedEffect(staged.size, attachments.size) {
-            if (staged.isNotEmpty() || attachments.isNotEmpty()) {
+            val total = staged.size + attachments.size
+            if (total > prevAttachmentCount) {
                 kotlinx.coroutines.delay(200)
                 sheetScroll.animateScrollTo(sheetScroll.maxValue)
             }
+            prevAttachmentCount = total
         }
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
             EditorHeading(if (existing == null) "新建记事" else "编辑记事")
-            Column(Modifier.weight(1f, fill = false).verticalScroll(sheetScroll)) {
+            Column(
+                Modifier.weight(1f, fill = false)
+                    .nestedScroll(consumeSheetScroll)
+                    .verticalScroll(sheetScroll),
+            ) {
                 OutlinedTextField(
                     title, { title = it },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().focusRequester(titleFocus),
                     shape = RoundedCornerShape(12.dp),
                     label = { Text("标题") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                    keyboardActions = KeyboardActions(onNext = { bodyFocus.requestFocus() }),
                 )
                 Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
                     body, { body = it },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().focusRequester(bodyFocus),
                     shape = RoundedCornerShape(12.dp),
                     label = { Text("正文") },
                     minLines = 4,
-                    maxLines = 8,
                 )
                 Spacer(Modifier.height(4.dp))
-                EditorRow("清单", listName) { showListPick = true }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                        .clickable { showListPick = true }
+                        .padding(vertical = 12.dp, horizontal = 2.dp),
+                ) {
+                    Text("清单", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.weight(1f))
+                    Icon(
+                        listIcon(selectedList?.icon ?: 0L), null, Modifier.size(16.dp),
+                        tint = selectedList?.let { Pal.paint(Color(it.color.toInt()), dark) } ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(listName, fontSize = 15.sp)
+                    Spacer(Modifier.width(4.dp))
+                    Text("›", fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 Spacer(Modifier.height(8.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -630,20 +710,58 @@ fun NoteEditorSheet(
                     }
                     AttachAction(IcMic, if (recording) "停止录音" else "录音", danger = recording) {
                         playback.stop()
+                        recordHint = ""
                         if (recording) stopRecording()
                         else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) startRecording()
                         else recordPermission.launch(Manifest.permission.RECORD_AUDIO)
                     }
                     AttachAction(IcFile, "文件") { pickFile.launch(arrayOf("*/*")) }
                 }
+                if (recordHint.isNotBlank() && !recording) {
+                    Text(
+                        recordHint,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 6.dp, start = 4.dp),
+                    )
+                }
+                if (recording) {
+                    var elapsedSec by remember { mutableStateOf(0L) }
+                    LaunchedEffect(recordStart) {
+                        while (recording) {
+                            elapsedSec = ((System.currentTimeMillis() - recordStart) / 1000).coerceAtLeast(0L)
+                            kotlinx.coroutines.delay(250)
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(top = 10.dp).fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Box(Modifier.size(8.dp).background(MaterialTheme.colorScheme.error, androidx.compose.foundation.shape.CircleShape))
+                        Text(
+                            "正在录音  %d:%02d".format(elapsedSec / 60, elapsedSec % 60),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text("点击「停止录音」保存", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f))
+                    }
+                }
                 NoteImageThumbnails(imageFiles, onOpen = { imagePreview = it }, modifier = Modifier.padding(top = 8.dp))
                 if (recordings.isNotEmpty()) {
-                    Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         val first = displayedRecordingPage * RECORDINGS_PER_PAGE
                         recordings.drop(first).take(RECORDINGS_PER_PAGE).forEachIndexed { offset, (file, duration) ->
                             AudioPlaybackRow(file, duration, playback) {
-                                IconButton(onClick = { recordingToDelete = first + offset }) {
-                                    Icon(Icons.Filled.Delete, "删除录音", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                IconButton(
+                                    onClick = { recordingToDelete = first + offset },
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Icon(Icons.Filled.Delete, "删除录音", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
@@ -670,16 +788,19 @@ fun NoteEditorSheet(
                     }
                 }
                 attachments.filterNot { it.mime.startsWith("image/") || it.mime.startsWith("audio/") }.forEach { a ->
-                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                        modifier = Modifier.padding(top = 6.dp).fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                            .padding(start = 12.dp, end = 4.dp),
+                    ) {
                         Icon(
-                            when {
-                                a.mime.startsWith("video/") -> Icons.Filled.PlayArrow
-                                else -> IcImage
-                            },
-                            null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            if (a.mime.startsWith("video/")) Icons.Filled.PlayArrow else IcFile,
+                            null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Spacer(Modifier.width(6.dp))
-                        Text(a.path, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.width(8.dp))
+                        Text(a.path, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         TextButton(onClick = {
                             if (a.mime.startsWith("video/")) {
                                 playback.stop()
@@ -695,16 +816,19 @@ fun NoteEditorSheet(
                     }
                 }
                 staged.filterNot { it.mime.startsWith("image/") || it.mime.startsWith("audio/") }.forEach { s ->
-                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                        modifier = Modifier.padding(top = 6.dp).fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                            .padding(start = 12.dp, end = 4.dp),
+                    ) {
                         Icon(
-                            when {
-                                s.mime.startsWith("video/") -> Icons.Filled.PlayArrow
-                                else -> IcImage
-                            },
-                            null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            if (s.mime.startsWith("video/")) Icons.Filled.PlayArrow else IcFile,
+                            null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Spacer(Modifier.width(6.dp))
-                        Text(s.name, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.width(8.dp))
+                        Text(s.name, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (s.mime.startsWith("video/")) {
                             TextButton(onClick = {
                                 playback.stop()
@@ -800,7 +924,7 @@ fun NoteEditorSheet(
     }
 
     if (showListPick) {
-        val noteLists = remember {
+        val noteLists = remember(dataVersion) {
             app.db.yiqi.listsQueries.selectAllLists().executeAsList().filter { it.deleted == 0L && it.default_kind == 2L }
         }
         AlertDialog(
@@ -811,16 +935,36 @@ fun NoteEditorSheet(
                     noteLists.forEach { l ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth().clickable { listId = l._id; showListPick = false }
-                                .padding(vertical = 10.dp),
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                                .clickable { listId = l._id; showListPick = false }
+                                .padding(vertical = 8.dp, horizontal = 4.dp),
                         ) {
                             RadioButton(listId == l._id, onClick = { listId = l._id; showListPick = false })
-                            Text(l.name)
+                            Spacer(Modifier.width(4.dp))
+                            Icon(listIcon(l.icon), null, Modifier.size(18.dp), tint = Pal.paint(Color(l.color.toInt()), dark))
+                            Spacer(Modifier.width(10.dp))
+                            Text(l.name, fontSize = 15.sp)
                         }
                     }
                 }
             },
-            confirmButton = {},
+            confirmButton = {
+                TextButton(onClick = { showListPick = false; showNewList = true }) { Text("+ 新建清单") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showListPick = false }) { Text("取消") }
+            },
+        )
+    }
+    if (showNewList) {
+        NewListDialog(
+            dark = dark,
+            onCreated = { id ->
+                listId = id
+                onBump()
+                showNewList = false
+            },
+            onDismiss = { showNewList = false },
         )
     }
 }

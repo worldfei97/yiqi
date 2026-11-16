@@ -5,6 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,6 +27,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +41,7 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,12 +49,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.wufei.yiqi.core.QuickAdd
 import io.github.wufei.yiqi.core.Reminds
 import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.Instant
@@ -69,7 +77,7 @@ import java.util.UUID
  * 待办不再有清单维度（想法/待办/记事三域模型）。
  * 单实例的修改不动整组规则；「停止重复」移除整组未完成实例并墓碑化规则（旧版语义）。
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun EditorSheet(
     dark: Boolean,
@@ -96,8 +104,14 @@ fun EditorSheet(
     var showTimePick by remember { mutableStateOf(false) }
     var showEndPick by remember { mutableStateOf(false) }
     var showPriority by remember { mutableStateOf(false) }
-    var showReminders by remember { mutableStateOf(false) }
     var showRepeat by remember { mutableStateOf(false) }
+    val titleFocus = remember { FocusRequester() }
+    LaunchedEffect(taskId) {
+        if (taskId == null) {
+            kotlinx.coroutines.delay(150)
+            titleFocus.requestFocus()
+        }
+    }
 
     fun reschedule() = Reminders.rescheduleAll(app)
 
@@ -111,16 +125,68 @@ fun EditorSheet(
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 OutlinedTextField(
                     value = title, onValueChange = { title = it },
-                    modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().focusRequester(titleFocus), shape = RoundedCornerShape(12.dp),
                     label = { Text("待办标题") }, singleLine = true,
                 )
-                Spacer(Modifier.height(8.dp))
+                val parsed = remember(title, existing) {
+                    if (existing == null && title.isNotBlank()) QuickAdd.parse(title, System.currentTimeMillis(), Ui.zone) else null
+                }
+                if (parsed != null && (parsed.due > 0L || parsed.priority > 0) && parsed.title.isNotBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(top = 8.dp).fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f))
+                            .clickable {
+                                title = parsed.title
+                                if (parsed.due > 0L) due = parsed.due
+                                if (parsed.end > 0L) end = parsed.end else if (parsed.due > 0L) end = null
+                                if (parsed.priority > 0) priority = parsed.priority.toLong()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            "识别：${parsed.summary}",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            "应用",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                fun applyQuickDay(daysOffset: Int) {
+                    val now = Ui.local(System.currentTimeMillis())
+                    val target = now.date.plus(DatePeriod(days = daysOffset))
+                    val existingTime = due?.let { Ui.local(it) }
+                    val hour = existingTime?.hour ?: if (daysOffset == 0 && now.hour >= 9) (now.hour + 1).coerceAtMost(23) else 9
+                    val minute = existingTime?.minute ?: 0
+                    due = target.atTime(hour, minute).toInstant(Ui.zone).toEpochMilliseconds()
+                    if (end != null && end!! <= due!!) end = null
+                }
+                val today = Ui.local(System.currentTimeMillis()).date
+                val dueDate = due?.let { Ui.local(it).date }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(top = 6.dp),
+                ) {
+                    FilterChip(selected = dueDate == today, onClick = { applyQuickDay(0) }, label = { Text("今天") })
+                    FilterChip(selected = dueDate == today.plus(DatePeriod(days = 1)), onClick = { applyQuickDay(1) }, label = { Text("明天") })
+                    FilterChip(selected = dueDate == today.plus(DatePeriod(days = 7)), onClick = { applyQuickDay(7) }, label = { Text("下周") })
+                    if (due != null) {
+                        FilterChip(selected = false, onClick = { due = null; end = null }, label = { Text("清除时间") })
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
                 EditorRow("开始时间", due?.let { Ui.dateHead(it) + " " + Ui.time(it) } ?: "未设置") {
                     if (due == null) showDatePick = true else showTimePick = true
                 }
                 EditorRow("结束时间", end?.let { Ui.time(it) } ?: "可选", enabled = due != null) { showEndPick = true }
                 EditorRow("优先级", when (priority) { 2L -> "中"; 3L -> "高"; else -> "无" }) { showPriority = true }
-                EditorRow("提醒", Reminds.label(reminders)) { showReminders = true }
                 if (!isInstance) {
                     EditorRow("重复", listOf("无", "每天", "每周", "每月")[repeatFreq]) { showRepeat = true }
                 } else {
@@ -151,7 +217,8 @@ fun EditorSheet(
                 }
                 Spacer(Modifier.weight(1f))
                 Button(enabled = title.isNotBlank(), onClick = {
-                    saveTask(app, existing, title.trim(), priority, due, end, listId, reminders, repeatFreq)
+                    val effectiveReminders = if (due != null) reminders.ifEmpty { listOf(0) } else emptyList()
+                    saveTask(app, existing, title.trim(), priority, due, end, listId, effectiveReminders, repeatFreq)
                     reschedule()
                     onBump()
                     onClose()
@@ -169,15 +236,24 @@ fun EditorSheet(
                 TextButton(onClick = {
                     val picked = state.selectedDateMillis
                     if (picked != null) {
-                        // DatePicker 给的是 UTC 零点，转本地日的 9:00（只有日期时默认 09:00，与旧版一致）
+                        // DatePicker 给的是 UTC 零点，保留已有时分或默认 09:00
                         val d = Instant.fromEpochMilliseconds(picked).toLocalDateTime(TimeZone.UTC).date
-                        due = d.atTime(9, 0).toInstant(Ui.zone).toEpochMilliseconds()
+                        val base = due?.let { Ui.local(it) }
+                        due = d.atTime(base?.hour ?: 9, base?.minute ?: 0).toInstant(Ui.zone).toEpochMilliseconds()
+                        if (end != null && end!! <= due!!) end = null
                     }
                     showDatePick = false
                     showTimePick = true
                 }) { Text("下一步") }
             },
-            dismissButton = { TextButton(onClick = { showDatePick = false }) { Text("取消") } },
+            dismissButton = {
+                Row {
+                    if (due != null) {
+                        TextButton(onClick = { due = null; end = null; showDatePick = false }) { Text("清除") }
+                    }
+                    TextButton(onClick = { showDatePick = false }) { Text("取消") }
+                }
+            },
         ) { DatePicker(state) }
     }
     if (showTimePick) {
@@ -191,10 +267,16 @@ fun EditorSheet(
                 TextButton(onClick = {
                     val d = due?.let { Ui.local(it).date } ?: Ui.local(System.currentTimeMillis()).date
                     due = d.atTime(state.hour, state.minute).toInstant(Ui.zone).toEpochMilliseconds()
+                    if (end != null && end!! <= due!!) end = null
                     showTimePick = false
                 }) { Text("确定") }
             },
-            dismissButton = { TextButton(onClick = { showTimePick = false }) { Text("取消") } },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { showTimePick = false; showDatePick = true }) { Text("改日期") }
+                    TextButton(onClick = { showTimePick = false }) { Text("取消") }
+                }
+            },
         )
     }
     if (showEndPick) {
@@ -212,7 +294,7 @@ fun EditorSheet(
                     showEndPick = false
                 }) { Text("确定") }
             },
-            dismissButton = { TextButton(onClick = { showEndPick = false }) { Text("清除") } },
+            dismissButton = { TextButton(onClick = { end = null; showEndPick = false }) { Text("清除") } },
         )
     }
     if (showPriority) {
@@ -237,15 +319,6 @@ fun EditorSheet(
             },
             confirmButton = {},
         )
-    }
-    if (showReminders) {
-        ReminderDialog(reminders) {
-            reminders = it
-            // 旧版语义：编辑已存在任务时确定即落库并重挂闹钟
-            if (existing != null) Reminds.replace(app.db, existing._id, it)
-            showReminders = false
-            if (existing != null) { reschedule(); onBump() }
-        }
     }
     if (showRepeat) {
         AlertDialog(
@@ -352,46 +425,4 @@ internal fun EditorRow(label: String, value: String, enabled: Boolean = true, on
         )
         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(20.dp), tint = labelColor)
     }
-}
-
-/** 多提醒选择：五个预设 + 自定义分钟数，确定即整组替换（旧版六行对话框语义）。 */
-@Composable
-fun ReminderDialog(current: List<Int>, onDone: (List<Int>) -> Unit) {
-    val selected = remember { mutableStateOf(current.toSet()) }
-    var custom by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = { onDone(current) },
-        title = { Text("提醒") },
-        text = {
-            Column {
-                Reminds.PRESETS.forEachIndexed { i, minutes ->
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable {
-                        selected.value = if (minutes in selected.value) selected.value - minutes else selected.value + minutes
-                    }) {
-                        Checkbox(minutes in selected.value, onCheckedChange = { on ->
-                            selected.value = if (on) selected.value + minutes else selected.value - minutes
-                        })
-                        Text(Reminds.PRESET_NAMES[i])
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = custom, onValueChange = { custom = it.filter { c -> c.isDigit() }.take(6) },
-                        modifier = Modifier.width(120.dp), placeholder = { Text("自定义") }, singleLine = true,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text("分钟（1–100800）", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                val minutes = custom.toIntOrNull()
-                val set = selected.value.toMutableSet()
-                if (minutes != null && minutes in 1..100800) set.add(minutes)
-                onDone(set.toList().sorted())
-            }) { Text("确定") }
-        },
-        dismissButton = { TextButton(onClick = { onDone(current) }) { Text("取消") } },
-    )
 }

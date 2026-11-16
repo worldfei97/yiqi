@@ -1,5 +1,11 @@
 package io.github.wufei.yiqi.android
 
+import android.app.AlarmManager
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -25,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -41,6 +48,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +62,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.wufei.yiqi.AppInfo
 import io.github.wufei.yiqi.backup.Backup
 import io.github.wufei.yiqi.core.Recurrence
@@ -75,6 +86,26 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
     var showAccent by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
     var importResult by remember { mutableStateOf<String?>(null) }
+    var resumeTick by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                resumeTick++
+                Reminders.rescheduleAll(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val exactAlarmGranted = remember(resumeTick) {
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
+    }
+    val ignoringBattery = remember(resumeTick) {
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+            context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
+    }
 
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) {
@@ -146,6 +177,58 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                     app.prefs.edit().putBoolean("show_title", it).apply()
                     onBump()
                 })
+            }
+            HorizontalDivider(color = divColor)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
+                                    .setData(Uri.parse("package:${context.packageName}")),
+                            )
+                        }.onFailure {
+                            context.startActivity(
+                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                    .setData(Uri.parse("package:${context.packageName}")),
+                            )
+                        }
+                    }.padding(vertical = 12.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("精确闹钟权限", fontSize = 16.sp)
+                        Spacer(Modifier.height(2.dp))
+                        Text("防省电模式延迟，保证到点准时提醒", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    PermissionBadge(exactAlarmGranted)
+                }
+                HorizontalDivider(color = divColor)
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().clickable {
+                    val primary = if (!ignoringBattery) {
+                        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                            .setData(Uri.parse("package:${context.packageName}"))
+                    } else {
+                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                    }
+                    runCatching { context.startActivity(primary) }.onFailure {
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                        }
+                    }
+                }.padding(vertical = 12.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("忽略电池优化", fontSize = 16.sp)
+                    Spacer(Modifier.height(2.dp))
+                    Text("减少鸿蒙或国产系统在后台冻结提醒", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                }
+                Spacer(Modifier.width(12.dp))
+                PermissionBadge(ignoringBattery)
             }
             HorizontalDivider(color = divColor)
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { onOpenTrash() }.padding(vertical = 16.dp)) {
@@ -279,6 +362,36 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
     }
 }
 
+/** 权限状态小胶囊：未开启主色胶囊提示去开启，已开启浅底打勾。 */
+@Composable
+private fun PermissionBadge(granted: Boolean) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(
+                if (granted) MaterialTheme.colorScheme.surfaceVariant
+                else MaterialTheme.colorScheme.primaryContainer,
+            )
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+    ) {
+        if (granted) {
+            Icon(
+                Icons.Filled.Check, null,
+                Modifier.size(14.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(4.dp))
+        }
+        Text(
+            if (granted) "已允许" else "去开启",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (granted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onPrimaryContainer,
+        )
+    }
+}
+
 /** 关于对话框的信息行。 */
 @Composable
 private fun AboutRow(label: String, value: String) {
@@ -312,9 +425,21 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
             title = { Text("回收站", fontWeight = FontWeight.SemiBold) },
             colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
             actions = {
-                TextButton(onClick = { confirmEmpty = true }) { Text("清空", color = Pal.danger) }
+                TextButton(
+                    enabled = tasks.isNotEmpty() || notes.isNotEmpty(),
+                    onClick = { confirmEmpty = true },
+                ) { Text("清空", color = if (tasks.isNotEmpty() || notes.isNotEmpty()) Pal.danger else MaterialTheme.colorScheme.outline) }
             },
         )
+        if (tasks.isEmpty() && notes.isEmpty()) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Filled.Delete, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                    Spacer(Modifier.height(10.dp))
+                    Text("回收站是空的", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        } else {
         LazyColumn(Modifier.fillMaxSize()) {
             tasks.forEach { t ->
                 item("t-${t._id}") {
@@ -347,9 +472,7 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                     }
                 }
             }
-            if (tasks.isEmpty() && notes.isEmpty()) {
-                item { Text("回收站是空的", color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(24.dp)) }
-            }
+        }
         }
     }
     if (confirmEmpty) {

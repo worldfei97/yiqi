@@ -59,8 +59,11 @@ object Reminders {
         val taskRow = app.db.yiqi.tasksQueries.selectTaskById(row.task).executeAsOneOrNull() ?: return
         if (taskRow.deleted != 0L || taskRow.done != 0L) return
         val showTitle = app.prefs.getBoolean("show_title", false)
+        val openIntent = Intent(context, MainActivity::class.java)
+            .putExtra(MainActivity.EXTRA_OPEN_TASKS, true)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val open = PendingIntent.getActivity(
-            context, 0, Intent(context, MainActivity::class.java),
+            context, 0, openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val complete = PendingIntent.getBroadcast(
@@ -77,6 +80,10 @@ object Reminders {
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle("意栖")
             .setContentText(bodyText(showTitle, taskRow.title))
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setVisibility(if (showTitle) NotificationCompat.VISIBILITY_PUBLIC else NotificationCompat.VISIBILITY_PRIVATE)
             .setContentIntent(open)
             .addAction(0, "完成", complete)
             .addAction(0, "延后 10 分钟", snooze)
