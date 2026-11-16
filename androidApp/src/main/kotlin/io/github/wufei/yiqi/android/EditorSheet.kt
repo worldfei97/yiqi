@@ -36,6 +36,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimeInput
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -259,10 +260,18 @@ fun EditorSheet(
     if (showTimePick) {
         val base = due?.let { Ui.local(it) }
         val state = rememberTimePickerState(initialHour = base?.hour ?: 9, initialMinute = base?.minute ?: 0, is24Hour = true)
+        var useDial by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { showTimePick = false },
-            title = { Text("开始时间") },
-            text = { TimePicker(state) },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("开始时间", modifier = Modifier.weight(1f))
+                    TextButton(onClick = { useDial = !useDial }) {
+                        Text(if (useDial) "键盘输入" else "表盘选择")
+                    }
+                }
+            },
+            text = { if (useDial) TimePicker(state) else TimeInput(state) },
             confirmButton = {
                 TextButton(onClick = {
                     val d = due?.let { Ui.local(it).date } ?: Ui.local(System.currentTimeMillis()).date
@@ -282,10 +291,18 @@ fun EditorSheet(
     if (showEndPick) {
         val base = end?.let { Ui.local(it) } ?: due?.let { Ui.local(it) }
         val state = rememberTimePickerState(initialHour = (base?.hour ?: 10), initialMinute = base?.minute ?: 0, is24Hour = true)
+        var useDial by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { showEndPick = false },
-            title = { Text("结束时间") },
-            text = { TimePicker(state) },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("结束时间", modifier = Modifier.weight(1f))
+                    TextButton(onClick = { useDial = !useDial }) {
+                        Text(if (useDial) "键盘输入" else "表盘选择")
+                    }
+                }
+            },
+            text = { if (useDial) TimePicker(state) else TimeInput(state) },
             confirmButton = {
                 TextButton(onClick = {
                     val day = due?.let { Ui.local(it).date } ?: Ui.local(System.currentTimeMillis()).date

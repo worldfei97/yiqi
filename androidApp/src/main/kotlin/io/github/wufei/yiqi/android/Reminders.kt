@@ -8,7 +8,9 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import io.github.wufei.yiqi.core.Recurrence
+import io.github.wufei.yiqi.core.ReminderScanner
 
 /**
  * 提醒链路：每条提醒一支精确闹钟（id 做requestCode），到点发通知，
@@ -23,19 +25,67 @@ object Reminders {
         val now = System.currentTimeMillis()
         // 先全量取消，避免已删提醒的旧闹钟残留
         for (r in rows) alarmPendingIntent(context, r._id)?.let { am.cancel(it) }
+        val showIntent = PendingIntent.getActivity(
+            context,
+            0,
+            Intent(context, MainActivity::class.java)
+                .putExtra(MainActivity.EXTRA_OPEN_TASKS, true)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        var scheduledCount = 0
         for (r in rows) {
             val task = app.db.yiqi.tasksQueries.selectTaskById(r.task).executeAsOneOrNull() ?: continue
-            if (task.deleted != 0L || task.done != 0L || task.due == null) continue
-            val deadline = task.end ?: task.due!!
-            val trigger = r.snooze ?: (deadline - r.minutes * 60000L)
+            val trigger = ReminderScanner.triggerOf(task, r) ?: continue
             if (trigger <= now) continue
             val pi = alarmPendingIntent(context, r._id) ?: continue
-            if (Build.VERSION.SDK_INT >= 31 && !am.canScheduleExactAlarms()) {
-                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, trigger, pi)
+            val usedAlarmClock = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()) {
+                // 使用系统闹钟级调度，锁屏与划掉后台后仍能高优先级唤醒
+                runCatching {
+                    am.setAlarmClock(AlarmManager.AlarmClockInfo(trigger, showIntent), pi)
+                }.isSuccess
             } else {
-                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, trigger, pi)
+                false
             }
+            if (!usedAlarmClock) {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, trigger, pi)
+            }
+            scheduledCount++
         }
+        if (scheduledCount > 0) {
+            app.prefs.edit().putLong(PREF_LAST_SCHEDULED, now).apply()
+        }
+        KeepAliveService.sync(context)
+    }
+
+    /** 安排一次 5 秒后的强提醒测试闹钟（用于锁屏与后台清理实测）。 */
+    fun scheduleTest(context: Context, delayMs: Long = 5_000L) {
+        val am = context.getSystemService(AlarmManager::class.java)
+        val now = System.currentTimeMillis()
+        val trigger = now + delayMs
+        val pi = PendingIntent.getBroadcast(
+            context,
+            TEST_REQ_CODE,
+            Intent(context, AlarmReceiver::class.java).setAction(ACTION_TEST_ALARM),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val showIntent = PendingIntent.getActivity(
+            context,
+            0,
+            Intent(context, MainActivity::class.java).putExtra(MainActivity.EXTRA_OPEN_TASKS, true),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val usedAlarmClock = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()) {
+            runCatching {
+                am.setAlarmClock(AlarmManager.AlarmClockInfo(trigger, showIntent), pi)
+            }.isSuccess
+        } else {
+            false
+        }
+        if (!usedAlarmClock) {
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, trigger, pi)
+        }
+        context.app.prefs.edit().putLong(PREF_LAST_SCHEDULED, now).apply()
     }
 
     private fun alarmPendingIntent(context: Context, reminderId: Long): PendingIntent? {
@@ -94,9 +144,14 @@ object Reminders {
 
     const val ACTION_COMPLETE = "io.github.wufei.yiqi.COMPLETE"
     const val ACTION_SNOOZE = "io.github.wufei.yiqi.SNOOZE"
+    const val ACTION_DISMISS = "io.github.wufei.yiqi.DISMISS"
+    const val ACTION_TEST_ALARM = "io.github.wufei.yiqi.TEST_ALARM"
+    const val PREF_LAST_SCHEDULED = "last_alarm_scheduled"
+    const val PREF_LAST_FIRED = "last_alarm_fired"
+    private const val TEST_REQ_CODE = 9999
 }
 
-/** 到点广播：发通知；完成 / 延后 / 每日维护。 */
+/** 到点广播：启动强提醒闹钟服务 / 处理完成、延后、关闭与每日维护。 */
 class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val app = context.app
@@ -105,22 +160,45 @@ class AlarmReceiver : BroadcastReceiver() {
                 Recurrence.expand(app.db, System.currentTimeMillis())
                 Reminders.rescheduleAll(context)
             }
+            KeepAliveService.ACTION_RESTART_GUARD -> {
+                KeepAliveService.sync(context)
+            }
             Reminders.ACTION_COMPLETE -> {
                 val id = reminderId(intent) ?: return
-                val row = app.db.yiqi.remindersQueries.selectAllReminders().executeAsList().firstOrNull { it._id == id } ?: return
-                app.db.yiqi.tasksQueries.markCompleted(System.currentTimeMillis(), System.currentTimeMillis(), row.task)
+                val row = app.db.yiqi.remindersQueries.selectAllReminders().executeAsList().firstOrNull { it._id == id }
+                if (row != null) {
+                    app.db.yiqi.tasksQueries.markCompleted(System.currentTimeMillis(), System.currentTimeMillis(), row.task)
+                }
+                ReminderAlarmService.stop(context)
                 Reminders.cancelNotification(context, id)
                 Reminders.rescheduleAll(context)
             }
             Reminders.ACTION_SNOOZE -> {
                 val id = reminderId(intent) ?: return
                 app.db.yiqi.remindersQueries.setSnooze(System.currentTimeMillis() + 10 * 60000L, id)
+                ReminderAlarmService.stop(context)
                 Reminders.cancelNotification(context, id)
                 Reminders.rescheduleAll(context)
             }
+            Reminders.ACTION_DISMISS -> {
+                val id = reminderId(intent) ?: return
+                ReminderAlarmService.stop(context)
+                Reminders.cancelNotification(context, id)
+            }
+            Reminders.ACTION_TEST_ALARM -> {
+                app.prefs.edit().putLong(Reminders.PREF_LAST_FIRED, System.currentTimeMillis()).apply()
+                runCatching {
+                    ContextCompat.startForegroundService(context, ReminderAlarmService.startTestIntent(context))
+                }
+            }
             else -> {
                 val id = reminderId(intent) ?: return
-                Reminders.post(context, id)
+                app.prefs.edit().putLong(Reminders.PREF_LAST_FIRED, System.currentTimeMillis()).apply()
+                runCatching {
+                    ContextCompat.startForegroundService(context, ReminderAlarmService.startIntent(context, id))
+                }.onFailure {
+                    Reminders.post(context, id)
+                }
             }
         }
     }
@@ -129,13 +207,14 @@ class AlarmReceiver : BroadcastReceiver() {
         intent.data?.lastPathSegment?.toLongOrNull()
 }
 
-/** 开机与更新后恢复未来提醒。 */
+/** 开机与更新后恢复未来提醒与后台守护。 */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == "android.intent.action.MY_PACKAGE_REPLACED") {
             val app = context.app
             Recurrence.expand(app.db, System.currentTimeMillis())
             Reminders.rescheduleAll(context)
+            KeepAliveService.sync(context)
         }
     }
 }

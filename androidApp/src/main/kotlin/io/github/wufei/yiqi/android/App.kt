@@ -35,6 +35,22 @@ class App : Application() {
                 lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             },
         )
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_ALARM, "强提醒闹钟", NotificationManager.IMPORTANCE_HIGH).apply {
+                setSound(null, null) // 铃声由 ReminderAlarmService 以闹钟通道持续播放
+                enableVibration(false) // 震动由 ReminderAlarmService 持续控制
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                setBypassDnd(true)
+            },
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_GUARD, "后台提醒守护", NotificationManager.IMPORTANCE_LOW).apply {
+                setShowBadge(false)
+                setSound(null, null)
+                enableVibration(false)
+                lockscreenVisibility = Notification.VISIBILITY_SECRET
+            },
+        )
         Recurrence.expand(db, System.currentTimeMillis())
         Reminders.rescheduleAll(this)
         // 每日维护：补未来实例（旧版 Recurrence 自闹钟的等价物）
@@ -48,6 +64,8 @@ class App : Application() {
 
     companion object {
         const val CHANNEL_REMINDERS = "reminders"
+        const val CHANNEL_ALARM = "alarm_strong"
+        const val CHANNEL_GUARD = "keep_alive_guard"
         const val ACTION_DAILY_MAINTENANCE = "io.github.wufei.yiqi.DAILY_MAINTENANCE"
     }
 }

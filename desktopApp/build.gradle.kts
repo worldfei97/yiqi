@@ -41,6 +41,10 @@ compose.desktop.application {
         vendor = "wufei"
         windows {
             iconFile = file("icons/yiqi.ico")
+            menuGroup = "意栖"
+            shortcut = true
+            perUserInstall = true
+            upgradeUuid = "8f4b3e2a-9c1d-4e5b-a6f0-123456789abc"
         }
     }
 }

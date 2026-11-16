@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaRecorder
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -139,7 +140,7 @@ fun NotesScreen(
     // 左滑删除的确认对象；与想法页同构：滑到底弹确认框，软删进回收站
     var deleteFor by remember { mutableStateOf<Notes?>(null) }
     var imagePreview by remember(listId) { mutableStateOf<Pair<Long, Int>?>(null) }
-    var videoPreview by remember(listId) { mutableStateOf<File?>(null) }
+    var videoPreview by remember(listId) { mutableStateOf<Pair<Long, File>?>(null) }
     Scaffold(
         // 与待办页同构：外层 Scaffold 已消费系统栏 inset，这里置零避免 FAB 被导航条 inset 抬高
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -205,7 +206,7 @@ fun NotesScreen(
                         videos = videos,
                         onOpenVideo = {
                             playback.stop()
-                            videoPreview = it
+                            videoPreview = n._id to it
                         },
                         onOpenImage = { imagePreview = n._id to it },
                         onOpen = { openNote(n._id) },
@@ -223,7 +224,21 @@ fun NotesScreen(
     }
 
     deleteFor?.let { DeleteNoteDialog(it, onBump = { playback.stop(); onBump() }, onDismiss = { deleteFor = null }) }
-    videoPreview?.let { file -> NoteVideoViewer(file) { videoPreview = null } }
+    videoPreview?.let { (noteId, file) ->
+        val videoAttachment = remember(atts, noteId, file) {
+            orderedMediaAttachments(atts[noteId].orEmpty(), "video/").firstOrNull { File(app.mediaDir, it.path) == file }
+        }
+        NoteVideoViewer(
+            file = file,
+            onDelete = videoAttachment?.let { target ->
+                {
+                    app.deleteNoteAttachment(target)
+                    videoPreview = null
+                    onBump()
+                }
+            },
+        ) { videoPreview = null }
+    }
     imagePreview?.let { (noteId, index) ->
         val images = remember(atts, noteId) { orderedMediaAttachments(atts[noteId].orEmpty(), "image/") }
         NoteImageViewer(
@@ -308,11 +323,7 @@ private fun NoteCard(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
         ) {
-            Column(Modifier.padding(16.dp)) {
-                if (images.isNotEmpty()) {
-                    NoteImageThumbnails(images, onOpenImage)
-                    if (n.title.isNotBlank() || n.body.isNotBlank()) Spacer(Modifier.height(8.dp))
-                }
+            Column(Modifier.fillMaxWidth().padding(16.dp)) {
                 if (n.title.isNotBlank()) Text(
                     n.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium,
                 )
@@ -322,9 +333,26 @@ private fun NoteCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 3, overflow = TextOverflow.Ellipsis,
                 )
+                if (images.isNotEmpty()) {
+                    NoteImageThumbnails(
+                        images, onOpenImage,
+                        modifier = Modifier.padding(top = if (n.title.isNotBlank() || n.body.isNotBlank()) 8.dp else 0.dp),
+                    )
+                }
+                videos.firstOrNull()?.let { video ->
+                    val file = File(LocalContext.current.app.mediaDir, video.path)
+                    NoteVideoPoster(
+                        file, videos.size,
+                        onPlay = { onOpenVideo(file) },
+                        modifier = Modifier.padding(top = if (images.isNotEmpty() || n.title.isNotBlank() || n.body.isNotBlank()) 8.dp else 0.dp),
+                    )
+                }
                 if (recordings.isNotEmpty()) {
                     val mediaDir = LocalContext.current.app.mediaDir
-                    Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(
+                        Modifier.padding(top = if (videos.isNotEmpty() || images.isNotEmpty() || n.title.isNotBlank() || n.body.isNotBlank()) 8.dp else 0.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         recordings.take(RECORDINGS_PER_PAGE).forEach { recording ->
                             AudioPlaybackRow(File(mediaDir, recording.path), recording.duration, playback)
                         }
@@ -340,32 +368,20 @@ private fun NoteCard(
                         }
                     }
                 }
-                videos.firstOrNull()?.let { video ->
-                    val file = File(LocalContext.current.app.mediaDir, video.path)
-                    NoteVideoPoster(file, videos.size, onPlay = { onOpenVideo(file) }, modifier = Modifier.padding(top = 8.dp))
-                }
-                if (meta.isNotEmpty()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.padding(top = 8.dp),
-                    ) {
-                        meta.forEach { (ic, count) ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(ic, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Spacer(Modifier.width(4.dp))
-                                Text("$count", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                ) {
+                    meta.forEach { (ic, count) ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(ic, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.width(4.dp))
+                            Text("$count", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Spacer(Modifier.weight(1f))
-                        Text(noteDate(n.updated), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                } else {
-                    Text(
-                        noteDate(n.updated),
-                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.align(Alignment.End).padding(top = 8.dp),
-                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(noteDate(n.updated), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -523,7 +539,7 @@ fun NoteEditorSheet(
     /** 任意外部内容 → 复制进 mediaDir → 已有笔记直接入库，新建则进暂存。 */
     fun importUri(uri: android.net.Uri, mimeHint: String?) {
         val mime = mimeHint ?: context.contentResolver.getType(uri) ?: "application/octet-stream"
-        val ext = when {
+        val fallbackExt = when {
             mime.startsWith("image/") -> ".jpg"
             mime.startsWith("video/") -> ".mp4"
             mime.startsWith("audio/") -> ".m4a"
@@ -531,7 +547,17 @@ fun NoteEditorSheet(
             mime.startsWith("text/") -> ".txt"
             else -> ".bin"
         }
-        val name = UUID.randomUUID().toString() + ext
+        val rawName = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull()?.let { File(it).name }?.replace(Regex("[\\\\/:*?\"<>|]"), "_")?.trim()
+        val candidate = when {
+            rawName.isNullOrBlank() -> UUID.randomUUID().toString() + fallbackExt
+            rawName.contains('.') -> rawName
+            else -> rawName + fallbackExt
+        }
+        val name = uniqueMediaName(app.mediaDir, candidate)
         val dst = File(app.mediaDir, name)
         context.contentResolver.openInputStream(uri)?.use { ins -> dst.outputStream().use { ins.copyTo(it) } } ?: return
         if (existing != null) {
@@ -607,6 +633,8 @@ fun NoteEditorSheet(
     }
     var imagePreview by remember(noteId) { mutableStateOf<Int?>(null) }
     var videoPreview by remember(noteId) { mutableStateOf<File?>(null) }
+    val savedVideos = remember(attachments) { orderedMediaAttachments(attachments, "video/") }
+    val stagedVideos = remember(staged) { staged.filter { it.mime.startsWith("video/") } }
     val savedRecordings = remember(attachments) { orderedMediaAttachments(attachments, "audio/") }
     val stagedRecordings = remember(staged) { staged.filter { it.mime.startsWith("audio/") } }
     val recordings = remember(savedRecordings, stagedRecordings) {
@@ -752,6 +780,28 @@ fun NoteEditorSheet(
                     }
                 }
                 NoteImageThumbnails(imageFiles, onOpen = { imagePreview = it }, modifier = Modifier.padding(top = 8.dp))
+                savedVideos.forEach { a ->
+                    val file = File(app.mediaDir, a.path)
+                    NoteVideoPoster(
+                        file, 1,
+                        onPlay = {
+                            playback.stop()
+                            videoPreview = file
+                        },
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+                stagedVideos.forEach { s ->
+                    val file = File(app.mediaDir, s.name)
+                    NoteVideoPoster(
+                        file, 1,
+                        onPlay = {
+                            playback.stop()
+                            videoPreview = file
+                        },
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
                 if (recordings.isNotEmpty()) {
                     Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         val first = displayedRecordingPage * RECORDINGS_PER_PAGE
@@ -787,7 +837,7 @@ fun NoteEditorSheet(
                         }
                     }
                 }
-                attachments.filterNot { it.mime.startsWith("image/") || it.mime.startsWith("audio/") }.forEach { a ->
+                attachments.filterNot { it.mime.startsWith("image/") || it.mime.startsWith("audio/") || it.mime.startsWith("video/") }.forEach { a ->
                     Row(
                         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                         modifier = Modifier.padding(top = 6.dp).fillMaxWidth()
@@ -800,7 +850,7 @@ fun NoteEditorSheet(
                             null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text(a.path, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(a.path, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                         TextButton(onClick = {
                             if (a.mime.startsWith("video/")) {
                                 playback.stop()
@@ -815,7 +865,7 @@ fun NoteEditorSheet(
                         }) { Text("删除", color = MaterialTheme.colorScheme.error) }
                     }
                 }
-                staged.filterNot { it.mime.startsWith("image/") || it.mime.startsWith("audio/") }.forEach { s ->
+                staged.filterNot { it.mime.startsWith("image/") || it.mime.startsWith("audio/") || it.mime.startsWith("video/") }.forEach { s ->
                     Row(
                         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                         modifier = Modifier.padding(top = 6.dp).fillMaxWidth()
@@ -828,7 +878,7 @@ fun NoteEditorSheet(
                             null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text(s.name, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(s.name, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                         if (s.mime.startsWith("video/")) {
                             TextButton(onClick = {
                                 playback.stop()
@@ -876,7 +926,26 @@ fun NoteEditorSheet(
         },
     )
 
-    videoPreview?.let { file -> NoteVideoViewer(file) { videoPreview = null } }
+    videoPreview?.let { file ->
+        val savedTarget = savedVideos.firstOrNull { File(app.mediaDir, it.path) == file }
+        val stagedTarget = stagedVideos.firstOrNull { File(app.mediaDir, it.name) == file }
+        NoteVideoViewer(
+            file = file,
+            onDelete = if (savedTarget != null || stagedTarget != null) {
+                {
+                    if (savedTarget != null) {
+                        app.deleteNoteAttachment(savedTarget)
+                        refreshAttachments()
+                        onBump()
+                    } else if (stagedTarget != null) {
+                        file.delete()
+                        staged = staged - stagedTarget
+                    }
+                    videoPreview = null
+                }
+            } else null,
+        ) { videoPreview = null }
+    }
 
     recordingToDelete?.let { index ->
         AlertDialog(
@@ -966,5 +1035,18 @@ fun NoteEditorSheet(
             },
             onDismiss = { showNewList = false },
         )
+    }
+}
+
+private fun uniqueMediaName(dir: File, name: String): String {
+    if (!File(dir, name).exists()) return name
+    val dot = name.lastIndexOf('.')
+    val base = if (dot > 0) name.substring(0, dot) else name
+    val ext = if (dot > 0) name.substring(dot) else ""
+    var i = 1
+    while (true) {
+        val candidate = "$base ($i)$ext"
+        if (!File(dir, candidate).exists()) return candidate
+        i++
     }
 }

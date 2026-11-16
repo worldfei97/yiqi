@@ -7,14 +7,15 @@ import android.provider.MediaStore
 import android.util.LruCache
 import android.view.Gravity
 import android.widget.FrameLayout
-import android.widget.MediaController
 import android.widget.VideoView
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,13 +26,19 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -46,11 +53,13 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -98,51 +107,154 @@ internal fun NoteVideoPoster(file: File, count: Int, onPlay: () -> Unit, modifie
 }
 
 @Composable
-internal fun NoteVideoViewer(file: File, onClose: () -> Unit) {
+internal fun NoteVideoViewer(file: File, onDelete: (() -> Unit)? = null, onClose: () -> Unit) {
     var loading by remember(file) { mutableStateOf(true) }
     var failed by remember(file) { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf(false) }
+    var videoView by remember(file) { mutableStateOf<VideoView?>(null) }
+    var playing by remember(file) { mutableStateOf(false) }
+    var durationMs by remember(file) { mutableStateOf(0) }
+    var positionMs by remember(file) { mutableStateOf(0) }
+    var scrubbing by remember(file) { mutableStateOf(false) }
+
+    LaunchedEffect(playing, videoView, scrubbing) {
+        while (playing && !scrubbing) {
+            positionMs = videoView?.currentPosition ?: positionMs
+            delay(200)
+        }
+    }
+
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        BackHandler(onBack = onClose)
         Column(Modifier.fillMaxSize().background(Color.Black).navigationBarsPadding()) {
             Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "关闭视频", tint = Color.White) }
+                Spacer(Modifier.weight(1f))
+                if (onDelete != null) {
+                    IconButton(onClick = { pendingDelete = true }) {
+                        Icon(Icons.Filled.Delete, "删除视频", tint = Color.White)
+                    }
+                }
             }
-            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+            Box(
+                Modifier.fillMaxWidth().weight(1f).clickable(enabled = !loading && !failed) {
+                    val v = videoView ?: return@clickable
+                    if (playing) {
+                        v.pause()
+                        playing = false
+                    } else {
+                        v.start()
+                        playing = true
+                    }
+                },
+                contentAlignment = Alignment.Center,
+            ) {
                 AndroidView(
                     factory = { context ->
                         FrameLayout(context).apply {
                             val video = VideoView(context)
-                            val controls = MediaController(context)
-                            tag = controls
+                            videoView = video
                             addView(video, FrameLayout.LayoutParams(
                                 FrameLayout.LayoutParams.MATCH_PARENT,
                                 FrameLayout.LayoutParams.MATCH_PARENT,
                                 Gravity.CENTER,
                             ))
-                            video.setMediaController(controls)
                             video.setOnPreparedListener {
                                 loading = false
-                                controls.show()
+                                durationMs = video.duration.coerceAtLeast(0)
+                                video.start()
+                                playing = true
+                            }
+                            video.setOnCompletionListener {
+                                playing = false
+                                positionMs = durationMs
                             }
                             video.setOnErrorListener { _, _, _ ->
                                 loading = false
+                                playing = false
                                 failed = true
                                 true
                             }
                             video.setVideoPath(file.absolutePath)
-                            video.start()
                         }
                     },
                     modifier = Modifier.fillMaxSize(),
                     onRelease = { frame ->
-                        (frame.tag as MediaController).hide()
                         (frame.getChildAt(0) as VideoView).stopPlayback()
                     },
                 )
                 if (loading) CircularProgressIndicator(color = Color.White)
                 if (failed) Text("无法播放视频", color = Color.White)
             }
+            if (!failed) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    IconButton(
+                        enabled = !loading,
+                        onClick = {
+                            val v = videoView ?: return@IconButton
+                            if (playing) {
+                                v.pause()
+                                playing = false
+                            } else {
+                                v.start()
+                                playing = true
+                            }
+                        },
+                    ) {
+                        if (playing) {
+                            Row {
+                                Spacer(Modifier.size(3.5.dp, 15.dp).background(Color.White))
+                                Spacer(Modifier.size(4.dp, 15.dp))
+                                Spacer(Modifier.size(3.5.dp, 15.dp).background(Color.White))
+                            }
+                        } else {
+                            Icon(Icons.Filled.PlayArrow, "播放", Modifier.size(26.dp), tint = Color.White)
+                        }
+                    }
+                    Text(formatVideoTime(positionMs), color = Color.White, fontSize = 12.sp)
+                    Slider(
+                        value = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
+                        onValueChange = { ratio ->
+                            scrubbing = true
+                            positionMs = (ratio * durationMs).toInt()
+                        },
+                        onValueChangeFinished = {
+                            videoView?.seekTo(positionMs)
+                            scrubbing = false
+                        },
+                        modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color.White,
+                            activeTrackColor = Color.White,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.3f),
+                        ),
+                    )
+                    Text(formatVideoTime(durationMs), color = Color.White, fontSize = 12.sp)
+                }
+            }
         }
     }
+    if (pendingDelete && onDelete != null) {
+        AlertDialog(
+            onDismissRequest = { pendingDelete = false },
+            title = { Text("删除这个视频？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDelete = false
+                    onDelete()
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { pendingDelete = false }) { Text("取消") } },
+        )
+    }
+}
+
+private fun formatVideoTime(ms: Int): String {
+    val s = (ms / 1000).coerceAtLeast(0)
+    return "%02d:%02d".format(s / 60, s % 60)
 }
 
 private data class VideoPreview(val image: ImageBitmap?, val durationMs: Long)

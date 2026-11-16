@@ -1,0 +1,130 @@
+package io.github.wufei.yiqi.desktop
+
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance as relativeLuminance
+
+/** 桌面端语义色表（与 Android 端 Pal 同源）：主题模式 + 8 档强调色 + 优先级三色 + 清单常用色。 */
+object Pal {
+    val priorityNone = Color(0xFFC3CAD8)
+    val priorityMid = Color(0xFFF08C00)
+    val priorityHigh = Color(0xFFE03131)
+    val danger = Color(0xFFE03131)
+
+    var themeMode by mutableIntStateOf(0) // 0 跟随系统 1 浅色 2 深色
+    var accentIndex by mutableIntStateOf(0)
+    var accent by mutableStateOf(Color(0xFF4778EB))
+
+    val accentPresets = listOf(
+        Color(0xFF4778EB), Color(0xFF3FAE7A), Color(0xFF9B51E0), Color(0xFF2D9CDB),
+        Color(0xFFE8752A), Color(0xFFD64C8B), Color(0xFF5E6AD2), Color(0xFF5F6B7A),
+    )
+    val accentPresetsDark = listOf(
+        Color(0xFF7BA1F7), Color(0xFF6FCF97), Color(0xFFBB86FC), Color(0xFF56CCF2),
+        Color(0xFFF5A15C), Color(0xFFE88BC0), Color(0xFF8E97E8), Color(0xFF9AA5B1),
+    )
+    val accentNames = listOf("蓝色", "绿色", "紫色", "青色", "橙色", "玫红", "靛蓝", "石墨")
+
+    fun applyAccent(index: Int, dark: Boolean) {
+        accentIndex = index.coerceIn(0, accentPresets.lastIndex)
+        accent = (if (dark) accentPresetsDark else accentPresets)[accentIndex]
+    }
+
+    fun priority(p: Long): Color = when (p) {
+        2L -> priorityMid
+        3L -> priorityHigh
+        else -> priorityNone
+    }
+
+    fun priorityRing(p: Long, dark: Boolean): Color = when (p) {
+        2L -> priorityMid
+        3L -> priorityHigh
+        else -> if (dark) Color(0xFF5A6270) else priorityNone
+    }
+
+    fun colorScheme(dark: Boolean): ColorScheme = if (dark) {
+        val bg = Color(0xFF111317)
+        val surf = Color(0xFF181B21)
+        val container = blend(accent, surf, 0.22f)
+        val onContainer = blend(accent, Color.White, 0.82f)
+        darkColorScheme(
+            primary = accent,
+            onPrimary = Color(0xFF0E131B),
+            primaryContainer = container,
+            onPrimaryContainer = onContainer,
+            secondary = accent,
+            onSecondary = Color(0xFF0E131B),
+            secondaryContainer = container,
+            onSecondaryContainer = onContainer,
+            background = bg,
+            onBackground = Color(0xFFE8EAEE),
+            surface = surf,
+            onSurface = Color(0xFFE8EAEE),
+            surfaceVariant = Color(0xFF232730),
+            onSurfaceVariant = Color(0xFFA0A7B4),
+            surfaceContainer = Color(0xFF1B1E25),
+            surfaceContainerLow = Color(0xFF15181D),
+            surfaceContainerHigh = Color(0xFF22262F),
+            surfaceContainerHighest = Color(0xFF2A2F3A),
+            outline = Color(0xFF88909E),
+            outlineVariant = Color(0xFF2C313C),
+            error = Color(0xFFFF6B6B),
+        )
+    } else {
+        val bg = Color(0xFFF7F8FA)
+        val surf = Color(0xFFFFFFFF)
+        val ink = Color(0xFF141820)
+        val container = blend(accent, surf, 0.14f)
+        val onContainer = blend(accent, ink, 0.42f)
+        var primary = accent
+        while (primary.relativeLuminance() > 0.175f) {
+            primary = blend(ink, primary, 0.06f)
+        }
+        lightColorScheme(
+            primary = primary,
+            onPrimary = Color.White,
+            primaryContainer = container,
+            onPrimaryContainer = onContainer,
+            secondary = primary,
+            onSecondary = Color.White,
+            secondaryContainer = container,
+            onSecondaryContainer = onContainer,
+            background = bg,
+            onBackground = Color(0xFF1A1C1E),
+            surface = surf,
+            onSurface = Color(0xFF1A1C1E),
+            surfaceVariant = Color(0xFFEEF1F5),
+            onSurfaceVariant = Color(0xFF565D68),
+            surfaceContainer = Color(0xFFF3F5F8),
+            surfaceContainerLow = Color(0xFFFAFBFD),
+            surfaceContainerHigh = Color(0xFFECEFF4),
+            surfaceContainerHighest = Color(0xFFE4E8EF),
+            outline = Color(0xFF7B828E),
+            outlineVariant = Color(0xFFE2E6ED),
+            error = danger,
+        )
+    }
+
+    private fun blend(fg: Color, bg: Color, alpha: Float): Color = Color(
+        red = fg.red * alpha + bg.red * (1f - alpha),
+        green = fg.green * alpha + bg.green * (1f - alpha),
+        blue = fg.blue * alpha + bg.blue * (1f - alpha),
+        alpha = 1f,
+    )
+
+    val listColors = listOf(
+        Color(0xFF4778E8), Color(0xFF3FAE7A), Color(0xFFF2994A), Color(0xFFEB5757),
+        Color(0xFF9B51E0), Color(0xFF2D9CDB), Color(0xFFF2C94C), Color(0xFF4F4F4F),
+    )
+
+    fun paint(color: Color, dark: Boolean): Color =
+        if (dark && color.luminance() < 0.15f) Color(0xFFB9C4D6) else color
+
+    private fun Color.luminance(): Float = 0.2126f * red + 0.7152f * green + 0.0722f * blue
+}

@@ -1,0 +1,273 @@
+package io.github.wufei.yiqi.android
+
+import android.app.Notification
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.media.RingtoneManager
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import androidx.core.app.NotificationCompat
+
+/**
+ * 强提醒闹钟前台服务：
+ * 1. 申请短时唤醒锁，保证锁屏下持续响铃与震动；
+ * 2. 通过闹钟音频通道持续循环响铃 + 持续震动（默认持续 60 秒）；
+ * 3. 挂起高优先级全屏通知（锁屏自动弹出 ReminderAlarmActivity），提供「完成 / 延后 10 分钟 / 关闭」。
+ */
+class ReminderAlarmService : Service() {
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var player: MediaPlayer? = null
+    private var vibrator: Vibrator? = null
+    private var currentReminderId: Long = -1L
+    private var timedOutStop = false
+
+    private val autoStopRunnable = Runnable {
+        timedOutStop = true
+        val rid = currentReminderId
+        stopSelf()
+        if (rid > 0L) {
+            // 超时未操作时保留一条普通提醒通知，方便稍后查看
+            Reminders.post(applicationContext, rid)
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val isTest = intent?.getBooleanExtra(EXTRA_TEST_MODE, false) == true
+        val reminderId = intent?.getLongExtra(EXTRA_REMINDER_ID, -1L) ?: -1L
+        val app = applicationContext.app
+        val displayTitle: String
+        val taskId: Long
+        val dueMs: Long?
+        if (isTest) {
+            displayTitle = "这是一条强提醒测试"
+            taskId = -1L
+            dueMs = System.currentTimeMillis()
+        } else {
+            if (reminderId <= 0L) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            val row = app.db.yiqi.remindersQueries.selectAllReminders().executeAsList().firstOrNull { it._id == reminderId }
+            val taskRow = row?.let { app.db.yiqi.tasksQueries.selectTaskById(it.task).executeAsOneOrNull() }
+            if (row == null || taskRow == null || taskRow.deleted != 0L || taskRow.done != 0L) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            val showTitle = app.prefs.getBoolean("show_title", false)
+            displayTitle = Reminders.bodyText(showTitle, taskRow.title)
+            taskId = taskRow._id
+            dueMs = taskRow.due
+        }
+
+        currentReminderId = reminderId
+        timedOutStop = false
+        handler.removeCallbacks(autoStopRunnable)
+        stopMediaAndVibration()
+
+        val notification = buildAlarmNotification(reminderId, taskId, displayTitle, dueMs)
+
+        val fgStarted = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(ALARM_NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            } else {
+                startForeground(ALARM_NOTIF_ID, notification)
+            }
+        }.isSuccess
+        if (!fgStarted) {
+            if (!isTest && reminderId > 0L) {
+                Reminders.post(applicationContext, reminderId)
+            } else {
+                getSystemService(android.app.NotificationManager::class.java).notify("task", ALARM_NOTIF_ID, notification)
+            }
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        acquireWakeLock()
+        startAlarmSound()
+        startAlarmVibration()
+        handler.postDelayed(autoStopRunnable, ALARM_DURATION_MS)
+        return START_NOT_STICKY
+    }
+
+    private fun buildAlarmNotification(
+        reminderId: Long,
+        taskId: Long,
+        displayTitle: String,
+        dueMs: Long?,
+    ): Notification {
+        val fullScreenIntent = ReminderAlarmActivity.intent(this, reminderId, taskId, displayTitle, dueMs)
+        val fullScreenPi = PendingIntent.getActivity(
+            this,
+            reminderId.toInt(),
+            fullScreenIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val completePi = PendingIntent.getBroadcast(
+            this,
+            reminderId.toInt(),
+            Intent(this, AlarmReceiver::class.java)
+                .setAction(Reminders.ACTION_COMPLETE)
+                .setData(Uri.parse("task://reminder/$reminderId")),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val snoozePi = PendingIntent.getBroadcast(
+            this,
+            reminderId.toInt(),
+            Intent(this, AlarmReceiver::class.java)
+                .setAction(Reminders.ACTION_SNOOZE)
+                .setData(Uri.parse("task://reminder/$reminderId")),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val dismissPi = PendingIntent.getBroadcast(
+            this,
+            reminderId.toInt(),
+            Intent(this, AlarmReceiver::class.java)
+                .setAction(Reminders.ACTION_DISMISS)
+                .setData(Uri.parse("task://reminder/$reminderId")),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        return NotificationCompat.Builder(this, App.CHANNEL_ALARM)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle("意栖 · 待办提醒")
+            .setContentText(displayTitle)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setContentIntent(fullScreenPi)
+            .setFullScreenIntent(fullScreenPi, true)
+            .addAction(0, "完成", completePi)
+            .addAction(0, "延后 10 分钟", snoozePi)
+            .addAction(0, "关闭", dismissPi)
+            .build()
+    }
+
+    private fun acquireWakeLock() {
+        runCatching {
+            wakeLock?.let { if (it.isHeld) it.release() }
+            val pm = getSystemService(PowerManager::class.java)
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "yiqi:ReminderAlarmLock").apply {
+                setReferenceCounted(false)
+                acquire(ALARM_DURATION_MS + 5_000L)
+            }
+        }
+    }
+
+    private fun startAlarmSound() {
+        val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            ?: return
+        runCatching {
+            player = MediaPlayer().apply {
+                setDataSource(this@ReminderAlarmService, uri)
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build(),
+                )
+                isLooping = true
+                prepare()
+                start()
+            }
+        }
+    }
+
+    private fun startAlarmVibration() {
+        runCatching {
+            val vib = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                getSystemService(VibratorManager::class.java).defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(Vibrator::class.java)
+            }
+            if (vib == null || !vib.hasVibrator()) return
+            vibrator = vib
+            val effect = VibrationEffect.createWaveform(longArrayOf(0, 600, 400), 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                vib.vibrate(
+                    effect,
+                    VibrationAttributes.Builder().setUsage(VibrationAttributes.USAGE_ALARM).build(),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                vib.vibrate(
+                    effect,
+                    AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build(),
+                )
+            }
+        }
+    }
+
+    private fun stopMediaAndVibration() {
+        runCatching {
+            player?.apply {
+                if (isPlaying) stop()
+                release()
+            }
+        }
+        player = null
+        runCatching { vibrator?.cancel() }
+        vibrator = null
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(autoStopRunnable)
+        stopMediaAndVibration()
+        runCatching {
+            wakeLock?.let { if (it.isHeld) it.release() }
+        }
+        wakeLock = null
+        sendBroadcast(Intent(ACTION_ALARM_STOPPED).setPackage(packageName))
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val ALARM_NOTIF_ID = 9001
+        private const val ALARM_DURATION_MS = 60_000L
+        const val EXTRA_REMINDER_ID = "reminder_id"
+        const val EXTRA_TEST_MODE = "test_mode"
+        const val ACTION_STOP = "io.github.wufei.yiqi.STOP_ALARM_SERVICE"
+        const val ACTION_ALARM_STOPPED = "io.github.wufei.yiqi.ALARM_STOPPED"
+
+        fun startIntent(context: Context, reminderId: Long): Intent =
+            Intent(context, ReminderAlarmService::class.java).putExtra(EXTRA_REMINDER_ID, reminderId)
+
+        fun startTestIntent(context: Context): Intent =
+            Intent(context, ReminderAlarmService::class.java)
+                .putExtra(EXTRA_REMINDER_ID, -99L)
+                .putExtra(EXTRA_TEST_MODE, true)
+
+        fun stop(context: Context) {
+            runCatching {
+                context.stopService(Intent(context, ReminderAlarmService::class.java))
+            }
+        }
+    }
+}

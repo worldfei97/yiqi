@@ -1,10 +1,13 @@
 package io.github.wufei.yiqi.android
 
 import android.app.AlarmManager
+import android.app.AppOpsManager
+import android.app.NotificationManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.os.Process
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -49,6 +52,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -59,6 +63,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -88,9 +93,47 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
     var importResult by remember { mutableStateOf<String?>(null) }
     var resumeTick by remember { mutableIntStateOf(0) }
     val lifecycleOwner = LocalLifecycleOwner.current
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+
+    fun checkExactAlarm(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+        val appOps = context.getSystemService(AppOpsManager::class.java)
+        val mode = appOps.unsafeCheckOpNoThrow(
+            "android:schedule_exact_alarm",
+            Process.myUid(),
+            context.packageName,
+        )
+        return when (mode) {
+            AppOpsManager.MODE_ALLOWED -> true
+            AppOpsManager.MODE_ERRORED, AppOpsManager.MODE_IGNORED -> false
+            else -> Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU &&
+                context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
+        }
+    }
+
+    fun checkIgnoringBattery(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+            context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
+
+    fun checkFullScreenIntent(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
+            context.getSystemService(NotificationManager::class.java).canUseFullScreenIntent()
+
+    var exactAlarmGranted by remember { mutableStateOf(checkExactAlarm()) }
+    var ignoringBattery by remember { mutableStateOf(checkIgnoringBattery()) }
+    var fullScreenGranted by remember { mutableStateOf(checkFullScreenIntent()) }
+    var keepAliveEnabled by remember { mutableStateOf(KeepAliveService.isEnabled(context)) }
+
+    fun refreshPermissions() {
+        exactAlarmGranted = checkExactAlarm()
+        ignoringBattery = checkIgnoringBattery()
+        fullScreenGranted = checkFullScreenIntent()
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
+            if (event == Lifecycle.Event.ON_START || event == Lifecycle.Event.ON_RESUME) {
+                refreshPermissions()
                 resumeTick++
                 Reminders.rescheduleAll(context)
             }
@@ -98,13 +141,10 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val exactAlarmGranted = remember(resumeTick) {
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
-            context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
-    }
-    val ignoringBattery = remember(resumeTick) {
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
-            context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
+    LaunchedEffect(resumeTick, windowFocused) {
+        refreshPermissions()
+        kotlinx.coroutines.delay(250)
+        refreshPermissions()
     }
 
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
@@ -208,6 +248,54 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("后台常驻守护", fontSize = 16.sp)
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        if (keepAliveEnabled) "开：保留守护通知，划掉任务卡片后仍持续保护提醒" else "关：仅依靠系统闹钟在到点时唤醒",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                }
+                Switch(keepAliveEnabled, { checked ->
+                    keepAliveEnabled = checked
+                    app.prefs.edit().putBoolean(KeepAliveService.PREF_KEEP_ALIVE, checked).apply()
+                    KeepAliveService.sync(context)
+                    onBump()
+                })
+            }
+            HorizontalDivider(color = divColor)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT)
+                                    .setData(Uri.parse("package:${context.packageName}")),
+                            )
+                        }.onFailure {
+                            context.startActivity(
+                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                    .setData(Uri.parse("package:${context.packageName}")),
+                            )
+                        }
+                    }.padding(vertical = 12.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("锁屏全屏提醒权限", fontSize = 16.sp)
+                        Spacer(Modifier.height(2.dp))
+                        Text("允许锁屏状态下直接亮屏弹出强提醒界面", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    PermissionBadge(fullScreenGranted)
+                }
+                HorizontalDivider(color = divColor)
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth().clickable {
                     val primary = if (!ignoringBattery) {
                         Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
@@ -223,12 +311,36 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                 }.padding(vertical = 12.dp),
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("忽略电池优化", fontSize = 16.sp)
+                    Text("电池优化白名单", fontSize = 16.sp)
                     Spacer(Modifier.height(2.dp))
-                    Text("减少鸿蒙或国产系统在后台冻结提醒", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                    Text("在系统设置中设为「不允许」电池优化，防后台冻结", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                 }
                 Spacer(Modifier.width(12.dp))
-                PermissionBadge(ignoringBattery)
+                PermissionBadge(ignoringBattery, grantedText = "已加入", ungrantedText = "去设置")
+            }
+            HorizontalDivider(color = divColor)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().clickable {
+                    Reminders.scheduleTest(context, 5_000L)
+                    importResult = "已安排 5 秒后强提醒测试，可立即锁屏或切出应用观察效果"
+                }.padding(vertical = 12.dp),
+            ) {
+                val lastScheduled = app.prefs.getLong(Reminders.PREF_LAST_SCHEDULED, 0L)
+                val lastFired = app.prefs.getLong(Reminders.PREF_LAST_FIRED, 0L)
+                Column(Modifier.weight(1f)) {
+                    Text("测试强提醒（5 秒后）", fontSize = 16.sp)
+                    Spacer(Modifier.height(2.dp))
+                    val statusText = buildString {
+                        append("最近调度：")
+                        append(if (lastScheduled > 0L) Ui.time(lastScheduled) else "无")
+                        append("  ·  最近触发：")
+                        append(if (lastFired > 0L) Ui.time(lastFired) else "无")
+                    }
+                    Text(statusText, fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                }
+                Spacer(Modifier.width(12.dp))
+                Text("立即测试", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
             }
             HorizontalDivider(color = divColor)
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { onOpenTrash() }.padding(vertical = 16.dp)) {
@@ -364,7 +476,11 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
 
 /** 权限状态小胶囊：未开启主色胶囊提示去开启，已开启浅底打勾。 */
 @Composable
-private fun PermissionBadge(granted: Boolean) {
+private fun PermissionBadge(
+    granted: Boolean,
+    grantedText: String = "已允许",
+    ungrantedText: String = "去开启",
+) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
@@ -384,7 +500,7 @@ private fun PermissionBadge(granted: Boolean) {
             Spacer(Modifier.width(4.dp))
         }
         Text(
-            if (granted) "已允许" else "去开启",
+            if (granted) grantedText else ungrantedText,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             color = if (granted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onPrimaryContainer,

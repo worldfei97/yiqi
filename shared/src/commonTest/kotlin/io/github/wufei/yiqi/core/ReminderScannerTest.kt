@@ -6,7 +6,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
-/** 提醒触发口径：贪睡优先、结束时间优先于开始时间、软删/完成/无日期不提醒。 */
+/** 提醒触发口径：贪睡优先、开始时间优先于结束时间、软删/完成/无日期不提醒。 */
 class ReminderScannerTest {
 
     private fun task(due: Long?, end: Long? = null, done: Long = 0, deleted: Long = 0) = Tasks(
@@ -29,9 +29,9 @@ class ReminderScannerTest {
         assertEquals(due - 300_000, ReminderScanner.triggerOf(task(due), reminder(5)))
     }
 
-    @Test fun `有结束时间按结束算`() {
-        // 结束时间 1 小时后，提前 5 分钟 → due + 55 分钟
-        assertEquals(due + 3_300_000, ReminderScanner.triggerOf(task(due, end = due + 3_600_000), reminder(5)))
+    @Test fun `有结束时间仍按开始时间算`() {
+        // 即使设置了 1 小时后的结束时间，提前 5 分钟仍按开始时间 due - 5 分钟触发
+        assertEquals(due - 300_000, ReminderScanner.triggerOf(task(due, end = due + 3_600_000), reminder(5)))
     }
 
     @Test fun `贪睡覆盖原触发时刻`() {

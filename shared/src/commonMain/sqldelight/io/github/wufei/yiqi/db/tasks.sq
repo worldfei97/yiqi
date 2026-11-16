@@ -84,3 +84,6 @@ SELECT COUNT(*) FROM tasks WHERE deleted = 0;
 
 countNotDoneAlive:
 SELECT COUNT(*) FROM tasks WHERE done = 0 AND deleted = 0;
+
+lastInsertRowId:
+SELECT last_insert_rowid();

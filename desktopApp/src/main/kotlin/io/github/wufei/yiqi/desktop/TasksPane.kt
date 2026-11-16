@@ -1,0 +1,707 @@
+@file:OptIn(ExperimentalTime::class)
+
+package io.github.wufei.yiqi.desktop
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberTimePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import io.github.wufei.yiqi.core.QuickAdd
+import io.github.wufei.yiqi.core.Recurrence
+import io.github.wufei.yiqi.core.Reminds
+import io.github.wufei.yiqi.core.TaskGrouper
+import io.github.wufei.yiqi.db.Tasks
+import kotlinx.coroutines.delay
+import kotlinx.datetime.DatePeriod
+import kotlinx.datetime.LocalTime
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.atTime
+import kotlinx.datetime.plus
+import kotlinx.datetime.toInstant
+import kotlinx.datetime.toLocalDateTime
+import java.util.UUID
+import kotlin.time.ExperimentalTime
+import kotlin.time.Instant
+
+@Composable
+fun TasksPane(
+    dark: Boolean,
+    listKey: String,
+    version: Long,
+    searchQuery: String,
+    onSearchChange: (String) -> Unit,
+    searchFocus: FocusRequester,
+    quickAddFocus: FocusRequester,
+    focusSignal: Long,
+    onEdit: (Long, Long?) -> Unit,
+) {
+    val db = DesktopApp.db
+    val all = remember(version) {
+        db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L }
+    }
+    val lists = remember(version) {
+        db.yiqi.listsQueries.selectAllLists().executeAsList().filter { it.deleted == 0L }
+    }
+    val remindersByTask = remember(version) {
+        db.yiqi.remindersQueries.selectAllReminders().executeAsList().groupBy { it.task }
+    }
+
+    var selectingMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf(setOf<Long>()) }
+    var collapsedGroups by remember { mutableStateOf(mapOf<String, Boolean>()) }
+    var showReschedule by remember { mutableStateOf(false) }
+
+    LaunchedEffect(listKey) {
+        selectingMode = false
+        selectedIds = emptySet()
+    }
+
+    val title = when (listKey) {
+        "today" -> "今天"
+        "week" -> "最近7天"
+        "plan" -> "计划"
+        "nodate" -> "无日期"
+        "done" -> "已完成"
+        "inbox" -> "收集箱"
+        else -> lists.firstOrNull { it._id == listKey.removePrefix("list:").toLongOrNull() }?.name ?: "待办"
+    }
+
+    val filteredTasks = remember(all, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) all
+        else all.filter { it.title.contains(q, ignoreCase = true) || it.note.contains(q, ignoreCase = true) }
+    }
+
+    val groups = remember(filteredTasks, listKey, version, searchQuery) {
+        if (searchQuery.isNotBlank()) {
+            val active = filteredTasks.filter { it.done == 0L }
+            val done = filteredTasks.filter { it.done != 0L }
+            buildList {
+                if (active.isNotEmpty()) add("搜索结果" to active)
+                if (done.isNotEmpty()) add("已完成" to done)
+            }
+        } else {
+            TaskGrouper.group(filteredTasks, listKey, desktopZone, System.currentTimeMillis())
+        }
+    }
+
+    Column(Modifier.fillMaxSize().padding(20.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text(title, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.weight(1f))
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = onSearchChange,
+                modifier = Modifier.width(220.dp).focusRequester(searchFocus),
+                placeholder = { Text("搜索待办 (Ctrl+F)") },
+                singleLine = true,
+                leadingIcon = { Icon(Icons.Filled.Search, null, Modifier.size(18.dp)) },
+                trailingIcon = if (searchQuery.isNotEmpty()) {
+                    { IconButton(onClick = { onSearchChange("") }) { Icon(Icons.Filled.Close, "清空", Modifier.size(16.dp)) } }
+                } else null,
+            )
+            Spacer(Modifier.width(8.dp))
+            TextButton(onClick = {
+                selectingMode = !selectingMode
+                if (!selectingMode) selectedIds = emptySet()
+            }) { Text(if (selectingMode) "退出多选" else "多选") }
+            TextButton(onClick = { onEdit(-1L, null) }) {
+                Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("新建")
+            }
+        }
+
+        if (selectingMode) {
+            Spacer(Modifier.height(8.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.secondaryContainer)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text("已选 ${selectedIds.size} 项", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = {
+                    val visibleIds = groups.flatMap { it.second }.map { it._id }.toSet()
+                    selectedIds = if (selectedIds.size == visibleIds.size) emptySet() else visibleIds
+                }) { Text("全选") }
+                TextButton(enabled = selectedIds.isNotEmpty(), onClick = {
+                    val now = System.currentTimeMillis()
+                    selectedIds.forEach { db.yiqi.tasksQueries.markCompleted(now, now, it) }
+                    selectedIds = emptySet()
+                    selectingMode = false
+                    DesktopApp.bump()
+                }) { Text("完成") }
+                Box {
+                    TextButton(enabled = selectedIds.isNotEmpty(), onClick = { showReschedule = true }) { Text("改期") }
+                    DropdownMenu(expanded = showReschedule, onDismissRequest = { showReschedule = false }) {
+                        val today = local(System.currentTimeMillis()).date
+                        DropdownMenuItem(text = { Text("今天 09:00") }, onClick = {
+                            showReschedule = false
+                            val due = today.atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds()
+                            val now = System.currentTimeMillis()
+                            selectedIds.forEach { db.yiqi.tasksQueries.setTaskDue(due, null, now, it) }
+                            selectedIds = emptySet()
+                            selectingMode = false
+                            DesktopApp.bump()
+                        })
+                        DropdownMenuItem(text = { Text("明天 09:00") }, onClick = {
+                            showReschedule = false
+                            val due = today.plus(DatePeriod(days = 1)).atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds()
+                            val now = System.currentTimeMillis()
+                            selectedIds.forEach { db.yiqi.tasksQueries.setTaskDue(due, null, now, it) }
+                            selectedIds = emptySet()
+                            selectingMode = false
+                            DesktopApp.bump()
+                        })
+                        DropdownMenuItem(text = { Text("清除日期") }, onClick = {
+                            showReschedule = false
+                            val now = System.currentTimeMillis()
+                            selectedIds.forEach { db.yiqi.tasksQueries.setTaskDue(null, null, now, it) }
+                            selectedIds = emptySet()
+                            selectingMode = false
+                            DesktopApp.bump()
+                        })
+                    }
+                }
+                TextButton(enabled = selectedIds.isNotEmpty(), onClick = {
+                    val now = System.currentTimeMillis()
+                    selectedIds.forEach { db.yiqi.tasksQueries.softDeleteTask(now, now, it) }
+                    selectedIds = emptySet()
+                    selectingMode = false
+                    DesktopApp.bump()
+                }) { Text("删除", color = Pal.danger) }
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+        QuickAddRow(listKey, quickAddFocus, focusSignal)
+
+        LazyColumn(Modifier.fillMaxSize()) {
+            groups.forEach { (name, rows) ->
+                val defaultCollapsed = (name == "已完成" && listKey != "done")
+                val collapsed = collapsedGroups[name] ?: defaultCollapsed
+                item("h-$name") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { collapsedGroups = collapsedGroups + (name to !collapsed) }
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                    ) {
+                        Text(if (collapsed) "▸" else "▾", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            name,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (name == "逾期") Pal.danger else MaterialTheme.colorScheme.outline,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("${rows.size}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                    }
+                }
+                if (!collapsed) {
+                    items(rows.size, key = { "t-${rows[it]._id}" }) { i ->
+                        val task = rows[i]
+                        TaskRow(
+                            dark = dark,
+                            t = task,
+                            hasReminder = !remindersByTask[task._id].isNullOrEmpty(),
+                            selectingMode = selectingMode,
+                            selected = task._id in selectedIds,
+                            onToggleSelect = {
+                                selectedIds = if (task._id in selectedIds) selectedIds - task._id else selectedIds + task._id
+                            },
+                            onEdit = onEdit,
+                        )
+                    }
+                }
+            }
+            if (groups.isEmpty()) {
+                item {
+                    Text(
+                        if (searchQuery.isNotBlank()) "没有匹配的待办" else "想法有落脚处",
+                        color = MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.padding(24.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TaskRow(
+    dark: Boolean,
+    t: Tasks,
+    hasReminder: Boolean,
+    selectingMode: Boolean,
+    selected: Boolean,
+    onToggleSelect: () -> Unit,
+    onEdit: (Long, Long?) -> Unit,
+) {
+    val done = t.done != 0L
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f) else Color.Transparent)
+            .clickable { if (selectingMode) onToggleSelect() else onEdit(t._id, null) }
+            .padding(vertical = 8.dp, horizontal = 6.dp),
+    ) {
+        if (selectingMode) {
+            Checkbox(checked = selected, onCheckedChange = { onToggleSelect() })
+        } else {
+            Box(
+                Modifier.size(20.dp)
+                    .background(if (done) Pal.accent else Color.Transparent, CircleShape)
+                    .border(if (t.priority == 3L) 2.5.dp else 2.dp, if (done) Pal.accent else Pal.priorityRing(t.priority, dark), CircleShape)
+                    .clickable {
+                        val now = System.currentTimeMillis()
+                        if (done) DesktopApp.db.yiqi.tasksQueries.unmarkTask(now, t._id)
+                        else DesktopApp.db.yiqi.tasksQueries.markCompleted(now, now, t._id)
+                        DesktopApp.bump()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (done) Icon(Icons.Filled.Check, null, Modifier.size(14.dp), tint = Color.White)
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                t.title,
+                fontSize = 15.sp,
+                textDecoration = if (done) TextDecoration.LineThrough else null,
+                color = if (done) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
+            )
+            val sub = buildList {
+                if (t.due != null && !done) {
+                    add(dateHead(t.due!!) + " " + timeOf(t.due!!) + (t.end?.let { " – " + timeOf(it) } ?: ""))
+                }
+                if (t.series != null) add("重复")
+                if (hasReminder && !done) add("提醒")
+            }.joinToString(" · ")
+            if (sub.isNotEmpty()) {
+                Text(sub, fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickAddRow(listKey: String, focusRequester: FocusRequester, focusSignal: Long) {
+    var input by remember { mutableStateOf("") }
+    val parsed = remember(input) { QuickAdd.parse(input.ifBlank { null }, System.currentTimeMillis(), desktopZone) }
+    LaunchedEffect(focusSignal) {
+        if (focusSignal > 0) {
+            delay(60)
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
+    val submit = {
+        if (input.isNotBlank()) {
+            val now = System.currentTimeMillis()
+            DesktopApp.db.yiqi.tasksQueries.insertOneOff(
+                parsed.title, "", parsed.priority.toLong(), 0, now,
+                parsed.due.takeIf { it > 0 }, parsed.end.takeIf { it > 0 },
+                listKey.removePrefix("list:").toLongOrNull(),
+                UUID.randomUUID().toString(), now,
+            )
+            DesktopApp.bump()
+            input = ""
+        }
+    }
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        OutlinedTextField(
+            value = input,
+            onValueChange = { input = it },
+            modifier = Modifier.fillMaxWidth().focusRequester(focusRequester).onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter && !ev.isShiftPressed && !ev.isCtrlPressed && !ev.isAltPressed) {
+                    submit()
+                    true
+                } else false
+            },
+            placeholder = { Text("明天下午3点 项目会议 !2（Enter 添加）") },
+            singleLine = true,
+            trailingIcon = {
+                IconButton(onClick = submit) { Icon(Icons.Filled.Check, "添加") }
+            },
+        )
+        if (input.isNotBlank()) {
+            Text(
+                parsed.summary.ifBlank { parsed.title },
+                fontSize = 12.sp,
+                color = Pal.accent,
+                modifier = Modifier.padding(top = 4.dp, start = 8.dp),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun EditorDialog(
+    taskId: Long?,
+    prefillDue: Long?,
+    prefillTitle: String? = null,
+    onSaved: (() -> Unit)? = null,
+    onClose: () -> Unit,
+) {
+    val db = DesktopApp.db
+    val existing = remember(taskId) { taskId?.let { db.yiqi.tasksQueries.selectTaskById(it).executeAsOneOrNull() } }
+    var title by remember(existing, prefillTitle) { mutableStateOf(existing?.title ?: prefillTitle ?: "") }
+    var due by remember(existing) { mutableStateOf(existing?.due ?: prefillDue) }
+    var end by remember(existing) { mutableStateOf(existing?.end) }
+    var priority by remember(existing) { mutableStateOf(existing?.priority ?: 0L) }
+    val listId = remember(existing) { existing?.list_id }
+    var reminders by remember(existing) { mutableStateOf(existing?.let { Reminds.load(db, it._id) } ?: emptyList()) }
+    var repeatFreq by remember { mutableIntStateOf(0) }
+    var datePick by remember { mutableStateOf(false) }
+    var timePick by remember { mutableStateOf(false) }
+    var endPick by remember { mutableStateOf(false) }
+    var showReminders by remember { mutableStateOf(false) }
+    var showPriority by remember { mutableStateOf(false) }
+    var showRepeat by remember { mutableStateOf(false) }
+
+    Dialog(onDismissRequest = onClose) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+        ) {
+            Column(Modifier.width(460.dp).padding(22.dp)) {
+                Text(if (existing == null) "新建待办" else "编辑待办", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("待办标题") },
+                    singleLine = true,
+                )
+                val parsed = remember(title, existing) {
+                    if (existing == null && title.isNotBlank()) QuickAdd.parse(title, System.currentTimeMillis(), desktopZone) else null
+                }
+                if (parsed != null && (parsed.due > 0L || parsed.priority > 0) && parsed.title.isNotBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(top = 8.dp).fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f))
+                            .clickable {
+                                title = parsed.title
+                                if (parsed.due > 0L) due = parsed.due
+                                if (parsed.end > 0L) end = parsed.end else if (parsed.due > 0L) end = null
+                                if (parsed.priority > 0) priority = parsed.priority.toLong()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text("识别：${parsed.summary}（点击应用）", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                EditorRow("日期", due?.let { dateHead(it) } ?: "未设置") { datePick = true }
+                if (due != null) {
+                    EditorRow("开始时间", timeOf(due!!)) { timePick = true }
+                    EditorRow("结束时间", end?.let { timeOf(it) } ?: "（可选）") { endPick = true }
+                }
+                EditorRow("优先级", when (priority) { 2L -> "中"; 3L -> "高"; else -> "无" }) { showPriority = true }
+                EditorRow("提醒", Reminds.label(reminders)) { showReminders = true }
+                if (existing?.series == null) {
+                    EditorRow("重复", listOf("无", "每天", "每周", "每月")[repeatFreq]) { showRepeat = true }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                        Text("重复实例", fontSize = 14.sp, color = MaterialTheme.colorScheme.outline)
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = {
+                            val now = System.currentTimeMillis()
+                            val sid = existing.series!!
+                            db.yiqi.tasksQueries.softDeleteFutureInstances(now, now, sid)
+                            db.yiqi.seriesQueries.tombstoneSeries(now, now, sid)
+                            DesktopApp.bump()
+                            onClose()
+                        }) { Text("停止重复", color = Pal.danger) }
+                    }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (existing != null) {
+                        TextButton(onClick = {
+                            val now = System.currentTimeMillis()
+                            db.yiqi.tasksQueries.softDeleteTask(now, now, existing._id)
+                            DesktopApp.bump()
+                            onClose()
+                        }) {
+                            Icon(Icons.Filled.Delete, null, tint = Pal.danger, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("删除", color = Pal.danger)
+                        }
+                    }
+                    if (due != null) {
+                        TextButton(onClick = { due = null; end = null }) { Text("清除日期") }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = onClose) { Text("取消") }
+                    Button(onClick = {
+                        if (title.isBlank()) return@Button
+                        saveTask(existing, title.trim(), priority, due, end, listId, reminders, repeatFreq)
+                        onSaved?.invoke()
+                        DesktopApp.bump()
+                        onClose()
+                    }) { Text("保存") }
+                }
+            }
+        }
+    }
+
+    if (datePick) {
+        val state = rememberDatePickerState(initialSelectedDateMillis = due)
+        DatePickerDialog(
+            onDismissRequest = { datePick = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    state.selectedDateMillis?.let { picked ->
+                        val d = Instant.fromEpochMilliseconds(picked).toLocalDateTime(TimeZone.UTC).date
+                        val oldTime = due?.let { local(it) }
+                        due = d.atTime(oldTime?.hour ?: 9, oldTime?.minute ?: 0).toInstant(desktopZone).toEpochMilliseconds()
+                    }
+                    datePick = false
+                }) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = { datePick = false }) { Text("取消") } },
+        ) { DatePicker(state) }
+    }
+    if (timePick) {
+        val base = due?.let { local(it) }
+        val state = rememberTimePickerState(initialHour = base?.hour ?: 9, initialMinute = base?.minute ?: 0, is24Hour = true)
+        AlertDialog(
+            onDismissRequest = { timePick = false },
+            title = { Text("开始时间") },
+            text = { TimePicker(state) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val d = due?.let { local(it).date } ?: local(System.currentTimeMillis()).date
+                    due = d.atTime(LocalTime(state.hour, state.minute)).toInstant(desktopZone).toEpochMilliseconds()
+                    timePick = false
+                }) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = { timePick = false }) { Text("取消") } },
+        )
+    }
+    if (endPick) {
+        val base = end?.let { local(it) } ?: due?.let { local(it) }
+        val state = rememberTimePickerState(initialHour = base?.hour ?: 10, initialMinute = base?.minute ?: 0, is24Hour = true)
+        AlertDialog(
+            onDismissRequest = { endPick = false },
+            title = { Text("结束时间") },
+            text = { TimePicker(state) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val day = due?.let { local(it).date } ?: local(System.currentTimeMillis()).date
+                    val picked = day.atTime(LocalTime(state.hour, state.minute)).toInstant(desktopZone).toEpochMilliseconds()
+                    if (picked > (due ?: 0L)) end = picked
+                    endPick = false
+                }) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = { end = null; endPick = false }) { Text("清除") } },
+        )
+    }
+    if (showPriority) {
+        AlertDialog(
+            onDismissRequest = { showPriority = false },
+            title = { Text("优先级") },
+            text = {
+                Column {
+                    listOf(0L to "无", 2L to "中", 3L to "高").forEach { (v, name) ->
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { priority = v; showPriority = false }) {
+                            RadioButton(v == priority, onClick = { priority = v; showPriority = false })
+                            Text(name)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+        )
+    }
+    if (showReminders) {
+        ReminderDialog(reminders) {
+            reminders = it
+            if (existing != null) Reminds.replace(db, existing._id, it)
+            showReminders = false
+            if (existing != null) DesktopApp.bump()
+        }
+    }
+    if (showRepeat) {
+        AlertDialog(
+            onDismissRequest = { showRepeat = false },
+            title = { Text("重复") },
+            text = {
+                Column {
+                    listOf(0 to "无", 1 to "每天", 2 to "每周", 3 to "每月").forEach { (v, name) ->
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { repeatFreq = v; showRepeat = false }) {
+                            RadioButton(repeatFreq == v, onClick = { repeatFreq = v; showRepeat = false })
+                            Text(name)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+        )
+    }
+}
+
+private fun saveTask(
+    existing: Tasks?,
+    title: String,
+    priority: Long,
+    due: Long?,
+    end: Long?,
+    listId: Long?,
+    reminders: List<Int>,
+    repeatFreq: Int,
+) {
+    val db = DesktopApp.db
+    val now = System.currentTimeMillis()
+    when {
+        existing != null && (existing.series != null || repeatFreq == 0) -> {
+            db.yiqi.tasksQueries.updateOneOff(title, existing.note, priority, due, end, listId, now, existing._id)
+            if (existing.series == null) Reminds.replace(db, existing._id, reminders)
+        }
+        existing != null && repeatFreq > 0 -> {
+            db.yiqi.tasksQueries.softDeleteTask(now, now, existing._id)
+            insertSeriesAndExpand(title, priority, due, listId, reminders, repeatFreq)
+        }
+        existing == null && repeatFreq == 0 -> {
+            db.yiqi.tasksQueries.insertOneOff(title, "", priority, 0, now, due, end, listId, UUID.randomUUID().toString(), now)
+            val id = db.yiqi.tasksQueries.lastInsertRowId().executeAsOne()
+            if (reminders.isNotEmpty()) Reminds.replace(db, id, reminders)
+        }
+        else -> insertSeriesAndExpand(title, priority, due, listId, reminders, repeatFreq)
+    }
+}
+
+private fun insertSeriesAndExpand(
+    title: String, priority: Long, due: Long?, listId: Long?, reminders: List<Int>, repeatFreq: Int,
+) {
+    val db = DesktopApp.db
+    val now = System.currentTimeMillis()
+    val start = due ?: local(now).date.atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds()
+    db.yiqi.seriesQueries.insertSeries(title, "", priority, 0, start, repeatFreq.toLong(), 1, null, desktopZone.id, 0, 0, listId, Reminds.join(reminders))
+    Recurrence.expand(db, now)
+}
+
+@Composable
+private fun EditorRow(label: String, value: String, onClick: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 9.dp)) {
+        Text(label, fontSize = 14.sp, color = MaterialTheme.colorScheme.outline)
+        Spacer(Modifier.weight(1f))
+        Text(value, fontSize = 14.sp)
+    }
+}
+
+@Composable
+fun ReminderDialog(current: List<Int>, onDone: (List<Int>) -> Unit) {
+    val selected = remember { mutableStateOf(current.toSet()) }
+    var custom by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = { onDone(current) },
+        title = { Text("提醒") },
+        text = {
+            Column {
+                Reminds.PRESETS.forEachIndexed { i, minutes ->
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable {
+                        selected.value = if (minutes in selected.value) selected.value - minutes else selected.value + minutes
+                    }) {
+                        Checkbox(minutes in selected.value, onCheckedChange = { on ->
+                            selected.value = if (on) selected.value + minutes else selected.value - minutes
+                        })
+                        Text(Reminds.PRESET_NAMES[i])
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(custom, { custom = it.filter { c -> c.isDigit() }.take(6) }, modifier = Modifier.width(120.dp), placeholder = { Text("自定义") }, singleLine = true)
+                    Spacer(Modifier.width(8.dp))
+                    Text("分钟（1–100800）", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val minutes = custom.toIntOrNull()
+                val set = selected.value.toMutableSet()
+                if (minutes != null && minutes in 1..100800) set.add(minutes)
+                onDone(set.toList().sorted())
+            }) { Text("确定") }
+        },
+        dismissButton = { TextButton(onClick = { onDone(current) }) { Text("取消") } },
+    )
+}

@@ -151,8 +151,11 @@ fun Root(quickAdd: Boolean = false, openTasksSignal: Int = 0) {
 @Composable
 private fun NotificationPermission() {
     val context = LocalContext.current
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) KeepAliveService.sync(context)
+    }
     LaunchedEffect(Unit) {
+        KeepAliveService.sync(context)
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
