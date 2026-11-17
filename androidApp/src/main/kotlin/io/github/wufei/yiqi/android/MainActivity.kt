@@ -12,6 +12,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -43,6 +46,7 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -119,8 +123,9 @@ class MainActivity : ComponentActivity() {
 fun Root(quickAdd: Boolean = false, openTasksSignal: Int = 0) {
     val app = LocalContext.current.app
     var dataVersion by remember { mutableIntStateOf(0) }
-    // 主题/强调色经全局状态即时生效；此处从 prefs 同步一次以覆盖冷启动与外部变更
+    // 主题/强调色/动效经全局状态即时生效；此处从 prefs 同步一次以覆盖冷启动与外部变更
     Pal.themeMode = app.prefs.getInt("theme_mode", 0)
+    Pal.dynamicMotion = app.prefs.getBoolean("dynamic_motion", true)
     val dark = when (Pal.themeMode) {
         1 -> false
         2 -> true
@@ -238,24 +243,33 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
-            ModalDrawerSheet(drawerContainerColor = MaterialTheme.colorScheme.surface) {
+            ModalDrawerSheet(
+                drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp),
+                drawerContainerColor = MaterialTheme.colorScheme.background,
+            ) {
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState(), enabled = !reorderingNoteLists)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(start = 18.dp, end = 20.dp, top = 16.dp, bottom = 14.dp),
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
                     ) {
-                        Box(
-                            Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(BrandTileBrush),
-                            contentAlignment = Alignment.Center,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
                         ) {
-                            // 品牌标含黄点，不能走 Icon 的单色 tint，用 Image 原样渲染
-                            Image(painter = rememberVectorPainter(IcBrandMark), contentDescription = null, modifier = Modifier.size(40.dp))
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column {
-                            Text("意栖", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                            Spacer(Modifier.height(2.dp))
-                            Text("想法有落脚处", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Box(
+                                Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(BrandTileBrush),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Image(painter = rememberVectorPainter(IcBrandMark), contentDescription = null, modifier = Modifier.size(40.dp))
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("意栖", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(2.dp))
+                                Text("想法有落脚处", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f))
+                            }
+                            YiqiMascot(mood = MascotMood.IDLE, size = 44.dp)
                         }
                     }
                     val smartCounts = remember(dataVersion) {
@@ -275,12 +289,12 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
                         val active = listKey == key && !showSettings && !showTrash && tab == 1
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 1.dp).fillMaxWidth()
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp).fillMaxWidth()
                                 .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (active) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
                                 .clickable { open(key); scope.launch { drawerState.close() } }
-                                .padding(horizontal = 12.dp),
+                                .padding(horizontal = 14.dp),
                         ) {
                             Icon(
                                 ic, null, Modifier.size(20.dp),
@@ -309,12 +323,12 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
                         val active = noteListId == id && !showSettings && !showTrash && tab == 2
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 1.dp).fillMaxWidth()
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp).fillMaxWidth()
                                 .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (active) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
                                 .clickable { open("note:${id ?: "all"}"); scope.launch { drawerState.close() } }
-                                .padding(horizontal = 12.dp),
+                                .padding(horizontal = 14.dp),
                         ) {
                             Icon(if (id == null) IcNote else listIcon(0), null, Modifier.size(20.dp),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -360,24 +374,12 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
     ) {
         Scaffold(
             bottomBar = {
-                if (!showSettings && !showTrash) Column {
-                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
-                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
-                        NavigationBarItem(tab == 0, { tab = 0 }, label = { Text("想法") }, icon = {
-                            if (ideaCount > 0) {
-                                BadgedBox(badge = {
-                                    Badge(
-                                        containerColor = MaterialTheme.colorScheme.primary,
-                                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                                    ) { Text("$ideaCount") }
-                                }) {
-                                    Icon(IcIdea, null)
-                                }
-                            } else Icon(IcIdea, null)
-                        })
-                        NavigationBarItem(tab == 1, { tab = 1 }, label = { Text("待办") }, icon = { Icon(IcDone, null) })
-                        NavigationBarItem(tab == 2, { tab = 2 }, label = { Text("记事") }, icon = { Icon(IcNote, null) })
-                    }
+                if (!showSettings && !showTrash) {
+                    FloatingPillBottomBar(
+                        tab = tab,
+                        ideaCount = ideaCount,
+                        onSelect = { tab = it },
+                    )
                 }
             },
         ) { padding ->
@@ -387,32 +389,43 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
                     .imePadding()
             } else Modifier
             Box(Modifier.fillMaxSize().padding(padding).then(keyboardPadding)) {
-                when {
-                    showSettings -> SettingsScreen(dark, dataVersion, onBump = bump, onOpenTrash = { showSettings = false; showTrash = true }, onClose = { showSettings = false })
-                    showTrash -> TrashScreen(dataVersion, onBump = bump, onClose = { showTrash = false; showSettings = true })
-                    tab == 0 -> IdeasScreen(
-                        dataVersion, drawerState, focusSignal,
-                        onBump = bump,
-                    )
-                    tab == 1 -> TasksScreen(
-                        dark, listKey, dataVersion, drawerState,
-                        onBump = bump,
-                        onOpenList = { open(it) },
-                        onEdit = { id, prefill, plist -> editorTaskId = id; editorPrefillDue = prefill },
-                    )
-                    tab == 2 -> {
-                        val selectedList = noteSorted.firstOrNull { it._id == noteListId }
-                        NotesScreen(
-                            listId = noteListId,
-                            listName = selectedList?.name ?: if (noteListId == unfiledId) "未分类" else "全部记事",
-                            dataVersion = dataVersion,
-                            drawerState = drawerState,
+                val screenKey = when {
+                    showSettings -> "settings"
+                    showTrash -> "trash"
+                    else -> "tab:$tab"
+                }
+                Crossfade(
+                    targetState = screenKey,
+                    animationSpec = tween(durationMillis = if (Pal.dynamicMotion) 180 else 0),
+                    label = "root_screen",
+                ) { key ->
+                    when (key) {
+                        "settings" -> SettingsScreen(dark, dataVersion, onBump = bump, onOpenTrash = { showSettings = false; showTrash = true }, onClose = { showSettings = false })
+                        "trash" -> TrashScreen(dataVersion, onBump = bump, onClose = { showTrash = false; showSettings = true })
+                        "tab:0" -> IdeasScreen(
+                            dataVersion, drawerState, focusSignal,
                             onBump = bump,
-                            onEdit = { id ->
-                                notePrefillListId = noteListId
-                                noteId = id
-                            },
                         )
+                        "tab:1" -> TasksScreen(
+                            dark, listKey, dataVersion, drawerState,
+                            onBump = bump,
+                            onOpenList = { open(it) },
+                            onEdit = { id, prefill, plist -> editorTaskId = id; editorPrefillDue = prefill },
+                        )
+                        else -> {
+                            val selectedList = noteSorted.firstOrNull { it._id == noteListId }
+                            NotesScreen(
+                                listId = noteListId,
+                                listName = selectedList?.name ?: if (noteListId == unfiledId) "未分类" else "全部记事",
+                                dataVersion = dataVersion,
+                                drawerState = drawerState,
+                                onBump = bump,
+                                onEdit = { id ->
+                                    notePrefillListId = noteListId
+                                    noteId = id
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -443,6 +456,77 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
         ListMenuDialog(l, onDismiss = { menuList = null }, onBump = bump, onDeleted = {
             if (noteListId == l._id) noteListId = unfiledId
         })
+    }
+}
+
+@Composable
+private fun FloatingPillBottomBar(
+    tab: Int,
+    ideaCount: Int,
+    onSelect: (Int) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 10.dp),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = colors.surface,
+            tonalElevation = 2.dp,
+            shadowElevation = 6.dp,
+            border = Pal.softCardBorder(colors),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val items = listOf(
+                    Triple(0, "想法", IcIdea),
+                    Triple(1, "待办", IcDone),
+                    Triple(2, "记事", IcNote),
+                )
+                items.forEach { (idx, label, ic) ->
+                    val selected = tab == idx
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(if (selected) colors.primaryContainer else Color.Transparent)
+                            .clickable { onSelect(idx) }
+                            .padding(horizontal = 12.dp),
+                    ) {
+                        val tint = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant
+                        if (idx == 0 && ideaCount > 0) {
+                            BadgedBox(badge = {
+                                Badge(
+                                    containerColor = colors.primary,
+                                    contentColor = colors.onPrimary,
+                                ) { Text("$ideaCount") }
+                            }) {
+                                Icon(ic, null, Modifier.size(20.dp), tint = tint)
+                            }
+                        } else {
+                            Icon(ic, null, Modifier.size(20.dp), tint = tint)
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            label,
+                            fontSize = 13.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = tint,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

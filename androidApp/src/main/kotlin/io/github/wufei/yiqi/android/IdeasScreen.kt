@@ -42,7 +42,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -77,6 +79,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.minus
+import kotlinx.datetime.number
 import io.github.wufei.yiqi.db.Attachments
 import io.github.wufei.yiqi.db.Notes
 import java.io.File
@@ -126,14 +129,44 @@ fun IdeasScreen(
             )
             if (ideas.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(IcIdea, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-                        Spacer(Modifier.height(10.dp))
-                        Text("想法有落脚处", fontSize = 15.sp, color = MaterialTheme.colorScheme.outline)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 32.dp)) {
+                        YiqiMascot(mood = MascotMood.IDLE, size = 96.dp)
+                        Spacer(Modifier.height(12.dp))
+                        Text("想法有落脚处", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                        Spacer(Modifier.height(6.dp))
+                        Text("在下方写一句话，或按住说话记下此刻灵感", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             } else {
                 LazyColumn(Modifier.weight(1f), ideaListState, contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp)) {
+                    item(key = "ideas-welcome-banner") {
+                        Surface(
+                            shape = RoundedCornerShape(22.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "想法有落脚处",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        "共有 ${ideas.size} 条灵感等待整理",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                                    )
+                                }
+                                YiqiMascot(mood = MascotMood.HAPPY, size = 56.dp)
+                            }
+                        }
+                    }
                     items(ideas.size, key = { "idea-${ideas[it]._id}" }) { i ->
                         val audio = atts[ideas[i]._id].orEmpty().firstOrNull { it.mime.startsWith("audio/") }
                         IdeaCard(
@@ -205,6 +238,42 @@ private fun CaptureBar(focusSignal: Int, onStartVoice: () -> Unit, onBump: () ->
     val cancelThresholdPx = with(density) { 60.dp.toPx() }
     val keyboardVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+        if (voice.recording) {
+            androidx.compose.material3.Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = if (cancelZone) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
+                else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                border = Pal.softCardBorder(MaterialTheme.colorScheme),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
+                ) {
+                    YiqiMascot(
+                        mood = if (cancelZone) MascotMood.IDLE else MascotMood.RECORDING,
+                        size = 76.dp,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        if (cancelZone) "松手取消录音" else "%02d:%02d".format(elapsedSec / 60, elapsedSec % 60),
+                        fontSize = if (cancelZone) 16.sp else 24.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (cancelZone) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    if (!cancelZone) {
+                        Waveform(wave, MaterialTheme.colorScheme.primary, Modifier.fillMaxWidth().height(20.dp))
+                    } else {
+                        Text(
+                            "继续松手将丢弃这段语音",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f),
+                        )
+                    }
+                }
+            }
+        }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = input, onValueChange = { input = it },
@@ -340,6 +409,7 @@ private fun IdeaCard(
 ) {
     // SwipeToDismissBox 的 confirmValueChange 只在创建时捕获一次，读最新回调防数据刷新后拿到陈旧条目
     val currentOnDelete by rememberUpdatedState(onDelete)
+    @Suppress("DEPRECATION")
     val dismissState = rememberSwipeToDismissBoxState(confirmValueChange = { value ->
         if (value == SwipeToDismissBoxValue.EndToStart) currentOnDelete()
         false // 不真正滑走：确认删除后由数据刷新移除，取消则弹回
@@ -356,7 +426,7 @@ private fun IdeaCard(
             backgroundContent = {
                 Box(
                     Modifier.fillMaxSize()
-                        .background(Pal.danger, RoundedCornerShape(14.dp)),
+                        .background(Pal.danger, RoundedCornerShape(20.dp)),
                     contentAlignment = Alignment.CenterEnd,
                 ) {
                     Icon(Icons.Filled.Delete, "删除", Modifier.padding(horizontal = 24.dp), tint = Color.White)
@@ -364,10 +434,10 @@ private fun IdeaCard(
             },
         ) {
             Card(
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick = onOpen),
-                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).clickable(onClick = onOpen),
+                shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                border = Pal.softCardBorder(MaterialTheme.colorScheme),
             ) {
                 Column(Modifier.padding(14.dp)) {
                     // 默认录音标题省略，自定义标题仍保留在语音波形上方。
@@ -449,6 +519,6 @@ private fun ideaTime(created: Long): String {
     return when (d.date) {
         today -> "今天 $hm"
         today.minus(DatePeriod(days = 1)) -> "昨天 $hm"
-        else -> "${d.monthNumber}月${d.dayOfMonth}日 $hm"
+        else -> "${d.month.number}月${d.day}日 $hm"
     }
 }

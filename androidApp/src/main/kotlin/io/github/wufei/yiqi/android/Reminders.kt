@@ -148,6 +148,8 @@ object Reminders {
     const val ACTION_TEST_ALARM = "io.github.wufei.yiqi.TEST_ALARM"
     const val PREF_LAST_SCHEDULED = "last_alarm_scheduled"
     const val PREF_LAST_FIRED = "last_alarm_fired"
+    const val PREF_ALARM_STRONG = "alarm_strong"
+    const val PREF_ALARM_DURATION_SEC = "alarm_duration_sec"
     private const val TEST_REQ_CODE = 9999
 }
 
@@ -194,9 +196,13 @@ class AlarmReceiver : BroadcastReceiver() {
             else -> {
                 val id = reminderId(intent) ?: return
                 app.prefs.edit().putLong(Reminders.PREF_LAST_FIRED, System.currentTimeMillis()).apply()
-                runCatching {
-                    ContextCompat.startForegroundService(context, ReminderAlarmService.startIntent(context, id))
-                }.onFailure {
+                if (app.prefs.getBoolean(Reminders.PREF_ALARM_STRONG, true)) {
+                    runCatching {
+                        ContextCompat.startForegroundService(context, ReminderAlarmService.startIntent(context, id))
+                    }.onFailure {
+                        Reminders.post(context, id)
+                    }
+                } else {
                     Reminders.post(context, id)
                 }
             }
@@ -215,6 +221,7 @@ class BootReceiver : BroadcastReceiver() {
             Recurrence.expand(app.db, System.currentTimeMillis())
             Reminders.rescheduleAll(context)
             KeepAliveService.sync(context)
+            ReminderMaintenanceJob.schedule(context)
         }
     }
 }

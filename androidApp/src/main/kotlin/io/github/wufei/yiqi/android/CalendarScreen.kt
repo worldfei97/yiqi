@@ -53,6 +53,7 @@ import kotlinx.datetime.LocalDate
 import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.atTime
 import kotlinx.datetime.minus
+import kotlinx.datetime.number
 import kotlinx.datetime.plus
 import kotlinx.datetime.toInstant
 
@@ -62,7 +63,7 @@ fun CalendarScreen(dataVersion: Int, onBump: () -> Unit, onEdit: (Long, Long?) -
     val app = LocalContext.current.app
     val today = Ui.local(System.currentTimeMillis()).date
     var year by remember { mutableIntStateOf(today.year) }
-    var month by remember { mutableIntStateOf(today.monthNumber) }
+    var month by remember { mutableIntStateOf(today.month.number) }
     var selected by remember { mutableStateOf(today) }
     var mode by remember { mutableIntStateOf(0) } // 0 月 1 周 2 日
 
@@ -87,7 +88,7 @@ fun CalendarScreen(dataVersion: Int, onBump: () -> Unit, onEdit: (Long, Long?) -
                     0 -> "$year 年 $month 月"
                     1 -> {
                         val ws = selected.minus(DatePeriod(days = selected.dayOfWeek.ordinal))
-                        "${ws.monthNumber}月${ws.dayOfMonth}日 起一周"
+                        "${ws.month.number}月${ws.day}日 起一周"
                     }
                     else -> Ui.dateHead(selected.atStartOfDayIn(Ui.zone).toEpochMilliseconds())
                 },
@@ -102,13 +103,35 @@ fun CalendarScreen(dataVersion: Int, onBump: () -> Unit, onEdit: (Long, Long?) -
                 }
             }) { Text("›", fontSize = 20.sp) }
         }
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp)) {
-            listOf(0 to "月", 1 to "周", 2 to "日").forEachIndexed { i, (m, name) ->
-                SegmentedButton(
-                    selected = mode == m,
-                    onClick = { mode = m },
-                    shape = SegmentedButtonDefaults.itemShape(index = i, count = 3),
-                ) { Text(name, fontSize = 13.sp) }
+        androidx.compose.material3.Surface(
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
+            color = MaterialTheme.colorScheme.surface,
+            border = Pal.softCardBorder(MaterialTheme.colorScheme),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                listOf(0 to "月", 1 to "周", 2 to "日").forEach { (m, name) ->
+                    val selectedMode = mode == m
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
+                            .background(if (selectedMode) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                            .clickable { mode = m }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            name,
+                            fontSize = 13.sp,
+                            fontWeight = if (selectedMode) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (selectedMode) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         }
         if (mode == 0) {
@@ -117,89 +140,126 @@ fun CalendarScreen(dataVersion: Int, onBump: () -> Unit, onEdit: (Long, Long?) -
         val cells = remember(year, month) {
             (0 until 42).map { gridStart.plus(DatePeriod(days = it)) }
         }
-        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-            listOf("一", "二", "三", "四", "五", "六", "日").forEach {
-                Text(it, fontSize = 12.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.outline)
-            }
-        }
-        // 6 行网格：日期 + 最多三个圆点 + +N
-        Column(Modifier.fillMaxWidth()) {
-            for (week in 0 until 6) {
-                Row(Modifier.fillMaxWidth().height(54.dp)) {
-                    cells.subList(week * 7, week * 7 + 7).forEach { day ->
-                        val inMonth = day.monthNumber == month
-                        val isSelected = day == selected
-                        val isToday = day == today
-                        val dayTasks = byDay[day].orEmpty().filter { it.done == 0L }
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Top,
-                            modifier = Modifier.weight(1f).fillMaxHeight()
-                                .clickable { selected = day }
-                                .padding(top = 4.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier.size(30.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        when {
-                                            isSelected && isToday -> MaterialTheme.colorScheme.primary
-                                            isSelected -> MaterialTheme.colorScheme.secondaryContainer
-                                            else -> Color.Transparent
-                                        },
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    "${day.dayOfMonth}",
-                                    fontSize = 14.sp,
-                                    fontWeight = if (isToday || isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = when {
-                                        isSelected && isToday -> MaterialTheme.colorScheme.onPrimary
-                                        isSelected -> MaterialTheme.colorScheme.onSecondaryContainer
-                                        isToday -> MaterialTheme.colorScheme.primary
-                                        !inMonth -> MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
-                                        else -> MaterialTheme.colorScheme.onSurface
-                                    },
-                                )
-                            }
-                            Spacer(Modifier.height(3.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-                                dayTasks.take(3).forEach { t ->
-                                    Box(Modifier.size(5.dp).background(dotColor(t), CircleShape))
+        androidx.compose.material3.Surface(
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = Pal.softCardBorder(MaterialTheme.colorScheme),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 10.dp)) {
+                Row(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+                    listOf("一", "二", "三", "四", "五", "六", "日").forEach {
+                        Text(it, fontSize = 12.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.outline)
+                    }
+                }
+                // 6 行网格：日期 + 最多三个圆点 + +N
+                Column(Modifier.fillMaxWidth()) {
+                    for (week in 0 until 6) {
+                        Row(Modifier.fillMaxWidth().height(50.dp)) {
+                            cells.subList(week * 7, week * 7 + 7).forEach { day ->
+                                val inMonth = day.month.number == month
+                                val isSelected = day == selected
+                                val isToday = day == today
+                                val dayTasks = byDay[day].orEmpty().filter { it.done == 0L }
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Top,
+                                    modifier = Modifier.weight(1f).fillMaxHeight()
+                                        .clickable { selected = day }
+                                        .padding(top = 4.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier.size(30.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                when {
+                                                    isSelected && isToday -> MaterialTheme.colorScheme.primary
+                                                    isSelected -> MaterialTheme.colorScheme.secondaryContainer
+                                                    else -> Color.Transparent
+                                                },
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            "${day.day}",
+                                            fontSize = 14.sp,
+                                            fontWeight = if (isToday || isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = when {
+                                                isSelected && isToday -> MaterialTheme.colorScheme.onPrimary
+                                                isSelected -> MaterialTheme.colorScheme.onSecondaryContainer
+                                                isToday -> MaterialTheme.colorScheme.primary
+                                                !inMonth -> MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+                                                else -> MaterialTheme.colorScheme.onSurface
+                                            },
+                                        )
+                                    }
+                                    Spacer(Modifier.height(3.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        dayTasks.take(3).forEach { t ->
+                                            Box(Modifier.size(5.dp).background(dotColor(t), CircleShape))
+                                        }
+                                        if (dayTasks.size > 3) Text("+${dayTasks.size - 3}", fontSize = 10.sp, color = MaterialTheme.colorScheme.outline)
+                                    }
                                 }
-                                if (dayTasks.size > 3) Text("+${dayTasks.size - 3}", fontSize = 10.sp, color = MaterialTheme.colorScheme.outline)
                             }
                         }
                     }
                 }
             }
         }
-        HorizontalDivider(Modifier.padding(top = 4.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
         Text(
             Ui.dateHead(selected.atStartOfDayIn(Ui.zone).toEpochMilliseconds()),
             fontSize = 13.sp, fontWeight = FontWeight.Medium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
         )
         val dayList = byDay[selected].orEmpty().filter { it.done == 0L }
             .sortedWith(compareByDescending<Tasks> { it.priority }.thenBy { it.due!! })
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 84.dp)) {
             items(dayList.size, key = { "cal-${dayList[it]._id}" }) { i ->
                 val t = dayList[i]
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth().clickable { onEdit(t._id, null) }
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                androidx.compose.material3.Surface(
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = Pal.softCardBorder(MaterialTheme.colorScheme),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 ) {
-                    Box(Modifier.size(10.dp).background(dotColor(t), CircleShape))
-                    Spacer(Modifier.width(12.dp))
-                    Text(t.title, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                    Text(Ui.time(t.due!!) + (t.end?.let { " – " + Ui.time(it) } ?: ""), fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().clickable { onEdit(t._id, null) }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                    ) {
+                        Box(Modifier.size(10.dp).background(dotColor(t), CircleShape))
+                        Spacer(Modifier.width(12.dp))
+                        Text(t.title, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
+                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f))
+                                .padding(horizontal = 10.dp, vertical = 3.dp),
+                        ) {
+                            Text(
+                                Ui.time(t.due!!) + (t.end?.let { " – " + Ui.time(it) } ?: ""),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                    }
                 }
             }
             if (dayList.isEmpty()) {
-                item { Text("这一天还没有任务", fontSize = 14.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(24.dp)) }
+                item {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp),
+                    ) {
+                        YiqiMascot(mood = MascotMood.IDLE, size = 64.dp)
+                        Spacer(Modifier.height(8.dp))
+                        Text("这一天还没有任务", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
             }
         }
         }

@@ -1,5 +1,6 @@
 package io.github.wufei.yiqi.android
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -8,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance as relativeLuminance
+import androidx.compose.ui.unit.dp
 
 /** 优先级三档与清单常用色，日历/待办/抽屉共用同一份色表（Pal 的职责）。 */
 object Pal {
@@ -19,6 +21,12 @@ object Pal {
 
     /** 主题模式（0 跟随系统 1 浅色 2 深色），全局响应式——设置后即时生效，不等重组链。 */
     var themeMode by mutableStateOf(0)
+
+    /** 界面动效开关：true 为动态（呼吸/弹性过渡，默认），false 为静态（零循环动画）。 */
+    var dynamicMotion by mutableStateOf(true)
+
+    fun softCardBorder(colors: ColorScheme): BorderStroke =
+        BorderStroke(0.75.dp, colors.outlineVariant.copy(alpha = 0.45f))
 
     /** 强调色八档（蓝/绿/紫/青/橙/玫红/靛蓝/石墨）；优先级三色不随皮肤变（一个颜色一个含义）。 */
     val accentPresets = listOf(
@@ -77,7 +85,7 @@ object Pal {
             error = Color(0xFFFF6B6B),
         )
     } else {
-        val bg = Color(0xFFF7F8FA)
+        val bg = blend(accent, Color(0xFFF6F5FA), 0.035f)
         val surf = Color(0xFFFFFFFF)
         val ink = Color(0xFF141820)
         val container = blend(accent, surf, 0.14f)

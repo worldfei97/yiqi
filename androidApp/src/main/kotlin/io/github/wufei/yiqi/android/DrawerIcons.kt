@@ -10,8 +10,24 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.unit.dp
 
-/** 品牌蓝渐变（与 design/icon.svg / launcher 底色一致）。 */
-val BrandTileBrush = Brush.verticalGradient(listOf(Color(0xFF4F83F2), Color(0xFF3E68DE)))
+/** 品牌图标底色渐变：随当前强调色实时同步（保留白色屋檐与黄色圆点）。 */
+val BrandTileBrush: Brush
+    get() {
+        val base = Pal.accent
+        val top = Color(
+            red = (base.red * 0.88f + 0.12f).coerceIn(0f, 1f),
+            green = (base.green * 0.88f + 0.12f).coerceIn(0f, 1f),
+            blue = (base.blue * 0.88f + 0.12f).coerceIn(0f, 1f),
+            alpha = 1f,
+        )
+        val bottom = Color(
+            red = (base.red * 0.82f).coerceIn(0f, 1f),
+            green = (base.green * 0.82f).coerceIn(0f, 1f),
+            blue = (base.blue * 0.82f).coerceIn(0f, 1f),
+            alpha = 1f,
+        )
+        return Brush.verticalGradient(listOf(top, bottom))
+    }
 
 /** 智能清单图标统一底色，由 Icon 的 tint 替换。 */
 private val SolidColorBlack = SolidColor(Color.Black)

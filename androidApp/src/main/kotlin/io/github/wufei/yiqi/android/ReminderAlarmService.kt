@@ -105,10 +105,11 @@ class ReminderAlarmService : Service() {
             return START_NOT_STICKY
         }
 
-        acquireWakeLock()
+        val durationMs = app.prefs.getInt(Reminders.PREF_ALARM_DURATION_SEC, 60).coerceIn(15, 300) * 1000L
+        acquireWakeLock(durationMs)
         startAlarmSound()
         startAlarmVibration()
-        handler.postDelayed(autoStopRunnable, ALARM_DURATION_MS)
+        handler.postDelayed(autoStopRunnable, durationMs)
         return START_NOT_STICKY
     }
 
@@ -167,13 +168,13 @@ class ReminderAlarmService : Service() {
             .build()
     }
 
-    private fun acquireWakeLock() {
+    private fun acquireWakeLock(durationMs: Long) {
         runCatching {
             wakeLock?.let { if (it.isHeld) it.release() }
             val pm = getSystemService(PowerManager::class.java)
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "yiqi:ReminderAlarmLock").apply {
                 setReferenceCounted(false)
-                acquire(ALARM_DURATION_MS + 5_000L)
+                acquire(durationMs + 5_000L)
             }
         }
     }

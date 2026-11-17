@@ -62,7 +62,6 @@ import androidx.compose.ui.unit.sp
 import io.github.wufei.yiqi.core.QuickAdd
 import io.github.wufei.yiqi.core.Reminds
 import kotlinx.datetime.DatePeriod
-import kotlinx.datetime.Instant
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
@@ -97,7 +96,9 @@ fun EditorSheet(
     var end by remember(existing) { mutableStateOf(existing?.end) }
     var priority by remember(existing) { mutableStateOf(existing?.priority ?: 0L) }
     var listId by remember(existing) { mutableStateOf(existing?.list_id) } // 遗留字段：仅原样保留，不再提供选择
-    var reminders by remember(existing) { mutableStateOf(existing?.let { Reminds.load(app.db, it._id) } ?: emptyList()) }
+    var reminders by remember(existing) {
+        mutableStateOf(existing?.let { Reminds.load(app.db, it._id) } ?: emptyList())
+    }
     var repeatFreq by remember { mutableIntStateOf(0) } // 0 无 1 天 2 周 3 月（间隔固定 1，与旧版 v11 一致）
     val isInstance = existing?.series != null
 
@@ -119,6 +120,7 @@ fun EditorSheet(
     ModalBottomSheet(
         onDismissRequest = onClose,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         containerColor = MaterialTheme.colorScheme.surface,
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
@@ -126,7 +128,7 @@ fun EditorSheet(
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 OutlinedTextField(
                     value = title, onValueChange = { title = it },
-                    modifier = Modifier.fillMaxWidth().focusRequester(titleFocus), shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().focusRequester(titleFocus), shape = RoundedCornerShape(16.dp),
                     label = { Text("待办标题") }, singleLine = true,
                 )
                 val parsed = remember(title, existing) {
@@ -182,22 +184,36 @@ fun EditorSheet(
                         FilterChip(selected = false, onClick = { due = null; end = null }, label = { Text("清除时间") })
                     }
                 }
-                Spacer(Modifier.height(4.dp))
-                EditorRow("开始时间", due?.let { Ui.dateHead(it) + " " + Ui.time(it) } ?: "未设置") {
-                    if (due == null) showDatePick = true else showTimePick = true
-                }
-                EditorRow("结束时间", end?.let { Ui.time(it) } ?: "可选", enabled = due != null) { showEndPick = true }
-                EditorRow("优先级", when (priority) { 2L -> "中"; 3L -> "高"; else -> "无" }) { showPriority = true }
-                if (!isInstance) {
-                    EditorRow("重复", listOf("无", "每天", "每周", "每月")[repeatFreq]) { showRepeat = true }
-                } else {
-                    EditorRow("停止重复", "移除整组未完成实例") {
-                        val now = System.currentTimeMillis()
-                        app.db.yiqi.tasksQueries.softDeleteFutureInstances(now, now, existing!!.series!!)
-                        app.db.yiqi.seriesQueries.tombstoneSeries(now, now, existing.series!!)
-                        reschedule()
-                        onBump()
-                        onClose()
+                Spacer(Modifier.height(6.dp))
+                androidx.compose.material3.Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = Pal.softCardBorder(MaterialTheme.colorScheme),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)) {
+                        val rowDiv = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                        EditorRow("开始时间", due?.let { Ui.dateHead(it) + " " + Ui.time(it) } ?: "未设置") {
+                            if (due == null) showDatePick = true else showTimePick = true
+                        }
+                        HorizontalDivider(color = rowDiv)
+                        EditorRow("结束时间", end?.let { Ui.time(it) } ?: "可选", enabled = due != null) { showEndPick = true }
+                        HorizontalDivider(color = rowDiv)
+                        EditorRow("优先级", when (priority) { 2L -> "中"; 3L -> "高"; else -> "无" }) { showPriority = true }
+                        HorizontalDivider(color = rowDiv)
+                        if (!isInstance) {
+                            EditorRow("重复", listOf("无", "每天", "每周", "每月")[repeatFreq]) { showRepeat = true }
+                        } else {
+                            EditorRow("停止重复", "移除整组未完成实例") {
+                                val seriesId = existing.series ?: return@EditorRow
+                                val now = System.currentTimeMillis()
+                                app.db.yiqi.tasksQueries.softDeleteFutureInstances(now, now, seriesId)
+                                app.db.yiqi.seriesQueries.tombstoneSeries(now, now, seriesId)
+                                reschedule()
+                                onBump()
+                                onClose()
+                            }
+                        }
                     }
                 }
             }
@@ -217,13 +233,17 @@ fun EditorSheet(
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                Button(enabled = title.isNotBlank(), onClick = {
-                    val effectiveReminders = if (due != null) reminders.ifEmpty { listOf(0) } else emptyList()
-                    saveTask(app, existing, title.trim(), priority, due, end, listId, effectiveReminders, repeatFreq)
-                    reschedule()
-                    onBump()
-                    onClose()
-                }) { Text("保存") }
+                Button(
+                    enabled = title.isNotBlank(),
+                    shape = RoundedCornerShape(50),
+                    onClick = {
+                        val effectiveReminders = if (due != null) reminders.ifEmpty { listOf(0) } else emptyList()
+                        saveTask(app, existing, title.trim(), priority, due, end, listId, effectiveReminders, repeatFreq)
+                        reschedule()
+                        onBump()
+                        onClose()
+                    },
+                ) { Text("保存") }
             }
             Spacer(Modifier.height(12.dp))
         }
@@ -238,7 +258,8 @@ fun EditorSheet(
                     val picked = state.selectedDateMillis
                     if (picked != null) {
                         // DatePicker 给的是 UTC 零点，保留已有时分或默认 09:00
-                        val d = Instant.fromEpochMilliseconds(picked).toLocalDateTime(TimeZone.UTC).date
+                        val ld = java.time.Instant.ofEpochMilli(picked).atZone(java.time.ZoneOffset.UTC).toLocalDate()
+                        val d = LocalDate(ld.year, ld.monthValue, ld.dayOfMonth)
                         val base = due?.let { Ui.local(it) }
                         due = d.atTime(base?.hour ?: 9, base?.minute ?: 0).toInstant(Ui.zone).toEpochMilliseconds()
                         if (end != null && end!! <= due!!) end = null

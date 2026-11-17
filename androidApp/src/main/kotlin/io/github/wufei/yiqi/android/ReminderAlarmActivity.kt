@@ -172,21 +172,8 @@ private fun AlarmScreen(
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Spacer(Modifier.height(24.dp))
-                Box(
-                    modifier = Modifier
-                        .size(88.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Notifications,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(44.dp),
-                    )
-                }
-                Spacer(Modifier.height(20.dp))
+                YiqiMascot(mood = MascotMood.ALARM, size = 104.dp)
+                Spacer(Modifier.height(16.dp))
                 Text(
                     text = "意栖 · 待办提醒",
                     style = MaterialTheme.typography.titleMedium,

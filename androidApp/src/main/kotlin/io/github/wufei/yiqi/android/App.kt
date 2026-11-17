@@ -53,6 +53,7 @@ class App : Application() {
         )
         Recurrence.expand(db, System.currentTimeMillis())
         Reminders.rescheduleAll(this)
+        ReminderMaintenanceJob.schedule(this)
         // 每日维护：补未来实例（旧版 Recurrence 自闹钟的等价物）
         val am = getSystemService(AlarmManager::class.java)
         val pi = PendingIntent.getBroadcast(

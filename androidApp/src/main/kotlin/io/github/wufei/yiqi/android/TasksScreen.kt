@@ -22,12 +22,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -59,6 +59,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.LaunchedEffect
@@ -67,11 +68,9 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
-import kotlinx.datetime.Instant
-import kotlinx.datetime.TimeZone
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.atTime
 import kotlinx.datetime.toInstant
-import kotlinx.datetime.toLocalDateTime
 import io.github.wufei.yiqi.core.TaskGrouper
 import io.github.wufei.yiqi.db.Tasks
 
@@ -149,7 +148,7 @@ fun TasksScreen(
             if (!selecting) {
                 FloatingActionButton(
                     onClick = { onEdit(-1L, null, null) },
-                    shape = RoundedCornerShape(16.dp),
+                    shape = CircleShape,
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                 ) { Icon(Icons.Filled.Add, "新建待办") }
@@ -168,7 +167,7 @@ fun TasksScreen(
                         Icon(if (searchOpen) Icons.Filled.Close else Icons.Filled.Search, "搜索")
                     }
                     IconButton(onClick = { calendarMode = !calendarMode; selected = setOf() }) {
-                        Icon(if (calendarMode) Icons.Filled.List else Icons.Filled.DateRange, if (calendarMode) "列表视图" else "日历视图")
+                        Icon(if (calendarMode) Icons.AutoMirrored.Filled.List else Icons.Filled.DateRange, if (calendarMode) "列表视图" else "日历视图")
                     }
                 },
             )
@@ -181,7 +180,12 @@ fun TasksScreen(
                 OutlinedTextField(
                     value = query, onValueChange = { query = it },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(24.dp),
+                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surface,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                    ),
                     placeholder = { Text("输入关键词开始搜索") }, singleLine = true,
                     trailingIcon = {
                         if (query.isNotEmpty()) {
@@ -201,9 +205,11 @@ fun TasksScreen(
             if (!searchOpen && groups.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(IcDone, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                        YiqiMascot(mood = MascotMood.HAPPY, size = 88.dp)
                         Spacer(Modifier.height(10.dp))
-                        Text("暂无待办", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("暂无待办", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
+                        Spacer(Modifier.height(4.dp))
+                        Text("轻点右下角 + 添加新计划", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             } else {
@@ -267,7 +273,8 @@ fun TasksScreen(
             confirmButton = {
                 TextButton(onClick = {
                     state.selectedDateMillis?.let { millis ->
-                        val date = Instant.fromEpochMilliseconds(millis).toLocalDateTime(TimeZone.UTC).date
+                        val ld = java.time.Instant.ofEpochMilli(millis).atZone(java.time.ZoneOffset.UTC).toLocalDate()
+                        val date = LocalDate(ld.year, ld.monthValue, ld.dayOfMonth)
                         val now = System.currentTimeMillis()
                         selected.forEach { id ->
                             val t = all.firstOrNull { it._id == id } ?: return@forEach
@@ -305,6 +312,7 @@ private fun TaskRow(
     val done = t.done != 0L
     // SwipeToDismissBox 的 confirmValueChange 只在创建时捕获一次，读最新回调防数据刷新后拿到陈旧条目
     val currentOnDelete by rememberUpdatedState(onDelete)
+    @Suppress("DEPRECATION")
     val dismissState = rememberSwipeToDismissBoxState(confirmValueChange = { value ->
         if (value == SwipeToDismissBoxValue.EndToStart) currentOnDelete()
         false // 不真正滑走：确认删除后由数据刷新移除，取消则弹回
@@ -316,56 +324,77 @@ private fun TaskRow(
         enableDismissFromEndToStart = !selecting,
         backgroundContent = {
             Box(
-                Modifier.fillMaxSize().padding(horizontal = 12.dp)
-                    .background(Pal.danger, RoundedCornerShape(12.dp)),
+                Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 4.dp)
+                    .background(Pal.danger, RoundedCornerShape(18.dp)),
                 contentAlignment = Alignment.CenterEnd,
             ) {
                 Icon(Icons.Filled.Delete, "删除", Modifier.padding(horizontal = 20.dp), tint = Color.White)
             }
         },
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth()
-                .combinedClickable(
-                    onClick = { if (selecting) onToggle() else onEdit(t._id, null, null) },
-                    onLongClick = { onToggle() },
-                )
-                .heightIn(min = 52.dp)
-                // 内容行必须不透明，否则 SwipeToDismissBox 的红色删除背景会透出来（行内容不再是卡片）
-                .background(MaterialTheme.colorScheme.background)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+        androidx.compose.material3.Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = Pal.softCardBorder(MaterialTheme.colorScheme),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
         ) {
-            if (selecting) {
-                Checkbox(isSelected, onCheckedChange = { onToggle() })
-                Spacer(Modifier.width(8.dp))
-            } else {
-                val ring = if (done) MaterialTheme.colorScheme.primary else Pal.priorityRing(t.priority, dark)
-                Box(
-                    Modifier.size(22.dp)
-                        .background(if (done) MaterialTheme.colorScheme.primary else Color.Transparent, CircleShape)
-                        .border(if (t.priority == 3L && !done) 2.5.dp else 1.8.dp, ring, CircleShape)
-                        .clickable { onToggleDone() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (done) Icon(Icons.Filled.Check, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onPrimary)
-                }
-                Spacer(Modifier.width(14.dp))
-            }
-            Column(Modifier.weight(1f)) {
-                Text(
-                    t.title, style = MaterialTheme.typography.bodyLarge,
-                    textDecoration = if (done) TextDecoration.LineThrough else null,
-                    color = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                )
-                if (t.due != null && !done) {
-                    val overdue = t.due!! < System.currentTimeMillis()
-                    Text(
-                        Ui.dueTag(t.due!!) + if (t.end != null) " – " + Ui.time(t.end!!) else "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (overdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 3.dp),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+                    .combinedClickable(
+                        onClick = { if (selecting) onToggle() else onEdit(t._id, null, null) },
+                        onLongClick = { onToggle() },
                     )
+                    .heightIn(min = 56.dp)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+            ) {
+                if (selecting) {
+                    Checkbox(isSelected, onCheckedChange = { onToggle() })
+                    Spacer(Modifier.width(8.dp))
+                } else {
+                    val ring = if (done) MaterialTheme.colorScheme.primary else Pal.priorityRing(t.priority, dark)
+                    Box(
+                        Modifier.size(22.dp)
+                            .background(if (done) MaterialTheme.colorScheme.primary else Color.Transparent, CircleShape)
+                            .border(if (t.priority == 3L && !done) 2.5.dp else 1.8.dp, ring, CircleShape)
+                            .clickable { onToggleDone() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (done) Icon(Icons.Filled.Check, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onPrimary)
+                    }
+                    Spacer(Modifier.width(14.dp))
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        t.title, style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = if (done) FontWeight.Normal else FontWeight.Medium,
+                        textDecoration = if (done) TextDecoration.LineThrough else null,
+                        color = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (t.due != null && !done) {
+                        val overdue = t.due!! < System.currentTimeMillis()
+                        val pillBg = if (overdue) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                        else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        val pillFg = if (overdue) MaterialTheme.colorScheme.onErrorContainer
+                        else MaterialTheme.colorScheme.onPrimaryContainer
+                        Box(
+                            modifier = Modifier.padding(top = 6.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(pillBg)
+                                .padding(horizontal = 10.dp, vertical = 3.dp),
+                        ) {
+                            Text(
+                                Ui.dueTag(t.due!!) + if (t.end != null) " – " + Ui.time(t.end!!) else "",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = pillFg,
+                            )
+                        }
+                    }
+                }
+                if (t.priority > 0L && !done) {
+                    Spacer(Modifier.width(8.dp))
+                    Box(Modifier.size(8.dp).background(Pal.priority(t.priority), CircleShape))
                 }
             }
         }
