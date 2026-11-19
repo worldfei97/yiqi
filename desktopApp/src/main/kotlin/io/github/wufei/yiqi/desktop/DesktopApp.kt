@@ -1,6 +1,7 @@
 package io.github.wufei.yiqi.desktop
 
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
@@ -8,8 +9,6 @@ import com.sun.jna.platform.win32.Advapi32Util
 import com.sun.jna.platform.win32.User32
 import com.sun.jna.platform.win32.WinReg
 import com.sun.jna.platform.win32.WinUser
-import dorkbox.systemTray.MenuItem
-import dorkbox.systemTray.SystemTray
 import io.github.wufei.yiqi.core.Recurrence
 import io.github.wufei.yiqi.core.ReminderScanner
 import io.github.wufei.yiqi.db.Db
@@ -20,8 +19,15 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import java.awt.Desktop
+import java.awt.GraphicsEnvironment
+import java.awt.MouseInfo
+import java.awt.SystemTray
 import java.awt.Toolkit
+import java.awt.TrayIcon
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
 import java.awt.image.BufferedImage
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -58,6 +64,12 @@ data class SavedWindowBounds(
     val maximized: Boolean,
 )
 
+data class TrayMenuAnchor(
+    val x: Int,
+    val y: Int,
+    val seq: Long,
+)
+
 /**
  * 桌面端应用单例：库（%APPDATA%/yiqi/tasks.db）、单实例互斥、托盘常驻、
  * ScheduledExecutor 提醒巡检与桌面强提醒弹窗、偏好 Properties、窗口状态记忆。
@@ -79,11 +91,17 @@ object DesktopApp {
     /** 右下角柔彩 Toast 浮窗状态（替代丑陋的 dorkbox Notify）。 */
     val activeToast = mutableStateOf<ReminderAlert?>(null)
 
+    /** 托盘右键自绘浮层菜单锚点（仅含「退出」，跟随主题圆角渲染）。 */
+    val trayMenuAnchor = mutableStateOf<TrayMenuAnchor?>(null)
+
     private val scheduler = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "yiqi-reminders") }
     private val fired = ConcurrentHashMap<Long, Long>()
     private val prefs = Properties()
     private var lockChannel: FileChannel? = null
     private var lock: FileLock? = null
+    @Volatile private var trayIcon: TrayIcon? = null
+    @Volatile private var lastTrayOpenMs: Long = 0L
+    @Volatile private var trayMenuSeq: Long = 0L
     @Volatile private var alarmRingFuture: ScheduledFuture<*>? = null
     @Volatile private var alarmStopFuture: ScheduledFuture<*>? = null
     @Volatile private var lastExpandDay: LocalDate = LocalDate.now()
@@ -100,15 +118,21 @@ object DesktopApp {
         val acquired = runCatching { ch.tryLock() }.getOrNull()
         if (acquired == null) {
             runCatching { ch.close() }
-            val port = runCatching { portFile.readText().trim().toInt() }.getOrNull()
-            if (port != null) {
-                runCatching {
-                    Socket(InetAddress.getLoopbackAddress(), port).use { s ->
-                        s.soTimeout = 1000
-                        s.getOutputStream().write("SHOW\n".toByteArray(Charsets.UTF_8))
-                        s.getOutputStream().flush()
-                    }
+            // 重试一次，兼容首个实例刚抢到锁还在写 instance.port 的窗口期；等服务端回 OK 再关连接，避免 Windows 回环 RST 吞掉 SHOW
+            for (attempt in 0 until 2) {
+                val port = runCatching { portFile.readText().trim().toInt() }.getOrNull()
+                if (port != null && port in 1..65535) {
+                    val sent = runCatching {
+                        Socket(InetAddress.getLoopbackAddress(), port).use { s ->
+                            s.soTimeout = 1500
+                            s.getOutputStream().write("SHOW\n".toByteArray(Charsets.UTF_8))
+                            s.getOutputStream().flush()
+                            s.getInputStream().bufferedReader(Charsets.UTF_8).readLine() == "OK"
+                        }
+                    }.getOrDefault(false)
+                    if (sent) break
                 }
+                if (attempt == 0) runCatching { Thread.sleep(150) }
             }
             return false
         }
@@ -121,8 +145,15 @@ object DesktopApp {
                 while (!server.isClosed) {
                     runCatching {
                         server.accept().use { client ->
-                            val cmd = client.getInputStream().bufferedReader().readLine()
-                            if (cmd == "SHOW") SwingUtilities.invokeLater { showWindow() }
+                            client.soTimeout = 1500
+                            val cmd = client.getInputStream().bufferedReader(Charsets.UTF_8).readLine()
+                            if (cmd == "SHOW") {
+                                SwingUtilities.invokeLater { showWindow() }
+                                runCatching {
+                                    client.getOutputStream().write("OK\n".toByteArray(Charsets.UTF_8))
+                                    client.getOutputStream().flush()
+                                }
+                            }
                         }
                     }
                 }
@@ -205,17 +236,32 @@ object DesktopApp {
     fun prefWindowBounds(): SavedWindowBounds {
         val w = (prefs.getProperty("win_w")?.toIntOrNull() ?: 1080).coerceIn(760, 3840)
         val h = (prefs.getProperty("win_h")?.toIntOrNull() ?: 720).coerceIn(520, 2160)
-        val x = prefs.getProperty("win_x")?.toIntOrNull()
-        val y = prefs.getProperty("win_y")?.toIntOrNull()
+        val rawX = prefs.getProperty("win_x")?.toIntOrNull()
+        val rawY = prefs.getProperty("win_y")?.toIntOrNull()
+        val validPos = if (rawX != null && rawY != null && isBoundsOnAnyScreen(rawX, rawY, w, h)) rawX to rawY else null
         val max = prefs.getProperty("win_max", "false").toBoolean()
-        return SavedWindowBounds(x, y, w, h, max)
+        return SavedWindowBounds(validPos?.first, validPos?.second, w, h, max)
+    }
+
+    private fun isBoundsOnAnyScreen(x: Int, y: Int, w: Int, h: Int): Boolean {
+        if (x < -10_000 || y < -10_000) return false
+        return runCatching {
+            val ge = GraphicsEnvironment.getLocalGraphicsEnvironment()
+            ge.screenDevices.any { dev ->
+                val b = dev.defaultConfiguration.bounds
+                x + w > b.x + 80 && x < b.x + b.width - 80 &&
+                    y + h > b.y + 80 && y < b.y + b.height - 80
+            }
+        }.getOrDefault(true)
     }
 
     @Synchronized
     fun saveWindowBounds(x: Int?, y: Int?, width: Int, height: Int, maximized: Boolean) {
         if (!maximized) {
-            if (x != null) prefs.setProperty("win_x", x.toString())
-            if (y != null) prefs.setProperty("win_y", y.toString())
+            if (x != null && y != null && x > -10_000 && y > -10_000) {
+                prefs.setProperty("win_x", x.toString())
+                prefs.setProperty("win_y", y.toString())
+            }
             prefs.setProperty("win_w", width.coerceIn(760, 3840).toString())
             prefs.setProperty("win_h", height.coerceIn(520, 2160).toString())
         }
@@ -411,32 +457,81 @@ object DesktopApp {
         }
     }
 
-    private fun startTray() {
-        val iconFile = File(dataDir, "tray.png")
+    private fun loadTrayImage(): BufferedImage {
         val resBytes = runCatching {
-            DesktopApp::class.java.classLoader.getResourceAsStream("icon/tray-32.png")?.use { it.readBytes() }
+            DesktopApp::class.java.classLoader.getResourceAsStream("icon/icon-64.png")?.use { it.readBytes() }
+                ?: DesktopApp::class.java.classLoader.getResourceAsStream("icon/tray-32.png")?.use { it.readBytes() }
         }.getOrNull()
         if (resBytes != null) {
-            iconFile.writeBytes(resBytes)
-        } else {
-            val img = BufferedImage(32, 32, BufferedImage.TYPE_INT_ARGB)
-            val g = img.createGraphics()
-            g.setColor(java.awt.Color(0x47, 0x78, 0xE8))
+            runCatching { ImageIO.read(ByteArrayInputStream(resBytes)) }.getOrNull()?.let { return it }
+        }
+        return BufferedImage(32, 32, BufferedImage.TYPE_INT_ARGB).apply {
+            val g = createGraphics()
+            g.color = java.awt.Color(0x47, 0x78, 0xE8)
             g.fillOval(4, 4, 24, 24)
-            g.setColor(java.awt.Color.WHITE)
+            g.color = java.awt.Color.WHITE
             g.fillOval(13, 13, 6, 6)
             g.dispose()
-            ImageIO.write(img, "png", iconFile)
         }
-        val tray = SystemTray.get()
-        tray.setImage(iconFile.absolutePath)
-        tray.setTooltip("意栖 · 想法有落脚处")
-        tray.menu.add(MenuItem("显示主窗口") { SwingUtilities.invokeLater { showWindow() } })
-        tray.menu.add(MenuItem("快速记想法 (Ctrl+Alt+Y)") { SwingUtilities.invokeLater { onHotkey() } })
-        tray.menu.add(MenuItem("退出") {
-            tray.shutdown()
-            exitProcess(0)
-        })
+    }
+
+    private fun triggerShowFromTray() {
+        dismissTrayMenu()
+        val now = System.currentTimeMillis()
+        if (now - lastTrayOpenMs < 250L) return
+        lastTrayOpenMs = now
+        SwingUtilities.invokeLater { showWindow() }
+    }
+
+    fun dismissTrayMenu() {
+        SwingUtilities.invokeLater {
+            Snapshot.withMutableSnapshot {
+                trayMenuAnchor.value = null
+            }
+        }
+    }
+
+    fun exitApp() {
+        removeTrayIcon()
+        runCatching { lock?.release() }
+        runCatching { lockChannel?.close() }
+        exitProcess(0)
+    }
+
+    private fun removeTrayIcon() {
+        val icon = trayIcon ?: return
+        trayIcon = null
+        runCatching { SystemTray.getSystemTray().remove(icon) }
+    }
+
+    private fun startTray() {
+        if (!SystemTray.isSupported()) return
+        val icon = TrayIcon(loadTrayImage(), "意栖 · 想法有落脚处").apply {
+            isImageAutoSize = true
+            // 左键单击或双击托盘图标直接唤起主窗口；右键弹 Windows 11 风格自绘菜单（仅「退出」）
+            addActionListener { triggerShowFromTray() }
+            addMouseListener(object : MouseAdapter() {
+                override fun mouseReleased(e: MouseEvent) {
+                    when {
+                        e.button == MouseEvent.BUTTON3 || e.isPopupTrigger -> {
+                            val pt = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull() ?: e.locationOnScreen
+                            val nextSeq = ++trayMenuSeq
+                            SwingUtilities.invokeLater {
+                                Snapshot.withMutableSnapshot {
+                                    trayMenuAnchor.value = TrayMenuAnchor(pt.x, pt.y, nextSeq)
+                                }
+                            }
+                        }
+                        e.button == MouseEvent.BUTTON1 -> triggerShowFromTray()
+                    }
+                }
+            })
+        }
+        runCatching {
+            SystemTray.getSystemTray().add(icon)
+            trayIcon = icon
+            Runtime.getRuntime().addShutdownHook(Thread { removeTrayIcon() })
+        }
     }
 
     private fun startHotkey() {

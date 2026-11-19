@@ -45,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -76,6 +77,10 @@ import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import com.sun.jna.Native
+import com.sun.jna.platform.win32.User32
+import com.sun.jna.platform.win32.WinDef
+import com.sun.jna.platform.win32.WinUser
 import io.github.wufei.yiqi.core.TaskGrouper
 import io.github.wufei.yiqi.db.Lists
 import io.github.wufei.yiqi.db.Notes
@@ -85,6 +90,7 @@ import kotlinx.datetime.number
 import kotlinx.datetime.toLocalDateTime
 import java.awt.Frame
 import java.awt.Window as AwtWindow
+import javax.swing.SwingUtilities
 import kotlin.system.exitProcess
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
@@ -114,12 +120,38 @@ fun dateHead(millis: Long): String {
 
 private fun bringToFront(w: AwtWindow) {
     val frame = w as? Frame
-    if (frame != null && (frame.extendedState and Frame.ICONIFIED) != 0) {
+    val wasIconified = frame != null && (frame.extendedState and Frame.ICONIFIED) != 0
+    if (frame != null && wasIconified) {
         frame.extendedState = frame.extendedState and Frame.ICONIFIED.inv()
     }
-    w.isVisible = true
-    w.toFront()
-    w.requestFocus()
+    if (!w.isVisible) {
+        w.isVisible = true
+    }
+    // 突破 Windows 前台锁：先用 Win32 ShowWindow/SetForegroundWindow 激活，
+    // 再瞬态置顶拉到最前并立即恢复，确保从托盘/快捷方式/热键唤起时必出现在最前层。
+    if (w.isDisplayable) {
+        runCatching {
+            val ptr = Native.getComponentPointer(w)
+            if (ptr != null) {
+                val hwnd = WinDef.HWND(ptr)
+                User32.INSTANCE.ShowWindow(hwnd, if (wasIconified) WinUser.SW_RESTORE else WinUser.SW_SHOW)
+                User32.INSTANCE.SetForegroundWindow(hwnd)
+            }
+        }
+    }
+    val prevTop = w.isAlwaysOnTop
+    runCatching {
+        w.isAlwaysOnTop = true
+        w.toFront()
+        w.requestFocus()
+    }
+    SwingUtilities.invokeLater {
+        runCatching {
+            w.isAlwaysOnTop = prevTop
+            w.toFront()
+            w.requestFocus()
+        }
+    }
 }
 
 fun main() {
@@ -127,6 +159,7 @@ fun main() {
     application {
         remember { DesktopApp.init() }
         var visible by remember { mutableStateOf(true) }
+        var showRequestSeq by remember { mutableStateOf(0L) }
         var showGlobalSearch by remember { mutableStateOf(false) }
         val windowIcon = remember { loadWindowIcon() }
         val searchFocus = remember { FocusRequester() }
@@ -137,9 +170,11 @@ fun main() {
             size = DpSize(saved.width.dp, saved.height.dp),
         )
 
-        // 窗口大小、位置与最大化状态防抖持久化
-        LaunchedEffect(windowState.size, windowState.position, windowState.placement) {
+        // 窗口大小、位置与最大化状态防抖持久化（隐藏进托盘或最小化时不覆盖有效坐标）
+        LaunchedEffect(visible, windowState.isMinimized, windowState.size, windowState.position, windowState.placement) {
+            if (!visible || windowState.isMinimized) return@LaunchedEffect
             delay(400)
+            if (!visible || windowState.isMinimized) return@LaunchedEffect
             val max = windowState.placement == WindowPlacement.Maximized
             val pos = windowState.position
             val x = if (pos is WindowPosition.Absolute) pos.x.value.toInt() else null
@@ -182,14 +217,25 @@ fun main() {
                 } else false
             },
         ) {
-            DesktopApp.showWindow = {
-                visible = true
+            fun reopenWindow() {
+                Snapshot.withMutableSnapshot {
+                    windowState.isMinimized = false
+                    visible = true
+                    showRequestSeq += 1
+                }
                 bringToFront(window)
             }
+            DesktopApp.showWindow = ::reopenWindow
             DesktopApp.onHotkey = {
-                visible = true
-                bringToFront(window)
-                DesktopApp.quickAddSignal.value = DesktopApp.quickAddSignal.value + 1
+                reopenWindow()
+                Snapshot.withMutableSnapshot {
+                    DesktopApp.quickAddSignal.value = DesktopApp.quickAddSignal.value + 1
+                }
+            }
+            LaunchedEffect(showRequestSeq) {
+                if (showRequestSeq > 0L) {
+                    bringToFront(window)
+                }
             }
             MaterialTheme(colorScheme = Pal.colorScheme(dark)) {
                 DissolveOverlayHost {
@@ -227,6 +273,11 @@ fun main() {
         // 右下角柔彩 Toast 浮窗（关闭强提醒时显示，自绘跟随主题，替代丑陋的 dorkbox Notify）
         DesktopApp.activeToast.value?.let { toast ->
             DesktopToastWindow(toast, dark)
+        }
+
+        // 托盘右键自绘菜单（Windows 11 圆角风格，仅「退出」）
+        DesktopApp.trayMenuAnchor.value?.let { anchor ->
+            DesktopTrayMenuWindow(anchor, dark)
         }
     }
 }

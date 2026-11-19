@@ -51,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -232,11 +233,37 @@ fun SettingsPane() {
                         })
                     }
                     HorizontalDivider(color = divColor)
-                    Text(
-                        "键盘快捷键：Ctrl+Alt+Y 快速记想法  ·  Ctrl+K 跨三域全局搜索  ·  Ctrl+F 页内搜索  ·  Ctrl+V 粘贴截图/文件  ·  Ctrl+Enter 保存",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.outline,
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("键盘快捷键", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        listOf(
+                            "快速记想法（全局可用）" to "Ctrl + Alt + Y",
+                            "跨三域全局搜索" to "Ctrl + K",
+                            "当前页搜索" to "Ctrl + F",
+                            "记事粘贴截图或文件" to "Ctrl + V",
+                            "弹窗快速保存" to "Ctrl + Enter",
+                        ).forEach { (action, keys) ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp),
+                            ) {
+                                Text(action, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                                Surface(
+                                    shape = RoundedCornerShape(7.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    border = Pal.softCardBorder(MaterialTheme.colorScheme),
+                                ) {
+                                    Text(
+                                        keys,
+                                        fontSize = 11.5.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

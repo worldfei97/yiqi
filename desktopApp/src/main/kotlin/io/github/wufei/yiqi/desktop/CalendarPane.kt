@@ -420,20 +420,24 @@ private fun TimelineGrid(tasksByDate: List<List<Tasks>>, modifier: Modifier, onE
         ?.takeIf { it < DAY_MINUTES }
     LaunchedEffect(tasksByDate, pxPerMin) {
         val first = earliest ?: 8 * 60
-        scroll.scrollTo(((first - 45).coerceAtLeast(0) * pxPerMin).toInt())
+        // 向下对齐到整点（如 07:00），避免开场顶部小时标签被裁剪一半
+        val startHour = ((first / 60) - 1).coerceAtLeast(0)
+        scroll.scrollTo((startHour * 60 * pxPerMin).toInt())
     }
     val singleDay = tasksByDate.size == 1
     val scheme = MaterialTheme.colorScheme
-    val grid = scheme.outlineVariant.copy(alpha = 0.6f)
+    val grid = scheme.outlineVariant.copy(alpha = 0.85f)
+    val hourTextColor = scheme.onSurface.copy(alpha = 0.72f)
     Box(modifier.fillMaxWidth().verticalScroll(scroll)) {
         Column(Modifier.fillMaxWidth()) {
             repeat(24) { hour ->
                 Row(Modifier.fillMaxWidth().height(timelineHourHeight)) {
                     Text(
                         "%02d:00".format(hour),
-                        fontSize = 11.sp,
-                        color = scheme.onSurfaceVariant,
-                        modifier = Modifier.width(timeGutter).padding(start = 4.dp),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = hourTextColor,
+                        modifier = Modifier.width(timeGutter).padding(start = 4.dp, top = 2.dp),
                     )
                     HorizontalDivider(color = grid)
                 }

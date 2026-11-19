@@ -6,8 +6,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,6 +33,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -80,6 +83,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -91,9 +95,12 @@ import io.github.wufei.yiqi.core.TaskGrouper
 import io.github.wufei.yiqi.db.Tasks
 import kotlinx.coroutines.delay
 import kotlinx.datetime.DatePeriod
+import kotlinx.datetime.DayOfWeek
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.atTime
+import kotlinx.datetime.number
 import kotlinx.datetime.plus
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
@@ -258,9 +265,9 @@ fun TasksPane(
             }
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
 
-        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             groups.forEach { (name, rows) ->
                 val defaultCollapsed = (name == "已完成" && listKey != "done")
                 val collapsed = collapsedGroups[name] ?: defaultCollapsed
@@ -406,8 +413,27 @@ private fun TaskRow(
     val done = t.done != 0L
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val focused by interaction.collectIsFocusedAsState()
     var menuOpen by remember { mutableStateOf(false) }
     var menuOffset by remember { mutableStateOf(DpOffset.Zero) }
+    val nowMs = System.currentTimeMillis()
+    val todayDate = remember(nowMs / 60_000L) { local(nowMs).date }
+    val isOverdue = !done && t.due != null && t.due!! < nowMs
+    val isToday = t.due != null && local(t.due!!).date == todayDate
+    val isTomorrow = t.due != null && local(t.due!!).date == todayDate.plus(DatePeriod(days = 1))
+    val dueLabel = remember(t.due, t.end, done, todayDate) {
+        val d = t.due ?: return@remember ""
+        val dayPrefix = when {
+            isToday -> "今天"
+            isTomorrow -> "明天"
+            else -> {
+                val l = local(d)
+                "${l.month.number}月${l.day}日"
+            }
+        }
+        val range = timeOf(d) + (t.end?.let { "–" + timeOf(it) } ?: "")
+        "$dayPrefix $range"
+    }
 
     fun toggleDone() {
         val now = System.currentTimeMillis()
@@ -440,6 +466,7 @@ private fun TaskRow(
         Surface(
             modifier = Modifier.fillMaxWidth()
                 .hoverable(interaction)
+                .focusable(interactionSource = interaction)
                 .pointerInput(t._id) {
                     awaitPointerEventScope {
                         while (true) {
@@ -454,50 +481,104 @@ private fun TaskRow(
                         }
                     }
                 },
-            shape = RoundedCornerShape(16.dp),
-            color = if (selected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f) else MaterialTheme.colorScheme.surface,
-            border = if (hovered && !selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)) else Pal.softCardBorder(MaterialTheme.colorScheme),
+            shape = RoundedCornerShape(12.dp),
+            color = when {
+                selected -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+                hovered -> MaterialTheme.colorScheme.surfaceContainerLow
+                else -> MaterialTheme.colorScheme.surface
+            },
+            border = if ((hovered || focused) && !selected) {
+                BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+            } else {
+                Pal.softCardBorder(MaterialTheme.colorScheme)
+            },
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
-                    .clickable { if (selectingMode) onToggleSelect() else onEdit(t._id, null) }
-                    .padding(vertical = 10.dp, horizontal = 12.dp),
+                    .clickable(interactionSource = interaction, indication = null) {
+                        if (selectingMode) onToggleSelect() else onEdit(t._id, null)
+                    }
+                    .padding(vertical = 8.dp, horizontal = 12.dp),
             ) {
                 if (selectingMode) {
-                    Checkbox(checked = selected, onCheckedChange = { onToggleSelect() })
+                    Checkbox(checked = selected, onCheckedChange = { onToggleSelect() }, modifier = Modifier.size(20.dp))
                 } else {
                     Box(
-                        Modifier.size(20.dp)
+                        Modifier.size(19.dp)
                             .background(if (done) Pal.accent else Color.Transparent, CircleShape)
                             .border(if (t.priority == 3L) 2.5.dp else 2.dp, if (done) Pal.accent else Pal.priorityRing(t.priority, dark), CircleShape)
                             .clickable { toggleDone() },
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (done) Icon(Icons.Filled.Check, null, Modifier.size(14.dp), tint = Color.White)
+                        if (done) Icon(Icons.Filled.Check, null, Modifier.size(13.dp), tint = Color.White)
                     }
                 }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        t.title,
-                        fontSize = 15.sp,
-                        textDecoration = if (done) TextDecoration.LineThrough else null,
-                        color = if (done) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
-                    )
-                    val sub = buildList {
-                        if (t.due != null && !done) {
-                            add(dateHead(t.due!!) + " " + timeOf(t.due!!) + (t.end?.let { " – " + timeOf(it) } ?: ""))
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    t.title,
+                    fontSize = 14.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textDecoration = if (done) TextDecoration.LineThrough else null,
+                    color = if (done) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(10.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (!done && t.priority >= 2L) {
+                        val pColor = Pal.priorityRing(t.priority, dark)
+                        Box(
+                            Modifier.clip(RoundedCornerShape(6.dp))
+                                .background(pColor.copy(alpha = if (dark) 0.2f else 0.12f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                if (t.priority == 3L) "高" else "中",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = pColor,
+                            )
                         }
-                        if (t.series != null) add("重复")
-                    }.joinToString(" · ")
-                    if (sub.isNotEmpty()) {
-                        Text(sub, fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                     }
-                }
-                if (!selectingMode) {
-                    IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Filled.Delete, "删除", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+                    if (t.series != null) {
+                        Box(
+                            Modifier.clip(RoundedCornerShape(6.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text("重复", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    if (dueLabel.isNotEmpty() && !done) {
+                        Text(
+                            dueLabel,
+                            fontSize = 12.sp,
+                            fontWeight = if (isOverdue || isToday) FontWeight.Medium else FontWeight.Normal,
+                            color = when {
+                                isOverdue -> Pal.danger
+                                isToday -> Pal.accent
+                                else -> MaterialTheme.colorScheme.outline
+                            },
+                        )
+                    }
+                    if (!selectingMode) {
+                        // 固定占位避免悬停显隐引起右侧时间跳动；仅悬停/聚焦/右键菜单打开时露出删除按钮，减少误点
+                        Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
+                            if (hovered || focused || menuOpen) {
+                                IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
+                                    Icon(
+                                        Icons.Filled.Delete,
+                                        "删除",
+                                        modifier = Modifier.size(15.dp),
+                                        tint = MaterialTheme.colorScheme.outline,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -543,13 +624,56 @@ fun EditorDialog(
     var endPick by remember { mutableStateOf(false) }
     var showPriority by remember { mutableStateOf(false) }
     var showRepeat by remember { mutableStateOf(false) }
+    val titleFocus = remember { FocusRequester() }
+    val existingReminders = remember(existing) {
+        existing?.let { Reminds.load(db, it._id) }.orEmpty()
+    }
+    LaunchedEffect(Unit) {
+        delay(50)
+        runCatching { titleFocus.requestFocus() }
+    }
+
+    val nowLocal = remember { local(System.currentTimeMillis()) }
+    val todayDate = nowLocal.date
+    val tomorrowDate = remember(todayDate) { todayDate.plus(DatePeriod(days = 1)) }
+    val weekendDate = remember(todayDate) {
+        when (todayDate.dayOfWeek) {
+            DayOfWeek.SATURDAY -> todayDate.plus(DatePeriod(days = 1)) // 周六点“本周末”选周日
+            DayOfWeek.SUNDAY -> todayDate.plus(DatePeriod(days = 6)) // 周日点“本周末”选下周六
+            else -> todayDate.plus(DatePeriod(days = DayOfWeek.SATURDAY.ordinal - todayDate.dayOfWeek.ordinal))
+        }
+    }
+
+    fun applyQuickDate(target: LocalDate, isTodayChip: Boolean) {
+        val prevTime = due?.let { local(it) }
+        val hour: Int
+        val minute: Int
+        if (prevTime != null) {
+            hour = prevTime.hour
+            minute = prevTime.minute
+        } else if (isTodayChip) {
+            val nowNow = local(System.currentTimeMillis())
+            if (nowNow.hour < 22) {
+                hour = nowNow.hour + 1
+                minute = 0
+            } else {
+                hour = 23
+                minute = 30
+            }
+        } else {
+            hour = 9
+            minute = 0
+        }
+        val newDue = target.atTime(hour, minute).toInstant(desktopZone).toEpochMilliseconds()
+        due = newDue
+        if (end != null && end!! <= newDue) end = null
+    }
 
     val doSave = {
         if (title.isNotBlank()) {
             // 与 Android 一致：待办编辑器不暴露提醒行，设了开始时间默认准时（0 分钟）提醒
             val effectiveReminders = if (due != null) {
-                val old = existing?.let { Reminds.load(db, it._id) }.orEmpty()
-                if (old.isNotEmpty()) old else listOf(0)
+                if (existingReminders.isNotEmpty()) existingReminders else listOf(0)
             } else {
                 emptyList()
             }
@@ -573,14 +697,14 @@ fun EditorDialog(
                 } else false
             },
         ) {
-            Column(Modifier.width(460.dp).padding(22.dp)) {
+            Column(Modifier.width(468.dp).padding(22.dp)) {
                 Text(if (existing == null) "新建待办" else "编辑待办", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().focusRequester(titleFocus),
                     placeholder = { Text("待办标题（Ctrl+Enter 保存）") },
                     singleLine = true,
                 )
@@ -604,11 +728,91 @@ fun EditorDialog(
                         Text("识别：${parsed.summary}（点击应用）", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSecondaryContainer)
                     }
                 }
+                // 快捷日期胶囊：打开弹窗直接键入标题后，Tab 或一键即可排期
+                val selectedDate = due?.let { local(it).date }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    QuickDateChip(
+                        label = "今天",
+                        selected = selectedDate == todayDate,
+                        onClick = { applyQuickDate(todayDate, isTodayChip = true) },
+                    )
+                    QuickDateChip(
+                        label = "明天",
+                        selected = selectedDate == tomorrowDate,
+                        onClick = { applyQuickDate(tomorrowDate, isTodayChip = false) },
+                    )
+                    QuickDateChip(
+                        label = "本周末",
+                        selected = selectedDate == weekendDate,
+                        onClick = { applyQuickDate(weekendDate, isTodayChip = false) },
+                    )
+                    if (due != null) {
+                        Spacer(Modifier.weight(1f))
+                        QuickDateChip(
+                            label = "清除日期",
+                            selected = false,
+                            onClick = { due = null; end = null },
+                        )
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
                 EditorRow("日期", due?.let { dateHead(it) } ?: "未设置") { datePick = true }
                 if (due != null) {
                     EditorRow("开始时间", timeOf(due!!)) { timePick = true }
                     EditorRow("结束时间", end?.let { timeOf(it) } ?: "（可选）") { endPick = true }
+                }
+                // 明确告知用户这条待办会不会提醒、什么时候提醒
+                val dueSnap = due
+                if (dueSnap != null) {
+                    val d = local(dueSnap)
+                    val dateStr = "${d.month.number}月${d.day}日 ${timeOf(dueSnap)}"
+                    val nonZero = existingReminders.filter { it > 0 }
+                    val remindText = if (nonZero.isEmpty()) {
+                        "将于 $dateStr 准时提醒"
+                    } else {
+                        "将于 $dateStr 提醒（${Reminds.label(existingReminders)}）"
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(top = 4.dp, bottom = 4.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f))
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.Notifications,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            remindText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(top = 4.dp, bottom = 4.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            "未设置日期时间，保存后不会提醒",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.outline,
+                        )
+                    }
                 }
                 EditorRow("优先级", when (priority) { 2L -> "中"; 3L -> "高"; else -> "无" }) { showPriority = true }
                 if (existing?.series == null) {
@@ -641,12 +845,9 @@ fun EditorDialog(
                             Text("删除", color = Pal.danger)
                         }
                     }
-                    if (due != null) {
-                        TextButton(onClick = { due = null; end = null }) { Text("清除日期") }
-                    }
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = onClose) { Text("取消") }
-                    Button(onClick = doSave) { Text("保存") }
+                    Button(enabled = title.isNotBlank(), onClick = doSave) { Text("保存") }
                 }
             }
         }
@@ -804,10 +1005,82 @@ private fun insertSeriesAndExpand(
 }
 
 @Composable
+private fun QuickDateChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(
+                when {
+                    selected -> MaterialTheme.colorScheme.primaryContainer
+                    hovered -> MaterialTheme.colorScheme.surfaceContainerHigh
+                    else -> MaterialTheme.colorScheme.surfaceContainerLow
+                }
+            )
+            .border(
+                width = if (focused || selected) 1.2.dp else 1.dp,
+                color = when {
+                    focused -> MaterialTheme.colorScheme.primary
+                    selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                    else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                },
+                shape = RoundedCornerShape(9.dp),
+            )
+            .hoverable(interaction)
+            .focusable(interactionSource = interaction)
+            .onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown && !ev.isCtrlPressed && (ev.key == Key.Enter || ev.key == Key.Spacebar)) {
+                    onClick()
+                    true
+                } else false
+            }
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+    ) {
+        Text(
+            label,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
 private fun EditorRow(label: String, value: String, onClick: () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(vertical = 9.dp, horizontal = 4.dp)) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(9.dp))
+            .background(
+                when {
+                    focused -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                    hovered -> MaterialTheme.colorScheme.surfaceContainerLow
+                    else -> Color.Transparent
+                }
+            )
+            .then(
+                if (focused) Modifier.border(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f), RoundedCornerShape(9.dp))
+                else Modifier
+            )
+            .hoverable(interaction)
+            .focusable(interactionSource = interaction)
+            .onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown && !ev.isCtrlPressed && (ev.key == Key.Enter || ev.key == Key.Spacebar)) {
+                    onClick()
+                    true
+                } else false
+            }
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(vertical = 8.dp, horizontal = 8.dp),
+    ) {
         Text(label, fontSize = 14.sp, color = MaterialTheme.colorScheme.outline)
         Spacer(Modifier.weight(1f))
-        Text(value, fontSize = 14.sp)
+        Text(value, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
     }
 }

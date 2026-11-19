@@ -207,6 +207,25 @@ val IcBrandMark: ImageVector = ImageVector.Builder(
     addPath(pathData = PathBuilder().apply { circle(56.206f, 20.824f, 6.539f) }.nodes, fill = SolidColor(Color(0xFFF2C94C)))
 }.build()
 
+val IcPower: ImageVector = smartVector("IcPower").apply {
+    addPath(
+        pathData = PathBuilder().apply {
+            moveTo(12f, 3.2f)
+            lineTo(12f, 11.4f)
+        }.nodes,
+        stroke = SolidColorBlack, strokeLineWidth = 2.1f,
+        strokeLineCap = StrokeCap.Round,
+    )
+    addPath(
+        pathData = PathBuilder().apply {
+            moveTo(16.6f, 5.8f)
+            arcTo(7.4f, 7.4f, 0f, true, true, 7.4f, 5.8f)
+        }.nodes,
+        stroke = SolidColorBlack, strokeLineWidth = 2.1f,
+        strokeLineCap = StrokeCap.Round,
+    )
+}.build()
+
 /** 20 个清单图标（与 Android ListStyle.kt 索引完全一致，备份互通无错位）。 */
 val listIcons: List<ImageVector> = listOf(
     Icons.Filled.Home, Icons.Filled.Star, Icons.Filled.Favorite, Icons.Filled.Person,

@@ -32,17 +32,25 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.awt.SwingDialog
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,10 +58,18 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowDecoration
 import androidx.compose.ui.window.WindowPosition
+import androidx.compose.ui.window.rememberDialogState
 import androidx.compose.ui.window.rememberWindowState
+import com.sun.jna.Native
+import com.sun.jna.platform.win32.User32
+import com.sun.jna.platform.win32.WinDef
 import kotlinx.coroutines.delay
 import java.awt.GraphicsEnvironment
+import java.awt.Window as AwtWindow
+import java.awt.event.WindowEvent
+import java.awt.event.WindowFocusListener
 
 /** Windows 风格紧凑搜索栏（38dp 高度，与标题与按钮齐平，避免 56dp 移动端大框显得笨重）。 */
 @Composable
@@ -241,6 +257,137 @@ fun DesktopToastWindow(
                             } else {
                                 Text("点击右上角或 18 秒后自动收起", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 自绘 Windows 11 风格托盘右键浮层菜单（替代简陋的 AWT PopupMenu）：
+ * 无任务栏图标、圆角描边 + 轻阴影 + 跟随深浅色，仅保留「退出」，点击外部或按 Esc 即收起。
+ */
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+fun DesktopTrayMenuWindow(
+    anchor: TrayMenuAnchor,
+    dark: Boolean,
+) {
+    val menuW = 136
+    val menuH = 54
+    val pos = remember(anchor) {
+        runCatching {
+            val ge = GraphicsEnvironment.getLocalGraphicsEnvironment()
+            val screen = ge.screenDevices
+                .map { it.defaultConfiguration.bounds }
+                .firstOrNull { it.contains(anchor.x, anchor.y) }
+                ?: ge.maximumWindowBounds
+            val minX = screen.x + 8
+            val maxX = (screen.x + screen.width - menuW - 8).coerceAtLeast(minX)
+            val x = (anchor.x - menuW / 2).coerceIn(minX, maxX)
+            val aboveY = anchor.y - menuH - 10
+            val belowY = anchor.y + 10
+            val minY = screen.y + 8
+            val maxY = (screen.y + screen.height - menuH - 8).coerceAtLeast(minY)
+            val y = (if (aboveY >= minY) aboveY else belowY).coerceIn(minY, maxY)
+            WindowPosition(x.dp, y.dp)
+        }.getOrDefault(WindowPosition((anchor.x - menuW / 2).dp, (anchor.y - menuH - 10).dp))
+    }
+
+    key(anchor.seq) {
+        SwingDialog(
+            onCloseRequest = { DesktopApp.dismissTrayMenu() },
+            state = rememberDialogState(
+                width = menuW.dp,
+                height = menuH.dp,
+                position = pos,
+            ),
+            title = "意栖托盘菜单",
+            decoration = WindowDecoration.Undecorated(),
+            transparent = true,
+            resizable = false,
+            focusable = true,
+            init = {
+                it.type = AwtWindow.Type.POPUP
+                it.isAlwaysOnTop = true
+            },
+            onPreviewKeyEvent = { ev ->
+                if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
+                    DesktopApp.dismissTrayMenu()
+                    true
+                } else false
+            },
+        ) {
+            val openedAt = remember { System.currentTimeMillis() }
+            DisposableEffect(window) {
+                var hadFocus = false
+                val listener = object : WindowFocusListener {
+                    override fun windowGainedFocus(e: WindowEvent?) {
+                        hadFocus = true
+                    }
+
+                    override fun windowLostFocus(e: WindowEvent?) {
+                        if (hadFocus || System.currentTimeMillis() - openedAt > 180L) {
+                            DesktopApp.dismissTrayMenu()
+                        }
+                    }
+                }
+                window.addWindowFocusListener(listener)
+                onDispose { window.removeWindowFocusListener(listener) }
+            }
+            LaunchedEffect(window) {
+                delay(20)
+                runCatching {
+                    window.isAlwaysOnTop = true
+                    window.toFront()
+                    window.requestFocus()
+                    if (window.isDisplayable) {
+                        Native.getComponentPointer(window)?.let { ptr ->
+                            User32.INSTANCE.SetForegroundWindow(WinDef.HWND(ptr))
+                        }
+                    }
+                }
+            }
+            MaterialTheme(colorScheme = Pal.colorScheme(dark)) {
+                val interaction = remember { MutableInteractionSource() }
+                val hovered by interaction.collectIsHoveredAsState()
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(4.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (dark) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)),
+                    shadowElevation = 8.dp,
+                ) {
+                    Box(Modifier.padding(4.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier.fillMaxWidth()
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (hovered) Pal.danger.copy(alpha = if (dark) 0.18f else 0.10f) else Color.Transparent)
+                                .hoverable(interaction)
+                                .clickable {
+                                    DesktopApp.dismissTrayMenu()
+                                    DesktopApp.exitApp()
+                                }
+                                .padding(horizontal = 12.dp),
+                        ) {
+                            Icon(
+                                IcPower,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                                tint = if (hovered) Pal.danger else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "退出",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (hovered) Pal.danger else MaterialTheme.colorScheme.onSurface,
+                            )
                         }
                     }
                 }
