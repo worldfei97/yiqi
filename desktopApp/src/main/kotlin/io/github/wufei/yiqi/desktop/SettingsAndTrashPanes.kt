@@ -98,7 +98,7 @@ fun SettingsPane() {
                             Text("外观主题", fontSize = 15.sp, fontWeight = FontWeight.Medium)
                             Text("跟随系统时会自动响应 Windows 浅色/深色切换", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                         }
-                        SingleChoiceSegmentedButtonRow {
+                        SingleChoiceSegmentedButtonRow(Modifier.width(240.dp)) {
                             listOf("跟随系统", "浅色", "深色").forEachIndexed { idx, label ->
                                 SegmentedButton(
                                     selected = Pal.themeMode == idx,
@@ -106,6 +106,7 @@ fun SettingsPane() {
                                         Pal.themeMode = idx
                                         DesktopApp.setPref("theme_mode", idx.toString())
                                     },
+                                    icon = {},
                                     shape = SegmentedButtonDefaults.itemShape(idx, 3),
                                 ) { Text(label, fontSize = 12.sp) }
                             }
@@ -159,7 +160,7 @@ fun SettingsPane() {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.weight(1f)) {
                             Text("桌面强提醒弹窗", fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                            Text("开：到点弹出独立置顶提醒窗并循环响提示音（支持贪睡与完成）；关：仅发送右下角 Toast", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                            Text("开：居中置顶强提醒窗并循环响提示音；关：右下角柔彩 Toast 浮窗（不抢焦点）", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                         }
                         Switch(strongReminder, onCheckedChange = { on ->
                             strongReminder = on
@@ -173,7 +174,7 @@ fun SettingsPane() {
                                 Text("提示音持续时间", fontSize = 15.sp, fontWeight = FontWeight.Medium)
                                 Text("强提醒窗未关闭时持续循环提示音的最长时长", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                             }
-                            SingleChoiceSegmentedButtonRow {
+                            SingleChoiceSegmentedButtonRow(Modifier.width(210.dp)) {
                                 listOf(30, 60, 120).forEachIndexed { idx, sec ->
                                     SegmentedButton(
                                         selected = alarmDuration == sec,
@@ -181,6 +182,7 @@ fun SettingsPane() {
                                             alarmDuration = sec
                                             DesktopApp.setPref("alarm_duration_sec", sec.toString())
                                         },
+                                        icon = {},
                                         shape = SegmentedButtonDefaults.itemShape(idx, 3),
                                     ) { Text("${sec}秒", fontSize = 12.sp) }
                                 }
@@ -363,26 +365,27 @@ fun TrashPane(version: Long) {
     var tab by remember { mutableIntStateOf(0) }
     var confirmEmpty by remember { mutableStateOf(false) }
 
-    Column(Modifier.fillMaxSize().padding(24.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Text("回收站", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.width(16.dp))
-            SingleChoiceSegmentedButtonRow {
-                SegmentedButton(tab == 0, { tab = 0 }, shape = SegmentedButtonDefaults.itemShape(0, 2)) {
-                    Text("待办 (${deletedTasks.size})", fontSize = 12.sp)
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.widthIn(max = 920.dp).fillMaxSize().padding(24.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text("回收站", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.width(16.dp))
+                SingleChoiceSegmentedButtonRow(Modifier.width(236.dp)) {
+                    SegmentedButton(tab == 0, { tab = 0 }, icon = {}, shape = SegmentedButtonDefaults.itemShape(0, 2)) {
+                        Text("待办 (${deletedTasks.size})", fontSize = 12.sp, maxLines = 1)
+                    }
+                    SegmentedButton(tab == 1, { tab = 1 }, icon = {}, shape = SegmentedButtonDefaults.itemShape(1, 2)) {
+                        Text("记事 (${deletedNotes.size})", fontSize = 12.sp, maxLines = 1)
+                    }
                 }
-                SegmentedButton(tab == 1, { tab = 1 }, shape = SegmentedButtonDefaults.itemShape(1, 2)) {
-                    Text("记事 (${deletedNotes.size})", fontSize = 12.sp)
+                Spacer(Modifier.weight(1f))
+                if (deletedTasks.isNotEmpty() || deletedNotes.isNotEmpty()) {
+                    TextButton(onClick = { confirmEmpty = true }) { Text("清空回收站", color = Pal.danger) }
                 }
             }
-            Spacer(Modifier.weight(1f))
-            if (deletedTasks.isNotEmpty() || deletedNotes.isNotEmpty()) {
-                TextButton(onClick = { confirmEmpty = true }) { Text("清空回收站", color = Pal.danger) }
-            }
-        }
-        Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(14.dp))
 
-        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (tab == 0) {
                 items(deletedTasks.size, key = { "trash-t-${deletedTasks[it]._id}" }) { i ->
                     val t = deletedTasks[i]
@@ -454,6 +457,7 @@ fun TrashPane(version: Long) {
                 }
             }
         }
+    }
     }
 
     if (confirmEmpty) {

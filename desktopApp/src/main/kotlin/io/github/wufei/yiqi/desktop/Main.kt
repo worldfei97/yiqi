@@ -27,11 +27,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -52,8 +53,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.decodeToImageBitmap
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.key.Key
@@ -64,10 +64,11 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.DpSize
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
@@ -95,13 +96,6 @@ fun loadWindowIcon(): ImageBitmap? = runCatching {
         ?.use { it.readBytes() }
         ?.decodeToImageBitmap()
 }.getOrNull()
-
-private class BitmapIconPainter(private val bitmap: ImageBitmap) : Painter() {
-    override val intrinsicSize = Size(bitmap.width.toFloat(), bitmap.height.toFloat())
-    override fun DrawScope.onDraw() {
-        drawImage(bitmap, dstSize = IntSize(bitmap.width, bitmap.height))
-    }
-}
 
 fun local(millis: Long) = Instant.fromEpochMilliseconds(millis).toLocalDateTime(desktopZone)
 
@@ -170,7 +164,7 @@ fun main() {
             visible = visible,
             onCloseRequest = { visible = false },
             title = "意栖",
-            icon = windowIcon?.let { BitmapIconPainter(it) },
+            icon = windowIcon?.let { BitmapPainter(it) },
             state = windowState,
             onPreviewKeyEvent = { ev ->
                 if (ev.type == KeyEventType.KeyDown && ev.isCtrlPressed) {
@@ -215,7 +209,7 @@ fun main() {
             Window(
                 onCloseRequest = { DesktopApp.dismissActiveAlert() },
                 title = "意栖 · 提醒",
-                icon = windowIcon?.let { BitmapIconPainter(it) },
+                icon = windowIcon?.let { BitmapPainter(it) },
                 alwaysOnTop = true,
                 resizable = false,
                 state = rememberWindowState(
@@ -228,6 +222,11 @@ fun main() {
                     ReminderAlertContent(alert)
                 }
             }
+        }
+
+        // 右下角柔彩 Toast 浮窗（关闭强提醒时显示，自绘跟随主题，替代丑陋的 dorkbox Notify）
+        DesktopApp.activeToast.value?.let { toast ->
+            DesktopToastWindow(toast, dark)
         }
     }
 }
@@ -534,11 +533,13 @@ private fun Sidebar(
                 active = pane == "notes" && listKey == "note:$unfiledId",
                 onClick = { onSelect("note:$unfiledId") },
             )
+            val density = LocalDensity.current
             noteLists.forEachIndexed { idx, l ->
                 val active = pane == "notes" && listKey == "note:${l._id}"
                 val interaction = remember(l._id) { MutableInteractionSource() }
                 val hovered by interaction.collectIsHoveredAsState()
                 var menuOpen by remember(l._id) { mutableStateOf(false) }
+                var menuOffset by remember(l._id) { mutableStateOf(DpOffset(120.dp, 0.dp)) }
 
                 fun moveList(delta: Int) {
                     val target = idx + delta
@@ -558,13 +559,23 @@ private fun Sidebar(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
-                            .background(if (active) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                            .background(
+                                when {
+                                    active -> MaterialTheme.colorScheme.secondaryContainer
+                                    hovered -> MaterialTheme.colorScheme.surfaceContainerHigh
+                                    else -> Color.Transparent
+                                }
+                            )
                             .hoverable(interaction)
                             .pointerInput(l._id) {
                                 awaitPointerEventScope {
                                     while (true) {
                                         val ev = awaitPointerEvent()
                                         if (ev.type == PointerEventType.Press && ev.buttons.isSecondaryPressed) {
+                                            val pos = ev.changes.firstOrNull()?.position
+                                            if (pos != null) {
+                                                menuOffset = with(density) { DpOffset(pos.x.toDp(), pos.y.toDp() - 32.dp) }
+                                            }
                                             menuOpen = true
                                         }
                                     }
@@ -592,14 +603,21 @@ private fun Sidebar(
                             Icon(IcPushPin, "置顶", modifier = Modifier.size(13.dp).padding(end = 4.dp), tint = MaterialTheme.colorScheme.outline)
                         }
                         if (hovered || menuOpen) {
-                            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(22.dp)) {
+                            IconButton(
+                                onClick = {
+                                    menuOffset = DpOffset(170.dp, 0.dp)
+                                    menuOpen = true
+                                },
+                                modifier = Modifier.size(22.dp),
+                            ) {
                                 Icon(Icons.Filled.MoreVert, "清单菜单", modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.outline)
                             }
                         }
                     }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        DropdownMenuItem(
-                            text = { Text(if (l.pin == 0L) "置顶" else "取消置顶") },
+                    DesktopContextMenu(expanded = menuOpen, offset = menuOffset, onDismissRequest = { menuOpen = false }) {
+                        DesktopMenuItem(
+                            label = if (l.pin == 0L) "置顶" else "取消置顶",
+                            icon = IcPushPin,
                             onClick = {
                                 menuOpen = false
                                 db.yiqi.listsQueries.setListPin(if (l.pin == 0L) 1L else 0L, System.currentTimeMillis(), l._id)
@@ -607,30 +625,15 @@ private fun Sidebar(
                             },
                         )
                         if (idx > 0) {
-                            DropdownMenuItem(
-                                text = { Text("上移") },
-                                onClick = { menuOpen = false; moveList(-1) },
-                            )
+                            DesktopMenuItem(label = "上移", icon = Icons.Filled.KeyboardArrowUp, onClick = { menuOpen = false; moveList(-1) })
                         }
                         if (idx < noteLists.lastIndex) {
-                            DropdownMenuItem(
-                                text = { Text("下移") },
-                                onClick = { menuOpen = false; moveList(1) },
-                            )
+                            DesktopMenuItem(label = "下移", icon = Icons.Filled.KeyboardArrowDown, onClick = { menuOpen = false; moveList(1) })
                         }
-                        DropdownMenuItem(
-                            text = { Text("样式（颜色与图标）") },
-                            onClick = { menuOpen = false; onStyleList(l) },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("重命名") },
-                            onClick = { menuOpen = false; onRenameList(l) },
-                        )
-                        HorizontalDivider()
-                        DropdownMenuItem(
-                            text = { Text("删除", color = Pal.danger) },
-                            onClick = { menuOpen = false; onDeleteList(l) },
-                        )
+                        DesktopMenuItem(label = "样式（颜色与图标）", icon = listIcon(l.icon), onClick = { menuOpen = false; onStyleList(l) })
+                        DesktopMenuItem(label = "重命名", icon = Icons.Filled.Edit, onClick = { menuOpen = false; onRenameList(l) })
+                        DesktopMenuDivider()
+                        DesktopMenuItem(label = "删除清单", icon = Icons.Filled.Delete, color = Pal.danger, onClick = { menuOpen = false; onDeleteList(l) })
                     }
                 }
             }
@@ -644,11 +647,20 @@ private fun Sidebar(
 
 @Composable
 private fun SidebarItem(label: String, icon: ImageVector, count: Int?, active: Boolean, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(if (active) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+            .background(
+                when {
+                    active -> MaterialTheme.colorScheme.secondaryContainer
+                    hovered -> MaterialTheme.colorScheme.surfaceContainerHigh
+                    else -> Color.Transparent
+                }
+            )
+            .hoverable(interaction)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 7.dp),
     ) {
@@ -678,11 +690,20 @@ private fun SidebarItem(label: String, icon: ImageVector, count: Int?, active: B
 
 @Composable
 private fun ColumnScope.SidebarAction(label: String, icon: ImageVector, active: Boolean, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(if (active) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+            .background(
+                when {
+                    active -> MaterialTheme.colorScheme.secondaryContainer
+                    hovered -> MaterialTheme.colorScheme.surfaceContainerHigh
+                    else -> Color.Transparent
+                }
+            )
+            .hoverable(interaction)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 7.dp),
     ) {

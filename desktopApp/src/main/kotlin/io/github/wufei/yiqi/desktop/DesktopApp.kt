@@ -8,7 +8,6 @@ import com.sun.jna.platform.win32.Advapi32Util
 import com.sun.jna.platform.win32.User32
 import com.sun.jna.platform.win32.WinReg
 import com.sun.jna.platform.win32.WinUser
-import dorkbox.notify.Notify
 import dorkbox.systemTray.MenuItem
 import dorkbox.systemTray.SystemTray
 import io.github.wufei.yiqi.core.Recurrence
@@ -76,6 +75,9 @@ object DesktopApp {
 
     /** 桌面强提醒弹窗状态（非空时弹出独立置顶提醒窗，即使主窗缩进托盘）。 */
     val activeAlert = mutableStateOf<ReminderAlert?>(null)
+
+    /** 右下角柔彩 Toast 浮窗状态（替代丑陋的 dorkbox Notify）。 */
+    val activeToast = mutableStateOf<ReminderAlert?>(null)
 
     private val scheduler = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "yiqi-reminders") }
     private val fired = ConcurrentHashMap<Long, Long>()
@@ -318,6 +320,31 @@ object DesktopApp {
         activeAlert.value = null
     }
 
+    fun dismissActiveToast() {
+        activeToast.value = null
+    }
+
+    fun snoozeActiveToast(minutes: Int) {
+        val alert = activeToast.value ?: return
+        activeToast.value = null
+        if (!alert.isTest && alert.reminderId > 0) {
+            val snoozeAt = System.currentTimeMillis() + minutes * 60_000L
+            db.yiqi.remindersQueries.setSnooze(snoozeAt, alert.reminderId)
+            fired.remove(alert.reminderId)
+            bump()
+        }
+    }
+
+    fun completeActiveToast() {
+        val alert = activeToast.value ?: return
+        activeToast.value = null
+        if (!alert.isTest && alert.taskId > 0) {
+            val now = System.currentTimeMillis()
+            db.yiqi.tasksQueries.markCompleted(now, now, alert.taskId)
+            bump()
+        }
+    }
+
     private fun startAlarmSoundLoop() {
         stopAlarmSoundLoop()
         val durationSec = prefAlarmDurationSec().toLong()
@@ -341,14 +368,14 @@ object DesktopApp {
         if (prefStrongReminder()) {
             startAlarmSoundLoop()
             SwingUtilities.invokeLater {
+                activeToast.value = null
                 activeAlert.value = alert.copy(title = displayTitle)
             }
         } else {
-            Notify.create()
-                .title("意栖")
-                .text(displayTitle)
-                .hideAfter(60000)
-                .show()
+            runCatching { Toolkit.getDefaultToolkit().beep() }
+            SwingUtilities.invokeLater {
+                activeToast.value = alert.copy(title = displayTitle)
+            }
         }
     }
 

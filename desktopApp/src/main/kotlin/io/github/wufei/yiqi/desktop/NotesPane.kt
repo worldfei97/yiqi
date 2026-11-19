@@ -1,7 +1,11 @@
 package io.github.wufei.yiqi.desktop
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -62,8 +67,10 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -127,17 +134,12 @@ fun NotesPane(
                 Spacer(Modifier.width(8.dp))
                 Text("${notes.size}", fontSize = 14.sp, color = MaterialTheme.colorScheme.outline)
                 Spacer(Modifier.weight(1f))
-                OutlinedTextField(
+                DesktopSearchBox(
                     value = searchQuery,
                     onValueChange = onSearchChange,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.width(220.dp).focusRequester(searchFocus),
-                    placeholder = { Text("搜索记事 (Ctrl+F)") },
-                    singleLine = true,
-                    leadingIcon = { Icon(Icons.Filled.Search, null, Modifier.size(18.dp)) },
-                    trailingIcon = if (searchQuery.isNotEmpty()) {
-                        { IconButton(onClick = { onSearchChange("") }) { Icon(Icons.Filled.Close, "清空", Modifier.size(16.dp)) } }
-                    } else null,
+                    placeholder = "搜索记事 (Ctrl+F)",
+                    focusRequester = searchFocus,
+                    modifier = Modifier.width(220.dp),
                 )
                 Spacer(Modifier.width(8.dp))
                 Button(onClick = { onEdit(-1L) }, shape = RoundedCornerShape(12.dp)) {
@@ -250,25 +252,35 @@ private fun DesktopNoteCard(
     onDelete: () -> Unit,
     onDeleteAttachment: (Attachments) -> Unit,
 ) {
+    val density = LocalDensity.current
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
     val mediaMeta = remember(attachments) { mediaSummaryLabel(attachments) }
     val dKey = "note-${note._id}"
     var menuOpen by remember { mutableStateOf(false) }
+    var menuOffset by remember { mutableStateOf(DpOffset.Zero) }
 
     Box(modifier.dissolveTarget(dKey)) {
         Surface(
-            modifier = Modifier.fillMaxWidth().pointerInput(note._id) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val ev = awaitPointerEvent()
-                        if (ev.type == PointerEventType.Press && ev.buttons.isSecondaryPressed) {
-                            menuOpen = true
+            modifier = Modifier.fillMaxWidth()
+                .hoverable(interaction)
+                .pointerInput(note._id) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            if (ev.type == PointerEventType.Press && ev.buttons.isSecondaryPressed) {
+                                val pos = ev.changes.firstOrNull()?.position
+                                if (pos != null) {
+                                    menuOffset = with(density) { DpOffset(pos.x.toDp(), pos.y.toDp() - size.height.toDp()) }
+                                }
+                                menuOpen = true
+                            }
                         }
                     }
-                }
-            },
+                },
             shape = RoundedCornerShape(18.dp),
             color = MaterialTheme.colorScheme.surface,
-            border = Pal.softCardBorder(MaterialTheme.colorScheme),
+            border = if (hovered) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)) else Pal.softCardBorder(MaterialTheme.colorScheme),
         ) {
             Column(
                 Modifier.fillMaxWidth().clickable(onClick = onEdit).padding(16.dp),
@@ -346,17 +358,20 @@ private fun DesktopNoteCard(
             }
         }
 
-        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-            DropdownMenuItem(text = { Text("编辑记事") }, onClick = { menuOpen = false; onEdit() })
-            HorizontalDivider()
-            allNoteLists.filter { it._id != note.list_id }.forEach { target ->
-                DropdownMenuItem(
-                    text = { Text("移至「${target.name}」") },
-                    onClick = { menuOpen = false; onMoveToList(target._id) },
-                )
+        DesktopContextMenu(expanded = menuOpen, offset = menuOffset, onDismissRequest = { menuOpen = false }) {
+            DesktopMenuItem("编辑记事", Icons.Filled.Edit) { menuOpen = false; onEdit() }
+            val moveTargets = allNoteLists.filter { it._id != note.list_id }
+            if (moveTargets.isNotEmpty()) {
+                DesktopMenuDivider()
+                moveTargets.forEach { target ->
+                    DesktopMenuItem("移至「${target.name}」", listIcon(target.icon)) {
+                        menuOpen = false
+                        onMoveToList(target._id)
+                    }
+                }
             }
-            HorizontalDivider()
-            DropdownMenuItem(text = { Text("删除", color = Pal.danger) }, onClick = { menuOpen = false; onDelete() })
+            DesktopMenuDivider()
+            DesktopMenuItem("删除记事", Icons.Filled.Delete, color = Pal.danger) { menuOpen = false; onDelete() }
         }
     }
 }

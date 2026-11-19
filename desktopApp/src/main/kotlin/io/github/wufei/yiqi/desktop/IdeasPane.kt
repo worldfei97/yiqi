@@ -1,9 +1,13 @@
 package io.github.wufei.yiqi.desktop
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,8 +69,10 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -137,17 +143,12 @@ fun IdeasPane(
                 Spacer(Modifier.width(8.dp))
                 Text("${ideas.size}", fontSize = 14.sp, color = MaterialTheme.colorScheme.outline)
                 Spacer(Modifier.weight(1f))
-                OutlinedTextField(
+                DesktopSearchBox(
                     value = searchQuery,
                     onValueChange = onSearchChange,
-                    modifier = Modifier.width(240.dp).focusRequester(searchFocus),
-                    shape = RoundedCornerShape(14.dp),
-                    placeholder = { Text("搜索想法 (Ctrl+F)") },
-                    singleLine = true,
-                    leadingIcon = { Icon(Icons.Filled.Search, null, Modifier.size(18.dp)) },
-                    trailingIcon = if (searchQuery.isNotEmpty()) {
-                        { IconButton(onClick = { onSearchChange("") }) { Icon(Icons.Filled.Close, "清空", Modifier.size(16.dp)) } }
-                    } else null,
+                    placeholder = "搜索想法 (Ctrl+F)",
+                    focusRequester = searchFocus,
+                    modifier = Modifier.width(240.dp),
                 )
             }
             Spacer(Modifier.height(12.dp))
@@ -306,24 +307,34 @@ private fun IdeaCard(
     onDelete: () -> Unit,
     onRemoveAttachment: (Attachments) -> Unit,
 ) {
+    val density = LocalDensity.current
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
     var showMoveMenu by remember { mutableStateOf(false) }
     var contextMenuOpen by remember { mutableStateOf(false) }
+    var menuOffset by remember { mutableStateOf(DpOffset.Zero) }
     val contentText = listOf(idea.title, idea.body).filter { it.isNotBlank() }.joinToString("\n")
     Box(modifier.fillMaxWidth()) {
         Surface(
-            modifier = Modifier.fillMaxWidth().pointerInput(idea._id) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val ev = awaitPointerEvent()
-                        if (ev.type == PointerEventType.Press && ev.buttons.isSecondaryPressed) {
-                            contextMenuOpen = true
+            modifier = Modifier.fillMaxWidth()
+                .hoverable(interaction)
+                .pointerInput(idea._id) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            if (ev.type == PointerEventType.Press && ev.buttons.isSecondaryPressed) {
+                                val pos = ev.changes.firstOrNull()?.position
+                                if (pos != null) {
+                                    menuOffset = with(density) { DpOffset(pos.x.toDp(), pos.y.toDp() - size.height.toDp()) }
+                                }
+                                contextMenuOpen = true
+                            }
                         }
                     }
-                }
-            },
+                },
             shape = RoundedCornerShape(18.dp),
             color = MaterialTheme.colorScheme.surface,
-            border = Pal.softCardBorder(MaterialTheme.colorScheme),
+            border = if (hovered) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)) else Pal.softCardBorder(MaterialTheme.colorScheme),
         ) {
             Column(Modifier.padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -336,15 +347,12 @@ private fun IdeaCard(
                     TextButton(onClick = onConvertToTask) { Text("转待办", fontSize = 12.sp) }
                     Box {
                         TextButton(onClick = { showMoveMenu = true }) { Text("归入记事", fontSize = 12.sp) }
-                        DropdownMenu(expanded = showMoveMenu, onDismissRequest = { showMoveMenu = false }) {
+                        DesktopContextMenu(expanded = showMoveMenu, offset = DpOffset.Zero, onDismissRequest = { showMoveMenu = false }) {
                             noteLists.forEach { l ->
-                                DropdownMenuItem(
-                                    text = { Text(l.name) },
-                                    onClick = {
-                                        showMoveMenu = false
-                                        onMoveToList(l._id)
-                                    },
-                                )
+                                DesktopMenuItem(l.name, icon = listIcon(l.icon)) {
+                                    showMoveMenu = false
+                                    onMoveToList(l._id)
+                                }
                             }
                         }
                     }
@@ -365,11 +373,12 @@ private fun IdeaCard(
                 }
             }
         }
-        DropdownMenu(expanded = contextMenuOpen, onDismissRequest = { contextMenuOpen = false }) {
-            DropdownMenuItem(text = { Text("转为待办") }, onClick = { contextMenuOpen = false; onConvertToTask() })
-            DropdownMenuItem(text = { Text("归入「未分类」记事") }, onClick = { contextMenuOpen = false; onMoveToList(DesktopApp.unfiledListId()) })
-            DropdownMenuItem(text = { Text("编辑想法") }, onClick = { contextMenuOpen = false; onEdit() })
-            DropdownMenuItem(text = { Text("删除", color = Pal.danger) }, onClick = { contextMenuOpen = false; onDelete() })
+        DesktopContextMenu(expanded = contextMenuOpen, offset = menuOffset, onDismissRequest = { contextMenuOpen = false }) {
+            DesktopMenuItem("转为待办", IcDone) { contextMenuOpen = false; onConvertToTask() }
+            DesktopMenuItem("归入「未分类」记事", IcNote) { contextMenuOpen = false; onMoveToList(DesktopApp.unfiledListId()) }
+            DesktopMenuItem("编辑想法", Icons.Filled.Edit) { contextMenuOpen = false; onEdit() }
+            DesktopMenuDivider()
+            DesktopMenuItem("删除想法", Icons.Filled.Delete, color = Pal.danger) { contextMenuOpen = false; onDelete() }
         }
     }
 }

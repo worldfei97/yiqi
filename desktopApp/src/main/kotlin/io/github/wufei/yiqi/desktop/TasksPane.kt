@@ -2,9 +2,13 @@
 
 package io.github.wufei.yiqi.desktop
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,7 +28,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -71,8 +77,10 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -118,6 +126,8 @@ fun TasksPane(
     var collapsedGroups by remember { mutableStateOf(mapOf<String, Boolean>()) }
     var showReschedule by remember { mutableStateOf(false) }
     var showBatchDatePicker by remember { mutableStateOf(false) }
+    var deletingTask by remember { mutableStateOf<Tasks?>(null) }
+    var confirmBatchDelete by remember { mutableStateOf(false) }
 
     LaunchedEffect(listKey) {
         selectingMode = false
@@ -158,17 +168,12 @@ fun TasksPane(
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text(title, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.weight(1f))
-                OutlinedTextField(
+                DesktopSearchBox(
                     value = searchQuery,
                     onValueChange = onSearchChange,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.width(220.dp).focusRequester(searchFocus),
-                    placeholder = { Text("搜索待办 (Ctrl+F)") },
-                    singleLine = true,
-                    leadingIcon = { Icon(Icons.Filled.Search, null, Modifier.size(18.dp)) },
-                    trailingIcon = if (searchQuery.isNotEmpty()) {
-                        { IconButton(onClick = { onSearchChange("") }) { Icon(Icons.Filled.Close, "清空", Modifier.size(16.dp)) } }
-                    } else null,
+                    placeholder = "搜索待办 (Ctrl+F)",
+                    focusRequester = searchFocus,
+                    modifier = Modifier.width(220.dp),
                 )
                 Spacer(Modifier.width(8.dp))
                 TextButton(onClick = {
@@ -247,13 +252,9 @@ fun TasksPane(
                         })
                     }
                 }
-                TextButton(enabled = selectedIds.isNotEmpty(), onClick = {
-                    val now = System.currentTimeMillis()
-                    selectedIds.forEach { db.yiqi.tasksQueries.softDeleteTask(now, now, it) }
-                    selectedIds = emptySet()
-                    selectingMode = false
-                    DesktopApp.bump()
-                }) { Text("删除", color = Pal.danger) }
+                TextButton(enabled = selectedIds.isNotEmpty(), onClick = { confirmBatchDelete = true }) {
+                    Text("删除", color = Pal.danger)
+                }
             }
         }
 
@@ -296,14 +297,7 @@ fun TasksPane(
                             onToggleSelect = {
                                 selectedIds = if (task._id in selectedIds) selectedIds - task._id else selectedIds + task._id
                             },
-                            onDelete = {
-                                val commit = {
-                                    val now = System.currentTimeMillis()
-                                    db.yiqi.tasksQueries.softDeleteTask(now, now, task._id)
-                                    DesktopApp.bump()
-                                }
-                                if (dissolve != null) dissolve.trigger(dKey, DissolvePreset.SHATTER, commit) else commit()
-                            },
+                            onDelete = { deletingTask = task },
                             onEdit = onEdit,
                         )
                     }
@@ -354,6 +348,46 @@ fun TasksPane(
             dismissButton = { TextButton(onClick = { showBatchDatePicker = false }) { Text("取消") } },
         ) { DatePicker(state) }
     }
+
+    deletingTask?.let { task ->
+        val dKey = "task-${task._id}"
+        AlertDialog(
+            onDismissRequest = { deletingTask = null },
+            title = { Text("删除待办") },
+            text = { Text("将「${task.title}」移入回收站？可在回收站恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deletingTask = null
+                    val commit = {
+                        val now = System.currentTimeMillis()
+                        db.yiqi.tasksQueries.softDeleteTask(now, now, task._id)
+                        DesktopApp.bump()
+                    }
+                    if (dissolve != null) dissolve.trigger(dKey, DissolvePreset.SHATTER, commit) else commit()
+                }) { Text("删除", color = Pal.danger) }
+            },
+            dismissButton = { TextButton(onClick = { deletingTask = null }) { Text("取消") } },
+        )
+    }
+
+    if (confirmBatchDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmBatchDelete = false },
+            title = { Text("批量删除待办") },
+            text = { Text("将已选中的 ${selectedIds.size} 条待办移入回收站？可在回收站恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val now = System.currentTimeMillis()
+                    selectedIds.forEach { db.yiqi.tasksQueries.softDeleteTask(now, now, it) }
+                    selectedIds = emptySet()
+                    selectingMode = false
+                    confirmBatchDelete = false
+                    DesktopApp.bump()
+                }) { Text("删除", color = Pal.danger) }
+            },
+            dismissButton = { TextButton(onClick = { confirmBatchDelete = false }) { Text("取消") } },
+        )
+    }
 }
 
 @Composable
@@ -368,8 +402,12 @@ private fun TaskRow(
     onEdit: (Long, Long?) -> Unit,
 ) {
     val db = DesktopApp.db
+    val density = LocalDensity.current
     val done = t.done != 0L
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
     var menuOpen by remember { mutableStateOf(false) }
+    var menuOffset by remember { mutableStateOf(DpOffset.Zero) }
 
     fun toggleDone() {
         val now = System.currentTimeMillis()
@@ -400,19 +438,25 @@ private fun TaskRow(
 
     Box(modifier.fillMaxWidth()) {
         Surface(
-            modifier = Modifier.fillMaxWidth().pointerInput(t._id) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val ev = awaitPointerEvent()
-                        if (ev.type == PointerEventType.Press && ev.buttons.isSecondaryPressed) {
-                            menuOpen = true
+            modifier = Modifier.fillMaxWidth()
+                .hoverable(interaction)
+                .pointerInput(t._id) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            if (ev.type == PointerEventType.Press && ev.buttons.isSecondaryPressed) {
+                                val pos = ev.changes.firstOrNull()?.position
+                                if (pos != null) {
+                                    menuOffset = with(density) { DpOffset(pos.x.toDp(), pos.y.toDp() - size.height.toDp()) }
+                                }
+                                menuOpen = true
+                            }
                         }
                     }
-                }
-            },
+                },
             shape = RoundedCornerShape(16.dp),
             color = if (selected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f) else MaterialTheme.colorScheme.surface,
-            border = Pal.softCardBorder(MaterialTheme.colorScheme),
+            border = if (hovered && !selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)) else Pal.softCardBorder(MaterialTheme.colorScheme),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -458,21 +502,21 @@ private fun TaskRow(
                 }
             }
         }
-        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-            DropdownMenuItem(text = { Text(if (done) "标记为未完成" else "标记为已完成") }, onClick = { menuOpen = false; toggleDone() })
-            DropdownMenuItem(text = { Text("编辑待办") }, onClick = { menuOpen = false; onEdit(t._id, null) })
-            HorizontalDivider()
-            DropdownMenuItem(text = { Text("改期到今天 09:00") }, onClick = { menuOpen = false; setDueDaysFromToday(0) })
-            DropdownMenuItem(text = { Text("改期到明天 09:00") }, onClick = { menuOpen = false; setDueDaysFromToday(1) })
+        DesktopContextMenu(expanded = menuOpen, offset = menuOffset, onDismissRequest = { menuOpen = false }) {
+            DesktopMenuItem(if (done) "标记为未完成" else "标记为已完成", Icons.Filled.Check) { menuOpen = false; toggleDone() }
+            DesktopMenuItem("编辑待办", Icons.Filled.Edit) { menuOpen = false; onEdit(t._id, null) }
+            DesktopMenuDivider()
+            DesktopMenuItem("改期到今天 09:00", Icons.Filled.DateRange) { menuOpen = false; setDueDaysFromToday(0) }
+            DesktopMenuItem("改期到明天 09:00", Icons.Filled.DateRange) { menuOpen = false; setDueDaysFromToday(1) }
             if (t.due != null) {
-                DropdownMenuItem(text = { Text("清除日期") }, onClick = { menuOpen = false; setDueDaysFromToday(null) })
+                DesktopMenuItem("清除日期", Icons.Filled.Close) { menuOpen = false; setDueDaysFromToday(null) }
             }
-            HorizontalDivider()
-            DropdownMenuItem(text = { Text("高优先级", color = Pal.priorityHigh) }, onClick = { menuOpen = false; setPriority(3L) })
-            DropdownMenuItem(text = { Text("中优先级", color = Pal.priorityMid) }, onClick = { menuOpen = false; setPriority(2L) })
-            DropdownMenuItem(text = { Text("无优先级") }, onClick = { menuOpen = false; setPriority(0L) })
-            HorizontalDivider()
-            DropdownMenuItem(text = { Text("删除", color = Pal.danger) }, onClick = { menuOpen = false; onDelete() })
+            DesktopMenuDivider()
+            DesktopMenuItem("高优先级", color = Pal.priorityHigh) { menuOpen = false; setPriority(3L) }
+            DesktopMenuItem("中优先级", color = Pal.priorityMid) { menuOpen = false; setPriority(2L) }
+            DesktopMenuItem("无优先级") { menuOpen = false; setPriority(0L) }
+            DesktopMenuDivider()
+            DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.danger) { menuOpen = false; onDelete() }
         }
     }
 }

@@ -5,6 +5,9 @@ package io.github.wufei.yiqi.desktop
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -92,11 +95,12 @@ fun CalendarPane(dark: Boolean, version: Long, onEdit: (Long, Long?) -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Text("日历", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.width(16.dp))
-            SingleChoiceSegmentedButtonRow {
+            SingleChoiceSegmentedButtonRow(Modifier.width(168.dp)) {
                 listOf("月", "周", "日").forEachIndexed { idx, label ->
                     SegmentedButton(
                         selected = mode == idx,
                         onClick = { mode = idx },
+                        icon = {},
                         shape = SegmentedButtonDefaults.itemShape(idx, 3),
                     ) { Text(label, fontSize = 12.sp) }
                 }
@@ -196,16 +200,25 @@ private fun MonthSplitView(
                             cells.subList(week * 7, week * 7 + 7).forEach { day ->
                                 val dayTasks = byDay[day].orEmpty()
                                 val isSelected = day == selected
+                                val dayInteraction = remember(day) { MutableInteractionSource() }
+                                val dayHovered by dayInteraction.collectIsHoveredAsState()
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.Center,
                                     modifier = Modifier.weight(1f).fillMaxHeight()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(if (isSelected) Pal.accent.copy(alpha = 0.14f) else Color.Transparent)
+                                        .background(
+                                            when {
+                                                isSelected -> Pal.accent.copy(alpha = 0.14f)
+                                                dayHovered -> MaterialTheme.colorScheme.surfaceContainerHigh
+                                                else -> Color.Transparent
+                                            }
+                                        )
                                         .then(
                                             if (isSelected) Modifier.border(1.dp, Pal.accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
                                             else Modifier
                                         )
+                                        .hoverable(dayInteraction)
                                         .clickable { onSelect(day) },
                                 ) {
                                     Text(
