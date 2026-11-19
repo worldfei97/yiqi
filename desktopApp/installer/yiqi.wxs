@@ -1,0 +1,156 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"
+     xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
+
+  <Product Id="*"
+           Name="意栖"
+           Language="2052"
+           Codepage="936"
+           Version="$(var.AppVersion)"
+           Manufacturer="wufei"
+           UpgradeCode="8F4B3E2A-9C1D-4E5B-A6F0-123456789ABC">
+
+    <Package InstallerVersion="300"
+             Compressed="yes"
+             InstallScope="perUser"
+             InstallPrivileges="limited"
+             Platform="x64"
+             Languages="2052"
+             SummaryCodepage="936"
+             Description="意栖 安装程序"
+             Comments="意栖 · 想法有落脚处" />
+
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="当前电脑已安装更新版本的意栖，安装程序将自动退出。" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- 安装或升级前自动关闭运行中的 yiqi.exe -->
+    <util:CloseApplication Id="CloseRunningYiqi"
+                           Target="yiqi.exe"
+                           CloseMessage="no"
+                           RebootPrompt="no" />
+
+    <!-- 应用与控制面板图标 -->
+    <Icon Id="YiqiAppIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="YiqiAppIcon.ico" />
+    <Property Id="ARPCOMMENTS" Value="想法有落脚处" />
+
+    <!-- 安装完成后可选立即启动 -->
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLDIR" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="立即启动 意栖" />
+    <Property Id="WixShellExecTarget" Value="[#YiqiMainExe]" />
+    <CustomAction Id="LaunchYiqiAfterInstall"
+                  BinaryKey="WixCA"
+                  DllEntry="WixShellExec"
+                  Impersonate="yes" />
+
+    <!-- 目录结构：默认 %LocalAppData%\Programs\yiqi（免管理员权限，允许用户在向导中修改） -->
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="LocalProgramsDir" Name="Programs">
+          <Directory Id="INSTALLDIR" Name="yiqi" />
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="YiqiMenuFolder" Name="意栖" />
+      </Directory>
+      <Directory Id="DesktopFolder" Name="Desktop" />
+    </Directory>
+
+    <!-- 主程序可执行文件与快捷方式 -->
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="YiqiMainExeComp" Guid="3D7A5B91-2E4C-4F18-9A61-0B8E7C5D4A12">
+        <File Id="YiqiMainExe" Source="$(var.AppDir)\yiqi.exe" />
+        <RegistryValue Root="HKCU" Key="Software\wufei\yiqi" Name="exe" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="YiqiMenuFolder">
+      <Component Id="YiqiStartMenuShortcut" Guid="6F2C9E14-8B7A-4D53-B12E-9A4C6F8E1D35">
+        <Shortcut Id="StartMenuYiqi"
+                  Name="意栖"
+                  Description="意栖 · 想法有落脚处"
+                  Target="[INSTALLDIR]yiqi.exe"
+                  WorkingDirectory="INSTALLDIR"
+                  Icon="YiqiAppIcon.ico" />
+        <RemoveFolder Id="RemoveYiqiMenuFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\wufei\yiqi" Name="startmenu" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="DesktopFolder">
+      <Component Id="YiqiDesktopShortcut" Guid="A91E4C72-5D3B-4E86-8F29-1C7B5E3A9D48">
+        <Shortcut Id="DesktopYiqi"
+                  Name="意栖"
+                  Description="意栖 · 想法有落脚处"
+                  Target="[INSTALLDIR]yiqi.exe"
+                  WorkingDirectory="INSTALLDIR"
+                  Icon="YiqiAppIcon.ico" />
+        <RegistryValue Root="HKCU" Key="Software\wufei\yiqi" Name="desktop" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="MainFeature" Title="意栖" Level="1">
+      <ComponentRef Id="YiqiMainExeComp" />
+      <ComponentGroupRef Id="YiqiAppFiles" />
+      <ComponentRef Id="YiqiStartMenuShortcut" />
+      <ComponentRef Id="YiqiDesktopShortcut" />
+    </Feature>
+
+    <!-- 品牌化中文安装向导：跳过许可协议页，保留欢迎 -> 选择安装路径 -> 安装 -> 完成即启动 -->
+    <WixVariable Id="WixUIDialogBmp" Value="$(var.ArtDir)\dialog.bmp" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(var.ArtDir)\banner.bmp" />
+
+    <UI Id="YiqiWizardUI">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Microsoft YaHei UI" Size="9" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Microsoft YaHei UI" Size="13" Bold="yes" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Microsoft YaHei UI" Size="10" Bold="yes" />
+
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+      <Property Id="WixUI_Mode" Value="InstallDir" />
+
+      <DialogRef Id="BrowseDlg" />
+      <DialogRef Id="DiskCostDlg" />
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchYiqiAfterInstall">
+        WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed
+      </Publish>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999">1</Publish>
+
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg">NOT Installed</Publish>
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg">Installed AND PATCH</Publish>
+
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg">1</Publish>
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="SetTargetPath" Value="[WIXUI_INSTALLDIR]" Order="1">1</Publish>
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="DoAction" Value="WixUIValidatePath" Order="2">NOT WIXUI_DONTVALIDATEPATH</Publish>
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="SpawnDialog" Value="InvalidDirDlg" Order="3">
+        <![CDATA[NOT WIXUI_DONTVALIDATEPATH AND WIXUI_INSTALLDIR_VALID<>"1"]]>
+      </Publish>
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="4">
+        WIXUI_DONTVALIDATEPATH OR WIXUI_INSTALLDIR_VALID="1"
+      </Publish>
+      <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Property="_BrowseProperty" Value="[WIXUI_INSTALLDIR]" Order="1">1</Publish>
+      <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Event="SpawnDialog" Value="BrowseDlg" Order="2">1</Publish>
+
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="InstallDirDlg" Order="1">NOT Installed</Publish>
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2">Installed AND NOT PATCH</Publish>
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2">Installed AND PATCH</Publish>
+
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg">1</Publish>
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg">1</Publish>
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg">1</Publish>
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg">1</Publish>
+    </UI>
+
+    <UIRef Id="WixUI_Common" />
+  </Product>
+</Wix>

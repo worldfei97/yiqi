@@ -64,3 +64,82 @@ tasks.matching { it.name == "createRuntimeImage" }.configureEach {
         }
     }
 }
+
+// 品牌化中文 MSI 安装包：基于 createDistributable 产物走自定义 WiX 3 向导，
+// 修复默认 jpackage MSI 无品牌界面/无图标/应用名显示为 yiqi 而非「意栖」的问题。
+tasks.register("packageYiqiMsi") {
+    group = "compose desktop"
+    description = "Build branded Chinese MSI installer (Product Name = 意栖, custom wizard artwork & icons)"
+    dependsOn("createDistributable")
+    doLast {
+        val wixDir = File(System.getenv("WIX_PATH") ?: "F:\\20_projects\\tools\\wix3")
+        require(File(wixDir, "candle.exe").isFile) { "WiX3 not found in ${wixDir.absolutePath}" }
+        val javaBin = File(System.getProperty("java.home"), "bin/java.exe")
+        val appDir = layout.buildDirectory.dir("compose/binaries/main/app/yiqi").get().asFile
+        val workDir = layout.buildDirectory.dir("installer").get().asFile.apply { mkdirs() }
+        val msiDir = layout.buildDirectory.dir("compose/binaries/main/msi").get().asFile.apply { mkdirs() }
+        val installerSrc = file("installer")
+        val iconFile = file("icons/yiqi.ico")
+        val shortVersion = yiqiPackageVersion.removeSuffix(".0")
+        val msiOut = File(msiDir, "yiqi-$shortVersion.msi")
+        val harvestedWxs = File(workDir, "harvested.wxs")
+
+        // 1. 生成品牌位图（dialog.bmp 493x312 + banner.bmp 493x58）
+        exec {
+            commandLine(
+                javaBin.absolutePath,
+                File(installerSrc, "GenInstallerArt.java").absolutePath,
+                workDir.absolutePath,
+                shortVersion,
+            )
+        }
+        // 2. 收集 app-image 除 yiqi.exe 外的全部文件
+        exec {
+            commandLine(
+                File(wixDir, "heat.exe").absolutePath,
+                "dir", appDir.absolutePath,
+                "-nologo",
+                "-cg", "YiqiAppFiles",
+                "-dr", "INSTALLDIR",
+                "-gg", "-sfrag", "-srd", "-sreg", "-suid",
+                "-t", File(installerSrc, "exclude-exe.xslt").absolutePath,
+                "-var", "var.AppDir",
+                "-out", harvestedWxs.absolutePath,
+            )
+        }
+        // 3. 编译 WiX 源码
+        exec {
+            commandLine(
+                File(wixDir, "candle.exe").absolutePath,
+                "-nologo",
+                "-arch", "x64",
+                "-ext", "WixUIExtension",
+                "-ext", "WixUtilExtension",
+                "-dAppVersion=$yiqiPackageVersion",
+                "-dAppDir=${appDir.absolutePath}",
+                "-dIconPath=${iconFile.absolutePath}",
+                "-dArtDir=${workDir.absolutePath}",
+                "-out", "${workDir.absolutePath}\\",
+                File(installerSrc, "yiqi.wxs").absolutePath,
+                harvestedWxs.absolutePath,
+            )
+        }
+        // 4. 链接生成中文品牌 MSI（per-user 安装到 LocalAppData\Programs\yiqi，关闭 ICE38/64/91 误报）
+        exec {
+            commandLine(
+                File(wixDir, "light.exe").absolutePath,
+                "-nologo",
+                "-ext", "WixUIExtension",
+                "-ext", "WixUtilExtension",
+                "-cultures:zh-cn",
+                "-sice:ICE38",
+                "-sice:ICE64",
+                "-sice:ICE91",
+                "-out", msiOut.absolutePath,
+                File(workDir, "yiqi.wixobj").absolutePath,
+                File(workDir, "harvested.wixobj").absolutePath,
+            )
+        }
+        logger.lifecycle("Branded MSI written to ${msiOut.absolutePath}")
+    }
+}
