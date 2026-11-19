@@ -150,16 +150,22 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
         refreshPermissions()
     }
 
+    fun collectStylePrefs() = buildJsonObject {
+        app.prefs.all.filterKeys { it.startsWith("list_color:") || it.startsWith("list_icon:") }
+            .forEach { (k, v) -> (v as? Int)?.let { put(k, it) } }
+    }
+
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) {
-            val stylePrefs = buildJsonObject {
-                app.prefs.all.filterKeys { it.startsWith("list_color:") || it.startsWith("list_icon:") }
-                    .forEach { (k, v) -> put(k, (v as Int)) }
+            try {
+                val stylePrefs = collectStylePrefs()
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    Backup.exportTo(out, app.db, stylePrefs) { name -> app.mediaDir.resolve(name).takeIf { it.isFile }?.readBytes() }
+                }
+                importResult = "已导出备份"
+            } catch (e: Exception) {
+                importResult = "导出失败：${e.message}"
             }
-            context.contentResolver.openOutputStream(uri)?.use { out ->
-                Backup.exportTo(out, app.db, stylePrefs) { name -> app.mediaDir.resolve(name).takeIf { it.isFile }?.readBytes() }
-            }
-            importResult = "已导出"
         }
     }
     val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -168,7 +174,7 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                 val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@rememberLauncherForActivityResult
                 val safetyFile = java.io.File(app.getExternalFilesDir(null), "pre-import-" + Backup.fileName(System.currentTimeMillis()))
                 safetyFile.outputStream().use { out ->
-                    Backup.exportTo(out, app.db) { name -> app.mediaDir.resolve(name).takeIf { it.isFile }?.readBytes() }
+                    Backup.exportTo(out, app.db, collectStylePrefs()) { name -> app.mediaDir.resolve(name).takeIf { it.isFile }?.readBytes() }
                 }
                 val result = Backup.importFrom(bytes, app.db, app.mediaDir, safetyFile.absolutePath)
                 // 清单样式偏好原样写回
@@ -409,7 +415,7 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                     Text("$trashCount 项", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 HorizontalDivider(color = divColor)
-                Text("导出备份", fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable { export.launch("yiqi-backup.zip") }.padding(vertical = 15.dp))
+                Text("导出备份", fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable { export.launch(Backup.fileName(System.currentTimeMillis())) }.padding(vertical = 15.dp))
                 HorizontalDivider(color = divColor)
                 Text("导入备份", fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable { import.launch(arrayOf("application/zip")) }.padding(vertical = 15.dp))
                 HorizontalDivider(color = divColor)

@@ -62,7 +62,7 @@ object Backup {
 
     /** 导出。媒体内容经 mediaLoader 注入（平台层负责把附件名读成字节），读不到的条目跳过。 */
     fun exportTo(output: OutputStream, db: Db, settings: JsonObject? = null, mediaLoader: (String) -> ByteArray? = { null }) {
-        val zip = ZipOutputStream(output)
+        val zip = ZipOutputStream(output, StandardCharsets.UTF_8)
         zip.use {
             zip.putNextEntry(ZipEntry("data.json"))
             zip.write(snapshot(db, settings).toString().toByteArray(StandardCharsets.UTF_8))
@@ -128,7 +128,7 @@ object Backup {
         if (bytes.size >= 2 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()) {
             var json: ByteArray? = null
             val media = HashMap<String, ByteArray>()
-            ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+            ZipInputStream(ByteArrayInputStream(bytes), StandardCharsets.UTF_8).use { zip ->
                 var entry: ZipEntry? = zip.nextEntry
                 while (entry != null) {
                     if (!entry.isDirectory) {
@@ -255,8 +255,8 @@ object Backup {
 
     private fun replaceMedia(target: File, staging: File) {
         deleteRecursively(target)
-        if (staging.renameTo(target)) return
-        if (!target.mkdirs()) throw IOException("无法恢复媒体目录")
+        if (!target.exists() && staging.renameTo(target)) return
+        if (!target.isDirectory && !target.mkdirs()) throw IOException("无法恢复媒体目录")
         staging.listFiles()?.forEach { source -> source.copyTo(File(target, source.name), overwrite = true) }
         deleteRecursively(staging)
     }
@@ -267,10 +267,18 @@ object Backup {
         file.delete()
     }
 
-    /** 媒体名只留最后一段且限 [A-Za-z0-9._-]，防路径穿越。 */
+    /**
+     * 媒体文件名清洗：同时兼容两端保留的中文、空格、(2) 重名后缀，
+     * 同时剥离正反斜杠路径前缀并拒绝空名 / . / .. / 控制字符 / Windows 非法字符。
+     */
     fun safeName(path: String?): String {
-        val name = File(path ?: "").name
-        if (name.isEmpty() || !name.matches(Regex("[A-Za-z0-9._-]+"))) throw IllegalArgumentException("非法媒体文件名")
+        val name = (path ?: "").replace('\\', '/').substringAfterLast('/').trim()
+        if (name.isEmpty() || name == "." || name == ".." || name.length > 240) {
+            throw IllegalArgumentException("非法媒体文件名")
+        }
+        if (name.any { it.code < 0x20 || it in ":*?\"<>|" }) {
+            throw IllegalArgumentException("非法媒体文件名")
+        }
         return name
     }
 

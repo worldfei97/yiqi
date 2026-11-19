@@ -274,7 +274,9 @@ fun SettingsPane() {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Button(onClick = {
                             scope.launch(Dispatchers.Swing) {
-                                val chooser = javax.swing.JFileChooser()
+                                val chooser = javax.swing.JFileChooser().apply {
+                                    selectedFile = File(Backup.fileName(System.currentTimeMillis()))
+                                }
                                 if (chooser.showSaveDialog(null) == javax.swing.JFileChooser.APPROVE_OPTION) {
                                     val picked = chooser.selectedFile
                                     val target = if (picked.name.endsWith(".zip", ignoreCase = true)) picked else File(picked.absolutePath + ".zip")
@@ -310,6 +312,7 @@ fun SettingsPane() {
                                             DesktopApp.importStylePrefs(res.settings?.jsonObject)
                                             DesktopApp.ensureUnfiledList()
                                             Recurrence.expand(DesktopApp.db, System.currentTimeMillis())
+                                            DesktopApp.resetReminderRuntimeAfterImport()
                                             res
                                         }
                                         DesktopApp.bump()

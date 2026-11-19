@@ -126,9 +126,56 @@ class BackupTest {
     @Test fun `文件名清洗防路径穿越`() {
         assertEquals("a.png", Backup.safeName("img/a.png"))
         assertEquals("a.png", Backup.safeName("a.png"))
-        // 取最后一段即化解穿越，旧版语义如此
+        // 取最后一段即化解正反斜杠路径穿越
         assertEquals("a.png", Backup.safeName("../a.png"))
+        assertEquals("a.png", Backup.safeName("..\\dir\\a.png"))
+        // 允许两端保留的中文、空格、(2) 括号重名后缀
+        assertEquals("会议纪要.pdf", Backup.safeName("会议纪要.pdf"))
+        assertEquals("屏幕截图 2026-11-19 (2).png", Backup.safeName("media/屏幕截图 2026-11-19 (2).png"))
         assertFailsWith<IllegalArgumentException> { Backup.safeName("") }
-        assertFailsWith<IllegalArgumentException> { Backup.safeName("白名单外.png") }
+        assertFailsWith<IllegalArgumentException> { Backup.safeName("..") }
+        assertFailsWith<IllegalArgumentException> { Backup.safeName("../..") }
+        assertFailsWith<IllegalArgumentException> { Backup.safeName("bad:name.png") }
+        assertFailsWith<IllegalArgumentException> { Backup.safeName("bad\u0000.png") }
+    }
+
+    @Test fun `中文与空格括号附件跨端往返并覆盖已有媒体目录`() {
+        val db = memDb()
+        val unfiledUuid = "7c3a1d9e-4b2f-4c6a-8d5e-1f0a2b3c4d5e"
+        db.yiqi.listsQueries.insertList("未分类", 0xFF8E8E93.toInt().toLong(), 0L, 2L, unfiledUuid, now)
+        val unfiledId = db.yiqi.listsQueries.selectAllLists().executeAsList().first { it.uuid == unfiledUuid }._id
+        db.yiqi.notesQueries.insertNote(unfiledId, "跨端记事", "含中文和重名附件", null, now, now, "uuid-note-cn", now)
+        val noteId = db.yiqi.notesQueries.selectAllNotes().executeAsList().single()._id
+        val imgName = "屏幕截图 2026-11-19 (2).png"
+        val pdfName = "会议纪要.pdf"
+        val imgBytes = "PNG-CN-BYTES".toByteArray()
+        val pdfBytes = "PDF-CN-BYTES".toByteArray()
+        db.yiqi.attachmentsQueries.insertAttachment(noteId, imgName, "image/png", imgBytes.size.toLong(), 0, 0)
+        db.yiqi.attachmentsQueries.insertAttachment(noteId, pdfName, "application/pdf", pdfBytes.size.toLong(), 0, 1)
+
+        val out = ByteArrayOutputStream()
+        Backup.exportTo(out, db) { name ->
+            when (name) {
+                imgName -> imgBytes
+                pdfName -> pdfBytes
+                else -> null
+            }
+        }
+
+        val db2 = memDb()
+        val mediaDir = tmpDir()
+        // 预先在目标目录放一个旧文件，验证覆盖恢复路径正常
+        File(mediaDir, "old.txt").writeText("stale")
+        try {
+            val res = Backup.importFrom(out.toByteArray(), db2, mediaDir)
+            assertEquals(0, res.tasks)
+            assertEquals(1, res.notes)
+            val atts = db2.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
+            assertEquals(listOf(imgName, pdfName), atts.map { it.path })
+            kotlin.test.assertTrue(imgBytes.contentEquals(File(mediaDir, imgName).readBytes()))
+            kotlin.test.assertTrue(pdfBytes.contentEquals(File(mediaDir, pdfName).readBytes()))
+        } finally {
+            mediaDir.deleteRecursively()
+        }
     }
 }

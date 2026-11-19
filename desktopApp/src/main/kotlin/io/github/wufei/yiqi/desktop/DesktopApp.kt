@@ -370,6 +370,18 @@ object DesktopApp {
         activeToast.value = null
     }
 
+    /** 导入备份覆盖整库后清理内存提醒状态，防止新库提醒因旧 ID 缓存被跳过。 */
+    fun resetReminderRuntimeAfterImport() {
+        fired.clear()
+        stopAlarmSoundLoop()
+        SwingUtilities.invokeLater {
+            Snapshot.withMutableSnapshot {
+                activeAlert.value = null
+                activeToast.value = null
+            }
+        }
+    }
+
     fun snoozeActiveToast(minutes: Int) {
         val alert = activeToast.value ?: return
         activeToast.value = null
