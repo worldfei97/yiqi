@@ -163,6 +163,7 @@ internal fun AlarmDurationDialog(
 @Composable
 fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
     val app = LocalContext.current.app
+    val dissolve = LocalDissolveController.current
     val tasks = remember(dataVersion) { app.db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted != 0L } }
     val notes = remember(dataVersion) { app.db.yiqi.notesQueries.selectAllNotes().executeAsList().filter { it.deleted != 0L } }
     var confirmEmpty by remember { mutableStateOf(false) }
@@ -196,7 +197,7 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                             shape = RoundedCornerShape(18.dp),
                             color = MaterialTheme.colorScheme.surface,
                             border = Pal.softCardBorder(MaterialTheme.colorScheme),
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).dissolvable("trash-t-${t._id}"),
                         ) {
                             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
@@ -219,7 +220,7 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                             shape = RoundedCornerShape(18.dp),
                             color = MaterialTheme.colorScheme.surface,
                             border = Pal.softCardBorder(MaterialTheme.colorScheme),
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).dissolvable("trash-n-${n._id}"),
                         ) {
                             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
@@ -270,11 +271,14 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
             confirmButton = {
                 TextButton(onClick = {
                     purgeTask = null
-                    app.db.yiqi.remindersQueries.deleteForTask(t._id)
-                    app.db.yiqi.subsQueries.deleteForTask(t._id)
-                    app.db.yiqi.tagsQueries.deleteForTask(t._id)
-                    app.db.yiqi.tasksQueries.deleteTaskHard(t._id)
-                    onBump()
+                    val commit = {
+                        app.db.yiqi.remindersQueries.deleteForTask(t._id)
+                        app.db.yiqi.subsQueries.deleteForTask(t._id)
+                        app.db.yiqi.tagsQueries.deleteForTask(t._id)
+                        app.db.yiqi.tasksQueries.deleteTaskHard(t._id)
+                        onBump()
+                    }
+                    if (dissolve != null) dissolve.trigger("trash-t-${t._id}", DissolvePreset.SHATTER, commit) else commit()
                 }) { Text("永久删除", color = Pal.danger) }
             },
             dismissButton = { TextButton(onClick = { purgeTask = null }) { Text("取消") } },
@@ -288,9 +292,12 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
             confirmButton = {
                 TextButton(onClick = {
                     purgeNote = null
-                    app.db.yiqi.attachmentsQueries.deleteForNote(n._id)
-                    app.db.yiqi.notesQueries.deleteNoteHard(n._id)
-                    onBump()
+                    val commit = {
+                        app.db.yiqi.attachmentsQueries.deleteForNote(n._id)
+                        app.db.yiqi.notesQueries.deleteNoteHard(n._id)
+                        onBump()
+                    }
+                    if (dissolve != null) dissolve.trigger("trash-n-${n._id}", DissolvePreset.SHATTER, commit) else commit()
                 }) { Text("永久删除", color = Pal.danger) }
             },
             dismissButton = { TextButton(onClick = { purgeNote = null }) { Text("取消") } },

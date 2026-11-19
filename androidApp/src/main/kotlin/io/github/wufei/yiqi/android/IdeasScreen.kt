@@ -424,17 +424,19 @@ private fun IdeaCard(
             state = dismissState,
             enableDismissFromStartToEnd = false,
             backgroundContent = {
-                Box(
-                    Modifier.fillMaxSize()
-                        .background(Pal.danger, RoundedCornerShape(20.dp)),
-                    contentAlignment = Alignment.CenterEnd,
-                ) {
-                    Icon(Icons.Filled.Delete, "删除", Modifier.padding(horizontal = 24.dp), tint = Color.White)
+                if (LocalDissolveController.current?.isHidden("idea-${idea._id}") != true) {
+                    Box(
+                        Modifier.fillMaxSize()
+                            .background(Pal.danger, RoundedCornerShape(20.dp)),
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
+                        Icon(Icons.Filled.Delete, "删除", Modifier.padding(horizontal = 24.dp), tint = Color.White)
+                    }
                 }
             },
         ) {
             Card(
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).clickable(onClick = onOpen),
+                modifier = Modifier.fillMaxWidth().dissolvable("idea-${idea._id}").clip(RoundedCornerShape(20.dp)).clickable(onClick = onOpen),
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = Pal.softCardBorder(MaterialTheme.colorScheme),
@@ -465,15 +467,20 @@ private fun IdeaCard(
 @Composable
 private fun DeleteIdeaDialog(idea: Notes, onBump: () -> Unit, onDismiss: () -> Unit) {
     val app = LocalContext.current.app
+    val dissolve = LocalDissolveController.current
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("删除想法") },
         text = { Text("删掉这条想法？可在回收站恢复。") },
         confirmButton = {
             TextButton(onClick = {
-                val now = System.currentTimeMillis()
-                app.db.yiqi.notesQueries.softDeleteNote(now, now, idea._id)
-                onBump(); onDismiss()
+                onDismiss()
+                val commit = {
+                    val now = System.currentTimeMillis()
+                    app.db.yiqi.notesQueries.softDeleteNote(now, now, idea._id)
+                    onBump()
+                }
+                if (dissolve != null) dissolve.trigger("idea-${idea._id}", DissolvePreset.DUST, commit) else commit()
             }) { Text("删除", color = Pal.danger) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },

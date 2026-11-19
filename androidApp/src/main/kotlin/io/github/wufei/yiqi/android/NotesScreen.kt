@@ -138,6 +138,7 @@ fun NotesScreen(
     val atts = remember(dataVersion) {
         app.db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList().groupBy { it.note }
     }
+    val dissolve = LocalDissolveController.current
     // 左滑删除的确认对象；与想法页同构：滑到底弹确认框，软删进回收站
     var deleteFor by remember { mutableStateOf<Notes?>(null) }
     var imagePreview by remember(listId) { mutableStateOf<Pair<Long, Int>?>(null) }
@@ -221,8 +222,11 @@ fun NotesScreen(
                         onDelete = { deleteFor = n },
                         onLongDelete = {
                             playback.stop()
-                            app.db.yiqi.notesQueries.softDeleteNote(System.currentTimeMillis(), System.currentTimeMillis(), n._id)
-                            onBump()
+                            val commit = {
+                                app.db.yiqi.notesQueries.softDeleteNote(System.currentTimeMillis(), System.currentTimeMillis(), n._id)
+                                onBump()
+                            }
+                            if (dissolve != null) dissolve.trigger("note-${n._id}", DissolvePreset.SHATTER, commit) else commit()
                         },
                     )
                 }
@@ -275,14 +279,19 @@ internal fun App.deleteNoteAttachment(attachment: Attachments) {
 @Composable
 private fun DeleteNoteDialog(n: Notes, onBump: () -> Unit, onDismiss: () -> Unit) {
     val app = LocalContext.current.app
+    val dissolve = LocalDissolveController.current
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("删除记事") },
         text = { Text("删掉这条记事？可在回收站恢复。") },
         confirmButton = {
             TextButton(onClick = {
-                app.db.yiqi.notesQueries.softDeleteNote(System.currentTimeMillis(), System.currentTimeMillis(), n._id)
-                onBump(); onDismiss()
+                onDismiss()
+                val commit = {
+                    app.db.yiqi.notesQueries.softDeleteNote(System.currentTimeMillis(), System.currentTimeMillis(), n._id)
+                    onBump()
+                }
+                if (dissolve != null) dissolve.trigger("note-${n._id}", DissolvePreset.SHATTER, commit) else commit()
             }) { Text("删除", color = Pal.danger) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
@@ -316,16 +325,19 @@ private fun NoteCard(
         enableDismissFromStartToEnd = false,
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp),
         backgroundContent = {
-            Box(
-                Modifier.fillMaxSize().background(Pal.danger, RoundedCornerShape(20.dp)),
-                contentAlignment = Alignment.CenterEnd,
-            ) {
-                Icon(Icons.Filled.Delete, "删除", Modifier.padding(horizontal = 24.dp), tint = Color.White)
+            if (LocalDissolveController.current?.isHidden("note-${n._id}") != true) {
+                Box(
+                    Modifier.fillMaxSize().background(Pal.danger, RoundedCornerShape(20.dp)),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    Icon(Icons.Filled.Delete, "删除", Modifier.padding(horizontal = 24.dp), tint = Color.White)
+                }
             }
         },
     ) {
         Card(
             modifier = Modifier.fillMaxWidth()
+                .dissolvable("note-${n._id}")
                 .clip(RoundedCornerShape(20.dp))
                 .combinedClickable(onClick = onOpen, onLongClick = onLongDelete),
             shape = RoundedCornerShape(20.dp),

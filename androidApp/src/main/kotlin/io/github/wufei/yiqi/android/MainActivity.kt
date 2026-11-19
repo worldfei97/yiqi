@@ -240,6 +240,7 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
         bump()
     }
 
+    DissolveOverlayHost {
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
@@ -456,6 +457,7 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
         ListMenuDialog(l, onDismiss = { menuList = null }, onBump = bump, onDeleted = {
             if (noteListId == l._id) noteListId = unfiledId
         })
+    }
     }
 }
 

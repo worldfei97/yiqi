@@ -323,12 +323,14 @@ private fun TaskRow(
         // 多选态禁滑：长按进选择后滑动会跟 Checkbox 冲突
         enableDismissFromEndToStart = !selecting,
         backgroundContent = {
-            Box(
-                Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 4.dp)
-                    .background(Pal.danger, RoundedCornerShape(18.dp)),
-                contentAlignment = Alignment.CenterEnd,
-            ) {
-                Icon(Icons.Filled.Delete, "删除", Modifier.padding(horizontal = 20.dp), tint = Color.White)
+            if (LocalDissolveController.current?.isHidden("task-${t._id}") != true) {
+                Box(
+                    Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 4.dp)
+                        .background(Pal.danger, RoundedCornerShape(18.dp)),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    Icon(Icons.Filled.Delete, "删除", Modifier.padding(horizontal = 20.dp), tint = Color.White)
+                }
             }
         },
     ) {
@@ -336,7 +338,7 @@ private fun TaskRow(
             shape = RoundedCornerShape(18.dp),
             color = MaterialTheme.colorScheme.surface,
             border = Pal.softCardBorder(MaterialTheme.colorScheme),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).dissolvable("task-${t._id}"),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -405,16 +407,21 @@ private fun TaskRow(
 @Composable
 private fun DeleteTaskDialog(t: Tasks, onBump: () -> Unit, onDismiss: () -> Unit) {
     val app = LocalContext.current.app
+    val dissolve = LocalDissolveController.current
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("删除待办") },
         text = { Text("删掉这条待办？可在回收站恢复。") },
         confirmButton = {
             TextButton(onClick = {
-                val now = System.currentTimeMillis()
-                app.db.yiqi.tasksQueries.softDeleteTask(now, now, t._id)
-                Reminders.rescheduleAll(app)
-                onBump(); onDismiss()
+                onDismiss()
+                val commit = {
+                    val now = System.currentTimeMillis()
+                    app.db.yiqi.tasksQueries.softDeleteTask(now, now, t._id)
+                    Reminders.rescheduleAll(app)
+                    onBump()
+                }
+                if (dissolve != null) dissolve.trigger("task-${t._id}", DissolvePreset.SHATTER, commit) else commit()
             }) { Text("删除", color = Pal.danger) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
