@@ -23,7 +23,7 @@ dependencies {
     implementation("org.jetbrains.compose.foundation:foundation:1.9.0")
 }
 
-val yiqiPackageVersion = "0.1.0"
+val yiqiPackageVersion = "0.2.0"
 
 tasks.processResources {
     inputs.property("yiqiPackageVersion", yiqiPackageVersion)

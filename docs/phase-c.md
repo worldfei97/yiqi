@@ -87,3 +87,22 @@ adb shell am instrument -w io.github.wufei.yiqi.test/io.github.wufei.yiqi.androi
 - `adb reboot` 曾使 swiftshader 模拟器进程段错误（exit 139）——重启模拟器即可，guest 数据不丢；BootReceiver 验收以冷启动为准。
 - `adb shell input text` 不支持中文（本镜像 NPE）；中文输入验收改用既有数据或 ASCII。DocumentsUI 的 Recent 不索引 adb push 的文件，走 Show roots → Downloads。
 - 新增文件：`ListStyle.kt`（色圈/图标面板）、`ListMenu.kt`（清单菜单 + 可拖抽屉区块）、`CalendarTimeline.kt`（重叠分列 + 周/日时间轴）。
+
+## 后续演进与当前定稿（2026-11-19）
+
+在第一、二批验收基础上，结合真机实测与产品打磨，Android 端结构与交互定稿如下：
+
+1. **三域模型收敛**：
+   - 确立「想法 / 待办 / 记事」三域：待办不再划分自定义清单，统一按「今天 / 最近 7 天 / 计划 / 无日期 / 已完成」智能分组与日历管理；自定义清单专属于「记事」域。
+   - 待办编辑页移除「提前提醒」多选行，设了开始时间默认按「准时」提醒（`shared` 与备份协议仍保留多提醒字段兼容）；开始/结束时间选择器默认键盘输入精确分钟，支持切换表盘。
+2. **提醒口径与强提醒链路升级**：
+   - `ReminderScanner.triggerOf` 改为**优先按开始时间 `due` 触发**（即使设置了结束时间 `end` 也以开始时间为准，贪睡 `snooze` 仍优先）。
+   - 闹钟调度升级为系统 `AlarmManager.setAlarmClock`；新增 `ReminderAlarmService`（闹钟音频通道持续循环响铃与震动，时长 30/60/120 秒可配，支持在设置中切回普通通知）、`ReminderAlarmActivity`（锁屏亮屏全屏操作页）、`KeepAliveService`（后台常驻守护开关）及 `ReminderMaintenanceJob`（系统 `JobScheduler` 15 分钟周期巡检 + 最近 30 分钟漏提醒补发，替代原评估的 `WorkManager`）。
+   - 设置页补齐 Android 12+ 精确闹钟权限（直接查询 `AppOpsManager`）、Android 14+ 锁屏全屏提醒权限、电池优化白名单、应用详情自启动引导及「5 秒强提醒测试」诊断入口。
+3. **媒体与视觉体验升级**：
+   - 记事视频改为应用内播放器（`NoteVideoViewer`，支持进度条、点击显隐控制与返回键/侧滑返回退出），并统一图片/视频删除与文件名显示。
+   - 界面升级为柔彩大圆角卡片 + 悬浮胶囊底栏 + 矢量小角色「小栖」（`YiqiMascot`），8 档强调色实时联动 App 内品牌图标（`BrandTileBrush`）；新增「界面动效」开关（默认动态 / 可切静态）。
+   - 新增原生卡片删除粒子消散引擎（`DissolveEngine.kt`：Android 13+ AGSL `RuntimeShader`，API 26–32 自适应网格 `Canvas` 批量粒子降级），仅用于卡片删除，900ms 消散完成后再提交删除与列表补位。
+4. **代码拆分**：
+   - 记事编辑器拆入 `NoteEditorSheet.kt`；设置辅助项与回收站拆入 `SettingsAuxScreens.kt`。
+   - 当前正式包产物命名为 `yiqi-0.2.apk`（`versionName` 后续可随发版同步升级）。

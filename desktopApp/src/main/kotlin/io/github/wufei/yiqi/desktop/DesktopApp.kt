@@ -3,6 +3,7 @@ package io.github.wufei.yiqi.desktop
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.sun.jna.platform.win32.Advapi32Util
 import com.sun.jna.platform.win32.User32
 import com.sun.jna.platform.win32.WinReg
@@ -11,10 +12,16 @@ import dorkbox.notify.Notify
 import dorkbox.systemTray.MenuItem
 import dorkbox.systemTray.SystemTray
 import io.github.wufei.yiqi.core.Recurrence
+import io.github.wufei.yiqi.core.ReminderScanner
 import io.github.wufei.yiqi.db.Db
 import io.github.wufei.yiqi.db.YiqiDatabase
-import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
 import java.awt.Desktop
+import java.awt.Toolkit
 import java.awt.image.BufferedImage
 import java.io.File
 import java.net.InetAddress
@@ -29,15 +36,32 @@ import java.util.Properties
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import javax.imageio.ImageIO
 import javax.swing.SwingUtilities
 import javax.swing.UIManager
 import kotlin.system.exitProcess
 
+data class ReminderAlert(
+    val reminderId: Long,
+    val taskId: Long,
+    val title: String,
+    val dueMillis: Long?,
+    val isTest: Boolean = false,
+)
+
+data class SavedWindowBounds(
+    val x: Int?,
+    val y: Int?,
+    val width: Int,
+    val height: Int,
+    val maximized: Boolean,
+)
+
 /**
- * 桌面端应用单例：库（%APPDATA%/yiqi/tasks.db）、托盘常驻、
- * ScheduledExecutor 提醒巡检（roadmap 阶段 D 的 v1 提醒方案）、偏好 Properties。
+ * 桌面端应用单例：库（%APPDATA%/yiqi/tasks.db）、单实例互斥、托盘常驻、
+ * ScheduledExecutor 提醒巡检与桌面强提醒弹窗、偏好 Properties、窗口状态记忆。
  */
 object DesktopApp {
     lateinit var db: Db
@@ -47,22 +71,26 @@ object DesktopApp {
     /** 数据变更版本号：界面读它重组，任何线程 bump。 */
     val dataVersion = mutableStateOf(0L)
 
+    /** Windows 系统深浅色实时状态（启动与 15s 巡检自动刷新）。 */
+    val systemDark = mutableStateOf(false)
+
+    /** 桌面强提醒弹窗状态（非空时弹出独立置顶提醒窗，即使主窗缩进托盘）。 */
+    val activeAlert = mutableStateOf<ReminderAlert?>(null)
+
     private val scheduler = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "yiqi-reminders") }
     private val fired = ConcurrentHashMap<Long, Long>()
     private val prefs = Properties()
     private var lockChannel: FileChannel? = null
     private var lock: FileLock? = null
+    @Volatile private var alarmRingFuture: ScheduledFuture<*>? = null
+    @Volatile private var alarmStopFuture: ScheduledFuture<*>? = null
     @Volatile private var lastExpandDay: LocalDate = LocalDate.now()
     var showWindow: () -> Unit = {}
 
-    /** 全局快捷键触发时 bump：界面切到收集箱并聚焦快速添加（对应旧版「记一笔」）。 */
+    /** 全局快捷键触发时 bump：界面切到待办今日并聚焦快速添加。 */
     val quickAddSignal = mutableStateOf(0L)
     var onHotkey: () -> Unit = {}
 
-    /**
-     * 单实例互斥：抢占锁文件并监听本地唤醒端口。
-     * 若已有实例在运行，向其发送 SHOW 指令并返回 false。
-     */
     fun acquireSingleInstance(): Boolean {
         val lockFile = File(dataDir, "yiqi.lock").toPath()
         val portFile = File(dataDir, "instance.port")
@@ -116,11 +144,13 @@ object DesktopApp {
         prefsFile().takeIf { it.exists() }?.inputStream()?.use { prefs.load(it) }
         Pal.themeMode = prefThemeMode()
         Pal.accentIndex = prefAccent()
+        Pal.dynamicMotion = prefDynamicMotion()
+        systemDark.value = querySystemDark()
         lastExpandDay = LocalDate.now()
         Recurrence.expand(db, System.currentTimeMillis())
         startTray()
         startHotkey()
-        scheduler.scheduleAtFixedRate({ runCatching { checkReminders() } }, 10, 15, TimeUnit.SECONDS)
+        scheduler.scheduleAtFixedRate({ runCatching { periodicTick() } }, 10, 15, TimeUnit.SECONDS)
     }
 
     fun ensureUnfiledList() {
@@ -139,16 +169,65 @@ object DesktopApp {
         dataVersion.value = dataVersion.value + 1
     }
 
-    fun prefShowTitle(): Boolean = prefs.getProperty("show_title", "false").toBoolean()
+    fun prefShowTitle(): Boolean = prefs.getProperty("show_title", "true").toBoolean()
     fun prefThemeMode(): Int = prefs.getProperty("theme_mode", "0").toIntOrNull() ?: 0
     fun prefAccent(): Int = prefs.getProperty("accent", "0").toIntOrNull() ?: 0
+    fun prefDynamicMotion(): Boolean = prefs.getProperty("dynamic_motion", "true").toBoolean()
+    fun prefStrongReminder(): Boolean = prefs.getProperty("strong_reminder", "true").toBoolean()
+    fun prefAlarmDurationSec(): Int = (prefs.getProperty("alarm_duration_sec", "60").toIntOrNull() ?: 60)
+        .let { if (it in listOf(30, 60, 120)) it else 60 }
 
+    @Synchronized
+    fun exportStylePrefs(): JsonObject = buildJsonObject {
+        prefs.stringPropertyNames()
+            .filter { it.startsWith("list_color:") || it.startsWith("list_icon:") }
+            .forEach { k ->
+                prefs.getProperty(k)?.toIntOrNull()?.let { put(k, it) }
+            }
+    }
+
+    @Synchronized
+    fun importStylePrefs(settings: JsonObject?) {
+        if (settings == null) return
+        var changed = false
+        settings.forEach { (k, v) ->
+            if (k.startsWith("list_color:") || k.startsWith("list_icon:")) {
+                val iv = (v as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: return@forEach
+                prefs.setProperty(k, iv.toString())
+                changed = true
+            }
+        }
+        if (changed) runCatching { prefsFile().outputStream().use { prefs.store(it, null) } }
+    }
+
+    fun prefWindowBounds(): SavedWindowBounds {
+        val w = (prefs.getProperty("win_w")?.toIntOrNull() ?: 1080).coerceIn(760, 3840)
+        val h = (prefs.getProperty("win_h")?.toIntOrNull() ?: 720).coerceIn(520, 2160)
+        val x = prefs.getProperty("win_x")?.toIntOrNull()
+        val y = prefs.getProperty("win_y")?.toIntOrNull()
+        val max = prefs.getProperty("win_max", "false").toBoolean()
+        return SavedWindowBounds(x, y, w, h, max)
+    }
+
+    @Synchronized
+    fun saveWindowBounds(x: Int?, y: Int?, width: Int, height: Int, maximized: Boolean) {
+        if (!maximized) {
+            if (x != null) prefs.setProperty("win_x", x.toString())
+            if (y != null) prefs.setProperty("win_y", y.toString())
+            prefs.setProperty("win_w", width.coerceIn(760, 3840).toString())
+            prefs.setProperty("win_h", height.coerceIn(520, 2160).toString())
+        }
+        prefs.setProperty("win_max", maximized.toString())
+        runCatching { prefsFile().outputStream().use { prefs.store(it, null) } }
+    }
+
+    @Synchronized
     fun setPref(key: String, value: String) {
         prefs.setProperty(key, value)
         prefsFile().outputStream().use { prefs.store(it, null) }
     }
 
-    fun isSystemDark(): Boolean = runCatching {
+    fun querySystemDark(): Boolean = runCatching {
         Advapi32Util.registryGetIntValue(
             WinReg.HKEY_CURRENT_USER,
             "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
@@ -164,9 +243,12 @@ object DesktopApp {
         }
     }
 
+    /** 保留原始可读文件名，重名自动加 (2)、(3) 后缀（与 Android uniqueMediaName 一致）。 */
     fun importMediaFile(source: File): Pair<String, String> {
+        val raw = source.name.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim()
         val ext = source.extension.lowercase()
-        val name = UUID.randomUUID().toString() + if (ext.isNotEmpty()) ".$ext" else ""
+        val candidate = raw.ifBlank { UUID.randomUUID().toString() + if (ext.isNotEmpty()) ".$ext" else "" }
+        val name = uniqueMediaName(mediaDir, candidate)
         val dest = mediaDir.resolve(name)
         source.copyTo(dest, overwrite = true)
         val mime = runCatching { Files.probeContentType(dest.toPath()) }.getOrNull() ?: when (ext) {
@@ -176,15 +258,108 @@ object DesktopApp {
             "gif" -> "image/gif"
             "mp4", "mkv", "mov" -> "video/$ext"
             "m4a", "mp3", "wav", "ogg" -> "audio/$ext"
+            "pdf" -> "application/pdf"
             else -> "application/octet-stream"
         }
         return name to mime
     }
 
+    fun nextUniqueMediaName(candidate: String): String = uniqueMediaName(mediaDir, candidate)
+
+    private fun uniqueMediaName(dir: File, candidate: String): String {
+        if (!File(dir, candidate).exists()) return candidate
+        val dot = candidate.lastIndexOf('.')
+        val stem = if (dot > 0) candidate.substring(0, dot) else candidate
+        val suffix = if (dot > 0) candidate.substring(dot) else ""
+        var n = 2
+        while (File(dir, "$stem ($n)$suffix").exists()) n++
+        return "$stem ($n)$suffix"
+    }
+
+    /** 5 秒测试提醒（与 Android 诊断入口一致）。 */
+    fun scheduleTestReminder5s() {
+        scheduler.schedule({
+            val alert = ReminderAlert(
+                reminderId = -1L,
+                taskId = -1L,
+                title = "这是一条 5 秒提醒测试",
+                dueMillis = System.currentTimeMillis(),
+                isTest = true,
+            )
+            fireReminderUI(alert)
+        }, 5, TimeUnit.SECONDS)
+    }
+
+    fun snoozeActiveAlert(minutes: Int) {
+        stopAlarmSoundLoop()
+        val alert = activeAlert.value ?: return
+        activeAlert.value = null
+        if (!alert.isTest && alert.reminderId > 0) {
+            val snoozeAt = System.currentTimeMillis() + minutes * 60_000L
+            db.yiqi.remindersQueries.setSnooze(snoozeAt, alert.reminderId)
+            fired.remove(alert.reminderId)
+            bump()
+        }
+    }
+
+    fun completeActiveAlert() {
+        stopAlarmSoundLoop()
+        val alert = activeAlert.value ?: return
+        activeAlert.value = null
+        if (!alert.isTest && alert.taskId > 0) {
+            val now = System.currentTimeMillis()
+            db.yiqi.tasksQueries.markCompleted(now, now, alert.taskId)
+            bump()
+        }
+    }
+
+    fun dismissActiveAlert() {
+        stopAlarmSoundLoop()
+        activeAlert.value = null
+    }
+
+    private fun startAlarmSoundLoop() {
+        stopAlarmSoundLoop()
+        val durationSec = prefAlarmDurationSec().toLong()
+        alarmRingFuture = scheduler.scheduleAtFixedRate({
+            runCatching { Toolkit.getDefaultToolkit().beep() }
+        }, 0, 2500, TimeUnit.MILLISECONDS)
+        alarmStopFuture = scheduler.schedule({
+            stopAlarmSoundLoop()
+        }, durationSec, TimeUnit.SECONDS)
+    }
+
+    private fun stopAlarmSoundLoop() {
+        alarmRingFuture?.cancel(false)
+        alarmRingFuture = null
+        alarmStopFuture?.cancel(false)
+        alarmStopFuture = null
+    }
+
+    private fun fireReminderUI(alert: ReminderAlert) {
+        val displayTitle = if (alert.isTest || prefShowTitle()) alert.title else "你有一条待办提醒"
+        if (prefStrongReminder()) {
+            startAlarmSoundLoop()
+            SwingUtilities.invokeLater {
+                activeAlert.value = alert.copy(title = displayTitle)
+            }
+        } else {
+            Notify.create()
+                .title("意栖")
+                .text(displayTitle)
+                .hideAfter(60000)
+                .show()
+        }
+    }
+
     private fun prefsFile() = File(dataDir, "settings.properties")
 
-    /** 提醒巡检：到点的提醒弹桌面通知；只报刚过的（5 分钟内），旧账不轰炸。 */
-    private fun checkReminders() {
+    /** 15 秒周期巡检：同步系统深浅色、跨天展开重复任务、30 分钟窗口提醒补发。 */
+    private fun periodicTick() {
+        val darkNow = querySystemDark()
+        if (darkNow != systemDark.value) {
+            SwingUtilities.invokeLater { systemDark.value = darkNow }
+        }
         val now = System.currentTimeMillis()
         val today = LocalDate.now()
         if (today != lastExpandDay) {
@@ -197,16 +372,13 @@ object DesktopApp {
         fired.keys.retainAll(activeIds)
         for (r in rows) {
             val t = db.yiqi.tasksQueries.selectTaskById(r.task).executeAsOneOrNull() ?: continue
-            val trigger = io.github.wufei.yiqi.core.ReminderScanner.triggerOf(t, r) ?: continue
+            val trigger = ReminderScanner.triggerOf(t, r) ?: continue
             if (fired[r._id] == trigger) continue
             if (trigger <= now) {
                 fired[r._id] = trigger
-                if (trigger > now - 5 * 60000L) {
-                    Notify.create()
-                        .title("意栖")
-                        .text(if (prefShowTitle()) t.title else "你有一条提醒")
-                        .hideAfter(60000)
-                        .show()
+                // 30 分钟补发窗口（与 Android ReminderMaintenanceJob 一致，兼容电脑休眠唤醒）
+                if (trigger > now - 30 * 60_000L) {
+                    fireReminderUI(ReminderAlert(r._id, t._id, t.title, t.due))
                 }
             }
         }
@@ -218,10 +390,8 @@ object DesktopApp {
             DesktopApp::class.java.classLoader.getResourceAsStream("icon/tray-32.png")?.use { it.readBytes() }
         }.getOrNull()
         if (resBytes != null) {
-            // 每次启动覆盖写：托盘图跟随应用版本更新，不残留旧图
             iconFile.writeBytes(resBytes)
         } else {
-            // 兜底：资源缺失（不应发生）时仍画一枚占位圆点
             val img = BufferedImage(32, 32, BufferedImage.TYPE_INT_ARGB)
             val g = img.createGraphics()
             g.setColor(java.awt.Color(0x47, 0x78, 0xE8))
@@ -235,16 +405,13 @@ object DesktopApp {
         tray.setImage(iconFile.absolutePath)
         tray.setTooltip("意栖 · 想法有落脚处")
         tray.menu.add(MenuItem("显示主窗口") { SwingUtilities.invokeLater { showWindow() } })
+        tray.menu.add(MenuItem("快速记想法 (Ctrl+Alt+Y)") { SwingUtilities.invokeLater { onHotkey() } })
         tray.menu.add(MenuItem("退出") {
             tray.shutdown()
             exitProcess(0)
         })
     }
 
-    /**
-     * 全局快捷键 Ctrl+Alt+Y：RegisterHotKey 绑定到本线程，GetMessage 泵收 WM_HOTKEY。
-     * 注册与取消息必须同线程；触发后回 EDT 唤起窗口 + 聚焦快速添加。
-     */
     private fun startHotkey() {
         val t = Thread {
             val u = User32.INSTANCE
@@ -265,7 +432,6 @@ object DesktopApp {
         t.start()
     }
 
-    /** 安装版启动器 exe 路径；从 Gradle/IDE 跑（java.exe）时返回 null，开机自启不适用。 */
     fun launcherPath(): String? {
         val cmd = ProcessHandle.current().info().command().orElse(null) ?: return null
         val n = File(cmd).name.lowercase()

@@ -23,8 +23,9 @@ KMP 重写的完整计划。决策依据与旧项目背景见 `AGENTS.md` 与 `d
 ┌─ android ──────────────┐  ┌─ desktop (JVM) ────────────────┐
 │ Compose（即 Jetpack    │  │ Compose Desktop                 │
 │ Compose）              │  │ 闹钟 → 托盘常驻 + Scheduler     │
-│ AlarmManager / 通知 /  │  │ 通知 → Toast 库                 │
-│ 开机广播恢复           │  │ 自启 → 注册表 Run 键            │
+│ setAlarmClock / 强提醒 │  │ 通知 → Toast 库                 │
+│ 锁屏全屏 / JobScheduler│  │ 自启 → 注册表 Run 键            │
+│ 开机广播恢复           │  │                                 │
 └────────────────────────┘  └─────────────────────────────────┘
 ```
 
@@ -51,8 +52,8 @@ KMP 重写的完整计划。决策依据与旧项目背景见 `AGENTS.md` 与 `d
    - Recurrence / Reminds / Backup(ZIP) / SQLDelight schema（以旧库 v11 为起点）平移
    - 旧版 `CoreInstrumentation` 的断言改写为 JVM 单测 + Android 仪器测试两层
    - 注意：同步地基（六表 uuid / updated_at / lists.series 墓碑扩展）做进新 schema，不在旧库上补——旧版停在 v11 当稳定版
-3. **阶段 C · Android 端 Compose 重写**
-   - 对照旧 README「已实现」清单逐屏验收（现成验收单）
+3. **阶段 C · Android 端 Compose 重写（已完成并持续打磨定稿）**
+   - 对照旧 README「已实现」清单逐屏验收，并完成三域模型收敛、闹钟级强提醒与 `JobScheduler` 兜底巡检、柔彩大圆角界面 + 「小栖」动静态双模式、原生卡片删除粒子消散引擎（详见 `docs/phase-c.md`）
    - 旧版安装身份不同（包名要换），首次用备份导入迁移数据
 4. **阶段 D · Windows 端**
    - Compose Desktop UI + expect/actual；官方插件出 MSI（内置 JRE，~50MB）

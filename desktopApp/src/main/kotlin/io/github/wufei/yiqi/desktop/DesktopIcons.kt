@@ -1,0 +1,219 @@
+package io.github.wufei.yiqi.desktop
+
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Create
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathBuilder
+import androidx.compose.ui.unit.dp
+
+/** 品牌图标底色渐变：随当前强调色实时同步（与 Android 端 BrandTileBrush 同源）。 */
+val BrandTileBrush: Brush
+    get() {
+        val base = Pal.accent
+        val top = Color(
+            red = (base.red * 0.88f + 0.12f).coerceIn(0f, 1f),
+            green = (base.green * 0.88f + 0.12f).coerceIn(0f, 1f),
+            blue = (base.blue * 0.88f + 0.12f).coerceIn(0f, 1f),
+            alpha = 1f,
+        )
+        val bottom = Color(
+            red = (base.red * 0.82f).coerceIn(0f, 1f),
+            green = (base.green * 0.82f).coerceIn(0f, 1f),
+            blue = (base.blue * 0.82f).coerceIn(0f, 1f),
+            alpha = 1f,
+        )
+        return Brush.verticalGradient(listOf(top, bottom))
+    }
+
+private val SolidColorBlack = SolidColor(Color.Black)
+
+private fun PathBuilder.roundRect(l: Float, t: Float, r: Float, b: Float, rad: Float): PathBuilder {
+    moveTo(l + rad, t)
+    lineTo(r - rad, t)
+    if (rad > 0f) quadTo(r, t, r, t + rad) else lineTo(r, t)
+    lineTo(r, b - rad)
+    if (rad > 0f) quadTo(r, b, r - rad, b) else lineTo(r, b)
+    lineTo(l + rad, b)
+    if (rad > 0f) quadTo(l, b, l, b - rad) else lineTo(l, b)
+    lineTo(l, t + rad)
+    if (rad > 0f) quadTo(l, t, l + rad, t) else lineTo(l, t)
+    close()
+    return this
+}
+
+private fun PathBuilder.circle(cx: Float, cy: Float, r: Float): PathBuilder {
+    moveTo(cx - r, cy)
+    arcTo(r, r, 0f, true, false, cx + r, cy)
+    arcTo(r, r, 0f, true, false, cx - r, cy)
+    close()
+    return this
+}
+
+private fun calendarFrame(pb: PathBuilder) {
+    pb.roundRect(3f, 4.6f, 21f, 21f, 2f)
+    pb.roundRect(5f, 6.6f, 19f, 19f, 1f)
+}
+
+private fun calendarTabs(pb: PathBuilder) {
+    pb.roundRect(7f, 3f, 9f, 6f, 0.5f)
+    pb.roundRect(15f, 3f, 17f, 6f, 0.5f)
+}
+
+private fun smartVector(name: String): ImageVector.Builder =
+    ImageVector.Builder(
+        name = name, defaultWidth = 24.dp, defaultHeight = 24.dp,
+        viewportWidth = 24f, viewportHeight = 24f,
+    )
+
+val IcInbox: ImageVector = smartVector("IcInbox").apply {
+    addPath(
+        pathData = PathBuilder().apply {
+            roundRect(3f, 4f, 21f, 20f, 2f)
+            roundRect(5f, 6f, 19f, 18f, 1f)
+        }.nodes,
+        fill = SolidColorBlack, pathFillType = PathFillType.EvenOdd,
+    )
+    addPath(pathData = PathBuilder().apply { roundRect(5f, 12.4f, 19f, 13.6f, 0.6f) }.nodes, fill = SolidColorBlack)
+}.build()
+
+val IcIdea: ImageVector = smartVector("IcIdea").apply {
+    addPath(
+        pathData = PathBuilder().apply {
+            circle(12f, 9.8f, 7.2f)
+            circle(12f, 9.8f, 5.2f)
+        }.nodes,
+        fill = SolidColorBlack, pathFillType = PathFillType.EvenOdd,
+    )
+    addPath(pathData = PathBuilder().apply { roundRect(9.2f, 15.4f, 14.8f, 17.6f, 1f) }.nodes, fill = SolidColorBlack)
+    addPath(pathData = PathBuilder().apply { roundRect(10f, 18.8f, 14f, 20.4f, 0.8f) }.nodes, fill = SolidColorBlack)
+}.build()
+
+val IcNote: ImageVector = smartVector("IcNote").apply {
+    addPath(
+        pathData = PathBuilder().apply {
+            roundRect(4f, 3f, 20f, 21f, 2f)
+            roundRect(6f, 5f, 18f, 19f, 1f)
+        }.nodes,
+        fill = SolidColorBlack, pathFillType = PathFillType.EvenOdd,
+    )
+    addPath(pathData = PathBuilder().apply { roundRect(8.4f, 8.6f, 15.6f, 10.2f, 0.8f) }.nodes, fill = SolidColorBlack)
+    addPath(pathData = PathBuilder().apply { roundRect(8.4f, 12.2f, 15.6f, 13.8f, 0.8f) }.nodes, fill = SolidColorBlack)
+    addPath(pathData = PathBuilder().apply { roundRect(8.4f, 15.8f, 13f, 17.4f, 0.8f) }.nodes, fill = SolidColorBlack)
+}.build()
+
+val IcToday: ImageVector = smartVector("IcToday").apply {
+    addPath(
+        pathData = PathBuilder().apply { calendarFrame(this) }.nodes,
+        fill = SolidColorBlack, pathFillType = PathFillType.EvenOdd,
+    )
+    addPath(pathData = PathBuilder().apply { calendarTabs(this) }.nodes, fill = SolidColorBlack)
+    addPath(pathData = PathBuilder().apply { circle(12f, 15.2f, 2.4f) }.nodes, fill = SolidColorBlack)
+}.build()
+
+val IcWeek7: ImageVector = smartVector("IcWeek7").apply {
+    addPath(
+        pathData = PathBuilder().apply { calendarFrame(this) }.nodes,
+        fill = SolidColorBlack, pathFillType = PathFillType.EvenOdd,
+    )
+    addPath(pathData = PathBuilder().apply { calendarTabs(this) }.nodes, fill = SolidColorBlack)
+    addPath(
+        pathData = PathBuilder().apply {
+            moveTo(8.2f, 9.8f); lineTo(15.8f, 9.8f); lineTo(15.8f, 11.5f)
+            lineTo(12.3f, 18.4f); lineTo(9.9f, 18.4f); lineTo(13.4f, 11.5f)
+            lineTo(8.2f, 11.5f); close()
+        }.nodes,
+        fill = SolidColorBlack,
+    )
+}.build()
+
+val IcPlan: ImageVector = smartVector("IcPlan").apply {
+    addPath(pathData = PathBuilder().apply { roundRect(6f, 3f, 7.6f, 21f, 0.8f) }.nodes, fill = SolidColorBlack)
+    addPath(
+        pathData = PathBuilder().apply {
+            moveTo(7f, 4.2f); lineTo(19f, 4.2f); lineTo(15.7f, 8.1f)
+            lineTo(19f, 12f); lineTo(7f, 12f); close()
+        }.nodes,
+        fill = SolidColorBlack,
+    )
+}.build()
+
+val IcDone: ImageVector = smartVector("IcDone").apply {
+    addPath(
+        pathData = PathBuilder().apply {
+            circle(12f, 12f, 9f)
+            circle(12f, 12f, 7f)
+        }.nodes,
+        fill = SolidColorBlack, pathFillType = PathFillType.EvenOdd,
+    )
+    addPath(
+        pathData = PathBuilder().apply {
+            moveTo(7.6f, 12.4f); lineTo(10.6f, 15.4f); lineTo(16.4f, 9.6f)
+            lineTo(17.8f, 11f); lineTo(10.6f, 18.2f); lineTo(6.2f, 13.8f); close()
+        }.nodes,
+        fill = SolidColorBlack,
+    )
+}.build()
+
+val IcPushPin: ImageVector = smartVector("IcPushPin").apply {
+    addPath(
+        pathData = PathBuilder().apply {
+            moveTo(13.77f, 3.16f); lineTo(20.84f, 10.23f); lineTo(17.66f, 13.41f)
+            lineTo(12.71f, 13.41f); lineTo(12.28f, 12.99f); lineTo(7.33f, 17.94f)
+            lineTo(6.06f, 16.67f); lineTo(11.01f, 11.72f); lineTo(10.59f, 11.29f)
+            lineTo(10.59f, 6.34f); close()
+        }.nodes,
+        fill = SolidColorBlack,
+    )
+}.build()
+
+val IcBrandMark: ImageVector = ImageVector.Builder(
+    name = "IcBrandMark", defaultWidth = 24.dp, defaultHeight = 24.dp,
+    viewportWidth = 72.12f, viewportHeight = 72.12f,
+).apply {
+    addPath(
+        pathData = PathBuilder().apply {
+            moveTo(8.746f, 38.121f)
+            lineTo(25.621f, 53.098f)
+            curveTo(35.113f, 45.715f, 46.714f, 32.004f, 63.378f, 30.316f)
+        }.nodes,
+        stroke = SolidColor(Color.White), strokeLineWidth = 9.492f,
+        strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
+    )
+    addPath(pathData = PathBuilder().apply { circle(56.206f, 20.824f, 6.539f) }.nodes, fill = SolidColor(Color(0xFFF2C94C)))
+}.build()
+
+/** 20 个清单图标（与 Android ListStyle.kt 索引完全一致，备份互通无错位）。 */
+val listIcons: List<ImageVector> = listOf(
+    Icons.Filled.Home, Icons.Filled.Star, Icons.Filled.Favorite, Icons.Filled.Person,
+    Icons.Filled.Phone, Icons.Filled.Email, Icons.Filled.Place, Icons.Filled.ShoppingCart,
+    Icons.Filled.Build, Icons.Filled.Edit, Icons.Filled.Create, Icons.Filled.Lock,
+    Icons.Filled.List, Icons.Filled.Search, Icons.Filled.Settings, Icons.Filled.Share,
+    Icons.Filled.Send, Icons.Filled.Refresh, Icons.Filled.Info, Icons.Filled.Warning,
+)
+
+fun listIcon(index: Long): ImageVector = listIcons[index.toInt().coerceIn(0, listIcons.size - 1)]

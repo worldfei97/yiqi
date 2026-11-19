@@ -1,5 +1,6 @@
 package io.github.wufei.yiqi.desktop
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -9,8 +10,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance as relativeLuminance
+import androidx.compose.ui.unit.dp
 
-/** 桌面端语义色表（与 Android 端 Pal 同源）：主题模式 + 8 档强调色 + 优先级三色 + 清单常用色。 */
+/** 桌面端语义色表（与 Android 端 v0.2 Pal 同源）：柔彩底色 + 动静态模式 + 8 档强调色 + 优先级三色。 */
 object Pal {
     val priorityNone = Color(0xFFC3CAD8)
     val priorityMid = Color(0xFFF08C00)
@@ -20,6 +22,12 @@ object Pal {
     var themeMode by mutableIntStateOf(0) // 0 跟随系统 1 浅色 2 深色
     var accentIndex by mutableIntStateOf(0)
     var accent by mutableStateOf(Color(0xFF4778EB))
+
+    /** 界面动效开关：true 为动态（小栖呼吸 + 删除粒子消散），false 为静态（零循环动画）。 */
+    var dynamicMotion by mutableStateOf(true)
+
+    fun softCardBorder(colors: ColorScheme): BorderStroke =
+        BorderStroke(0.75.dp, colors.outlineVariant.copy(alpha = 0.45f))
 
     val accentPresets = listOf(
         Color(0xFF4778EB), Color(0xFF3FAE7A), Color(0xFF9B51E0), Color(0xFF2D9CDB),
@@ -77,7 +85,7 @@ object Pal {
             error = Color(0xFFFF6B6B),
         )
     } else {
-        val bg = Color(0xFFF7F8FA)
+        val bg = blend(accent, Color(0xFFF6F5FA), 0.035f)
         val surf = Color(0xFFFFFFFF)
         val ink = Color(0xFF141820)
         val container = blend(accent, surf, 0.14f)

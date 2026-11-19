@@ -51,6 +51,9 @@ DELETE FROM tasks WHERE _id = ?;
 selectTaskById:
 SELECT * FROM tasks WHERE _id = ?;
 
+selectTaskIdByUuid:
+SELECT _id FROM tasks WHERE uuid = ?;
+
 updateOneOff:
 UPDATE tasks SET title = ?, note = ?, priority = ?, due = ?, "end" = ?, list_id = ?, updated_at = ? WHERE _id = ?;
 

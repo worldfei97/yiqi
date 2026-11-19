@@ -1,9 +1,10 @@
 package io.github.wufei.yiqi.desktop
 
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,64 +24,401 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.wufei.yiqi.AppInfo
-import io.github.wufei.yiqi.backup.Backup
-import io.github.wufei.yiqi.core.Recurrence
+import androidx.compose.ui.window.Dialog
 import io.github.wufei.yiqi.db.Lists
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.swing.Swing
-import kotlinx.coroutines.withContext
-import java.io.File
+import kotlinx.coroutines.delay
 import java.util.UUID
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
 
-/** 新建记事清单（支持选色，与 Android 一致）。 */
+/** 跨「想法 + 待办 + 记事」全局搜索弹窗（Ctrl+K）。 */
+@Composable
+fun GlobalSearchDialog(
+    onOpenTask: (Long) -> Unit,
+    onOpenNote: (Long) -> Unit,
+    onJumpIdea: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val db = DesktopApp.db
+    var query by remember { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        delay(50)
+        runCatching { focus.requestFocus() }
+    }
+    val allTasks = remember { db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L } }
+    val allNotes = remember { db.yiqi.notesQueries.selectAllNotes().executeAsList().filter { it.deleted == 0L } }
+    val q = query.trim()
+    val hitIdeas = remember(q) {
+        if (q.isEmpty()) emptyList()
+        else allNotes.filter { it.list_id == null && (it.title.contains(q, true) || it.body.contains(q, true)) }.take(15)
+    }
+    val hitTasks = remember(q) {
+        if (q.isEmpty()) emptyList()
+        else allTasks.filter { it.title.contains(q, true) || it.note.contains(q, true) }.take(20)
+    }
+    val hitNotes = remember(q) {
+        if (q.isEmpty()) emptyList()
+        else allNotes.filter { it.list_id != null && (it.title.contains(q, true) || it.body.contains(q, true)) }.take(20)
+    }
+
+    Dialog(onDismissRequest = onClose) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = Pal.softCardBorder(MaterialTheme.colorScheme),
+            tonalElevation = 8.dp,
+        ) {
+            Column(Modifier.width(560.dp).heightIn(max = 580.dp).padding(20.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                    placeholder = { Text("全局搜索想法、待办、记事…") },
+                    singleLine = true,
+                    leadingIcon = { Icon(Icons.Filled.Search, null, Modifier.size(18.dp)) },
+                )
+                Spacer(Modifier.height(12.dp))
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (q.isEmpty()) {
+                        Text("输入关键词即可同时检索三域内容", fontSize = 13.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(12.dp))
+                    } else if (hitIdeas.isEmpty() && hitTasks.isEmpty() && hitNotes.isEmpty()) {
+                        EmptyMascotState("没有找到「$q」")
+                    } else {
+                        if (hitTasks.isNotEmpty()) {
+                            Text("待办 (${hitTasks.size})", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.outline)
+                            hitTasks.forEach { t ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                        .clickable { onClose(); onOpenTask(t._id) }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                ) {
+                                    Box(Modifier.size(8.dp).background(Pal.priority(t.priority), CircleShape))
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(t.title, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (t.due != null) Text(dateHead(t.due!!), fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                                }
+                            }
+                        }
+                        if (hitIdeas.isNotEmpty()) {
+                            Text("想法 (${hitIdeas.size})", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 6.dp))
+                            hitIdeas.forEach { n ->
+                                val preview = n.title.ifBlank { n.body }.lineSequence().firstOrNull().orEmpty()
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                        .clickable { onClose(); onJumpIdea() }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                ) {
+                                    Icon(IcIdea, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(preview, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                        if (hitNotes.isNotEmpty()) {
+                            Text("记事 (${hitNotes.size})", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 6.dp))
+                            hitNotes.forEach { n ->
+                                val preview = n.title.ifBlank { n.body.lineSequence().firstOrNull().orEmpty() }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                        .clickable { onClose(); onOpenNote(n._id) }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                ) {
+                                    Icon(IcNote, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(preview, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onClose) { Text("关闭") }
+                }
+            }
+        }
+    }
+}
+
+/** 桌面强提醒独立置顶窗的内容（含小栖闹钟态、贪睡 5/15 分钟、标记完成）。 */
+@Composable
+fun ReminderAlertContent(alert: ReminderAlert) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            YiqiMascot(mood = MascotMood.ALARM, size = 76.dp)
+            Spacer(Modifier.height(10.dp))
+            Text(
+                if (alert.isTest) "强提醒测试" else "待办提醒",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Medium,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                alert.title,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (alert.dueMillis != null) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "${dateHead(alert.dueMillis)} ${timeOf(alert.dueMillis)}",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+            }
+            Spacer(Modifier.height(18.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!alert.isTest) {
+                    OutlinedButton(onClick = { DesktopApp.snoozeActiveAlert(5) }) { Text("5分钟后") }
+                    OutlinedButton(onClick = { DesktopApp.snoozeActiveAlert(15) }) { Text("15分钟后") }
+                    Button(onClick = { DesktopApp.completeActiveAlert() }) { Text("标记完成") }
+                } else {
+                    Button(onClick = { DesktopApp.dismissActiveAlert() }) { Text("测试正常，关闭") }
+                }
+            }
+            if (!alert.isTest) {
+                Spacer(Modifier.height(6.dp))
+                TextButton(onClick = { DesktopApp.dismissActiveAlert() }) { Text("知道了") }
+            }
+        }
+    }
+}
+
+/** 预设 8 色 + HSV 色轮 + 明度滑块 + HEX 自定义色选择器（对齐 Android ListStyle.kt）。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun NewListDialog(onDone: () -> Unit) {
+private fun ColorPickerSection(
+    selectedArgb: Int,
+    onSelect: (Int) -> Unit,
+) {
+    var showCustom by remember { mutableStateOf(Pal.listColors.none { it.toArgb() == selectedArgb }) }
+    val initHsv = remember(selectedArgb) { argbToHsv(selectedArgb) }
+    var hue by remember(selectedArgb) { mutableFloatStateOf(initHsv[0]) }
+    var sat by remember(selectedArgb) { mutableFloatStateOf(initHsv[1]) }
+    var bri by remember(selectedArgb) { mutableFloatStateOf(initHsv[2]) }
+    var hexText by remember(selectedArgb) { mutableStateOf("%06X".format(selectedArgb and 0xFFFFFF)) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text("颜色", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.weight(1f))
+            TextButton(onClick = { showCustom = !showCustom }) {
+                Text(if (showCustom) "收起色轮" else "自定义色轮 / HEX", fontSize = 12.sp)
+            }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Pal.listColors.forEach { c ->
+                val argb = c.toArgb()
+                Box(
+                    Modifier.size(26.dp).clip(CircleShape).background(c)
+                        .border(if (argb == selectedArgb) 2.5.dp else 0.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                        .clickable {
+                            onSelect(argb)
+                            hexText = "%06X".format(argb and 0xFFFFFF)
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (argb == selectedArgb) Icon(Icons.Filled.Check, null, Modifier.size(14.dp), tint = Color.White)
+                }
+            }
+        }
+        if (showCustom) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Box(
+                    Modifier.size(120.dp).pointerInput(bri) {
+                        detectTapGestures { pos ->
+                            val r = size.width / 2f
+                            val dx = pos.x - r
+                            val dy = pos.y - r
+                            val dist = hypot(dx, dy).coerceAtMost(r)
+                            val h = ((atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI).toFloat() + 360f) % 360f
+                            val s = (dist / r).coerceIn(0f, 1f)
+                            hue = h
+                            sat = s
+                            val next = hsvToArgb(h, s, bri)
+                            onSelect(next)
+                            hexText = "%06X".format(next and 0xFFFFFF)
+                        }
+                    },
+                ) {
+                    Canvas(Modifier.size(120.dp)) {
+                        val r = size.minDimension / 2f
+                        val c = Offset(r, r)
+                        drawCircle(
+                            brush = Brush.sweepGradient(
+                                listOf(
+                                    Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red,
+                                ),
+                                center = c,
+                            ),
+                            radius = r,
+                            center = c,
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(listOf(Color.White, Color.Transparent), center = c, radius = r),
+                            radius = r,
+                            center = c,
+                        )
+                        if (bri < 1f) {
+                            drawCircle(color = Color.Black.copy(alpha = 1f - bri), radius = r, center = c)
+                        }
+                        val rad = hue * PI / 180.0
+                        val px = c.x + (cos(rad) * sat * r).toFloat()
+                        val py = c.y + (sin(rad) * sat * r).toFloat()
+                        drawCircle(Color.White, radius = 6f, center = Offset(px, py))
+                        drawCircle(Color(selectedArgb), radius = 4f, center = Offset(px, py))
+                    }
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(24.dp).clip(CircleShape).background(Color(selectedArgb)).border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape))
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedTextField(
+                            value = hexText,
+                            onValueChange = { raw ->
+                                val clean = raw.uppercase().filter { it in "0123456789ABCDEF" }.take(6)
+                                hexText = clean
+                                if (clean.length == 6) {
+                                    val parsed = (0xFF000000L or clean.toLong(16)).toInt()
+                                    onSelect(parsed)
+                                }
+                            },
+                            prefix = { Text("#") },
+                            singleLine = true,
+                            modifier = Modifier.width(120.dp),
+                        )
+                    }
+                    Text("明度", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                    Slider(
+                        value = bri,
+                        onValueChange = { v ->
+                            bri = v
+                            val next = hsvToArgb(hue, sat, v)
+                            onSelect(next)
+                            hexText = "%06X".format(next and 0xFFFFFF)
+                        },
+                        valueRange = 0.25f..1f,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun argbToHsv(argb: Int): FloatArray {
+    val r = ((argb shr 16) and 0xFF) / 255f
+    val g = ((argb shr 8) and 0xFF) / 255f
+    val b = (argb and 0xFF) / 255f
+    val max = maxOf(r, g, b)
+    val min = minOf(r, g, b)
+    val d = max - min
+    val h = when {
+        d == 0f -> 0f
+        max == r -> 60f * (((g - b) / d) % 6f)
+        max == g -> 60f * (((b - r) / d) + 2f)
+        else -> 60f * (((r - g) / d) + 4f)
+    }.let { if (it < 0f) it + 360f else it }
+    val s = if (max == 0f) 0f else d / max
+    return floatArrayOf(h, s, max.coerceIn(0.25f, 1f))
+}
+
+private fun hsvToArgb(h: Float, s: Float, v: Float): Int {
+    val c = v * s
+    val x = c * (1f - kotlin.math.abs(((h / 60f) % 2f) - 1f))
+    val m = v - c
+    val (r1, g1, b1) = when {
+        h < 60f -> Triple(c, x, 0f)
+        h < 120f -> Triple(x, c, 0f)
+        h < 180f -> Triple(0f, c, x)
+        h < 240f -> Triple(0f, x, c)
+        h < 300f -> Triple(x, 0f, c)
+        else -> Triple(c, 0f, x)
+    }
+    val r = ((r1 + m) * 255f).toInt().coerceIn(0, 255)
+    val g = ((g1 + m) * 255f).toInt().coerceIn(0, 255)
+    val b = ((b1 + m) * 255f).toInt().coerceIn(0, 255)
+    return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+}
+
+/** 新建记事清单（支持色轮选色 + 20 图标 + 可选 onCreated 回调用于编辑页内建清单）。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun NewListDialog(
+    onCreated: ((Long) -> Unit)? = null,
+    onDone: () -> Unit,
+) {
     var name by remember { mutableStateOf("") }
-    var colorIdx by remember { mutableIntStateOf(0) }
+    var chosenColor by remember { mutableIntStateOf(Pal.listColors[0].toArgb()) }
+    var iconIdx by remember { mutableIntStateOf(12) }
     AlertDialog(
         onDismissRequest = onDone,
         title = { Text("新建记事清单") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(name, { name = it }, placeholder = { Text("清单名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Pal.listColors.forEachIndexed { idx, c ->
+            Column(Modifier.width(420.dp).heightIn(max = 500.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(name, { name = it }, shape = RoundedCornerShape(14.dp), placeholder = { Text("清单名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                ColorPickerSection(selectedArgb = chosenColor, onSelect = { chosenColor = it })
+                Text("图标", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listIcons.forEachIndexed { idx, vec ->
+                        val active = idx == iconIdx
                         Box(
-                            Modifier.size(26.dp).clip(CircleShape).background(c)
-                                .border(if (idx == colorIdx) 2.5.dp else 0.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                                .clickable { colorIdx = idx },
+                            Modifier.size(32.dp).clip(RoundedCornerShape(8.dp))
+                                .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                                .clickable { iconIdx = idx },
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (idx == colorIdx) Icon(Icons.Filled.Check, null, Modifier.size(14.dp), tint = Color.White)
+                            Icon(vec, null, Modifier.size(18.dp), tint = if (active) Color(chosenColor) else MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -89,11 +427,15 @@ fun NewListDialog(onDone: () -> Unit) {
         confirmButton = {
             TextButton(onClick = {
                 if (name.isNotBlank()) {
-                    DesktopApp.db.yiqi.listsQueries.insertList(
-                        name.trim(), Pal.listColors[colorIdx].toArgb().toLong(), 0L, 2L,
-                        UUID.randomUUID().toString(), System.currentTimeMillis(),
+                    val db = DesktopApp.db
+                    val uuid = UUID.randomUUID().toString()
+                    db.yiqi.listsQueries.insertList(
+                        name.trim(), chosenColor.toLong(), iconIdx.toLong(), 2L,
+                        uuid, System.currentTimeMillis(),
                     )
+                    val newId = db.yiqi.listsQueries.selectListIdByUuid(uuid).executeAsOneOrNull()
                     DesktopApp.bump()
+                    if (newId != null) onCreated?.invoke(newId)
                     onDone()
                 }
             }) { Text("创建") }
@@ -102,350 +444,97 @@ fun NewListDialog(onDone: () -> Unit) {
     )
 }
 
-/** 清单管理：置顶 / 重命名 / 改色 / 删除（删除时记事与遗留待办回落，系统「未分类」保护）。 */
+/** 清单样式弹窗：色轮 + 预设色 + 20 个图标。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ManageListsDialog(onClose: () -> Unit) {
+fun ListStyleDialog(list: Lists, onClose: () -> Unit) {
     val db = DesktopApp.db
-    val version = DesktopApp.dataVersion.value
-    val lists = remember(version) {
-        db.yiqi.listsQueries.selectAllLists().executeAsList()
-            .filter { it.deleted == 0L && it.uuid != UNFILED_LIST_UUID }
-            .sortedWith(compareByDescending<Lists> { it.pin }.thenBy { it.sort })
-    }
-    var renaming by remember { mutableStateOf<Long?>(null) }
-    var renameText by remember { mutableStateOf("") }
-    var colorFor by remember { mutableStateOf<Lists?>(null) }
-    var deleting by remember { mutableStateOf<Lists?>(null) }
-
+    var chosenColor by remember(list) { mutableIntStateOf(list.color.toInt()) }
+    var chosenIcon by remember(list) { mutableStateOf(list.icon) }
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text("管理清单") },
+        title = { Text("清单样式 · ${list.name}") },
         text = {
-            Column(
-                Modifier.width(460.dp).heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (lists.isEmpty()) Text("还没有自定义清单", color = MaterialTheme.colorScheme.outline)
-                lists.forEach { l ->
-                    if (renaming == l._id) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedTextField(renameText, { renameText = it }, singleLine = true, modifier = Modifier.weight(1f))
-                            TextButton(onClick = {
-                                if (renameText.isNotBlank()) {
-                                    db.yiqi.listsQueries.renameList(renameText.trim(), System.currentTimeMillis(), l._id)
-                                    DesktopApp.bump()
-                                }
-                                renaming = null
-                            }) { Text("保存") }
-                            TextButton(onClick = { renaming = null }) { Text("取消") }
-                        }
-                    } else {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Box(
-                                Modifier.size(14.dp).clip(CircleShape).background(Color(l.color.toInt()))
-                                    .clickable { colorFor = l },
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(l.name, modifier = Modifier.weight(1f))
-                            TextButton(onClick = {
-                                db.yiqi.listsQueries.setListPin(if (l.pin == 0L) 1L else 0L, System.currentTimeMillis(), l._id)
-                                DesktopApp.bump()
-                            }) { Text(if (l.pin == 0L) "置顶" else "取消置顶") }
-                            TextButton(onClick = { renaming = l._id; renameText = l.name }) { Text("重命名") }
-                            TextButton(onClick = { deleting = l }) { Text("删除", color = Pal.danger) }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onClose) { Text("关闭") } },
-    )
-
-    colorFor?.let { l ->
-        AlertDialog(
-            onDismissRequest = { colorFor = null },
-            title = { Text("选择颜色 · ${l.name}") },
-            text = {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Pal.listColors.forEach { c ->
+            Column(Modifier.width(420.dp).heightIn(max = 500.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ColorPickerSection(selectedArgb = chosenColor, onSelect = { chosenColor = it })
+                Text("图标", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listIcons.forEachIndexed { idx, vec ->
+                        val active = idx.toLong() == chosenIcon
                         Box(
-                            Modifier.size(28.dp).clip(CircleShape).background(c)
-                                .clickable {
-                                    db.yiqi.listsQueries.setListColor(c.toArgb().toLong(), l._id)
-                                    DesktopApp.bump()
-                                    colorFor = null
-                                },
-                        )
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { colorFor = null }) { Text("取消") } },
-        )
-    }
-
-    deleting?.let { l ->
-        AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text("删除清单") },
-            text = { Text("删除「${l.name}」？其中的记事会回落到「未分类」，不会丢失。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    val now = System.currentTimeMillis()
-                    db.yiqi.listsQueries.unassignTasks(now, l._id)
-                    db.yiqi.notesQueries.moveNotesList(DesktopApp.unfiledListId(), now, l._id)
-                    db.yiqi.listsQueries.tombstoneList(now, now, l._id)
-                    DesktopApp.bump()
-                    deleting = null
-                }) { Text("删除", color = Pal.danger) }
-            },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } },
-        )
-    }
-}
-
-/** 回收站：查看软删的待办与记事，支持恢复、彻底删除、清空。 */
-@Composable
-fun TrashDialog(onClose: () -> Unit) {
-    val db = DesktopApp.db
-    val version = DesktopApp.dataVersion.value
-    val deletedTasks = remember(version) {
-        db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted != 0L }.sortedByDescending { it.deleted }
-    }
-    val deletedNotes = remember(version) {
-        db.yiqi.notesQueries.selectAllNotes().executeAsList().filter { it.deleted != 0L }.sortedByDescending { it.deleted }
-    }
-    var tab by remember { mutableIntStateOf(0) } // 0 待办 1 记事
-
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text("回收站") },
-        text = {
-            Column(Modifier.width(480.dp).heightIn(max = 460.dp)) {
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    SegmentedButton(tab == 0, { tab = 0 }, shape = SegmentedButtonDefaults.itemShape(0, 2)) {
-                        Text("待办 (${deletedTasks.size})")
-                    }
-                    SegmentedButton(tab == 1, { tab = 1 }, shape = SegmentedButtonDefaults.itemShape(1, 2)) {
-                        Text("记事 (${deletedNotes.size})")
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (tab == 0) {
-                        if (deletedTasks.isEmpty()) Text("回收站里没有待办", color = MaterialTheme.colorScheme.outline)
-                        deletedTasks.forEach { t ->
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                Text(t.title.ifBlank { "（无标题）" }, modifier = Modifier.weight(1f))
-                                TextButton(onClick = {
-                                    db.yiqi.tasksQueries.restoreTask(System.currentTimeMillis(), t._id)
-                                    DesktopApp.bump()
-                                }) { Text("恢复") }
-                                TextButton(onClick = {
-                                    db.yiqi.remindersQueries.deleteForTask(t._id)
-                                    db.yiqi.subsQueries.deleteForTask(t._id)
-                                    db.yiqi.tagsQueries.deleteForTask(t._id)
-                                    db.yiqi.tasksQueries.deleteTaskHard(t._id)
-                                    DesktopApp.bump()
-                                }) { Text("彻底删除", color = Pal.danger) }
-                            }
-                        }
-                    } else {
-                        if (deletedNotes.isEmpty()) Text("回收站里没有记事", color = MaterialTheme.colorScheme.outline)
-                        deletedNotes.forEach { n ->
-                            val preview = n.title.ifBlank { n.body.lineSequence().firstOrNull().orEmpty() }.ifBlank { "（空记事）" }
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                Text(preview, modifier = Modifier.weight(1f), maxLines = 1)
-                                TextButton(onClick = {
-                                    db.yiqi.notesQueries.restoreNote(System.currentTimeMillis(), n._id)
-                                    DesktopApp.bump()
-                                }) { Text("恢复") }
-                                TextButton(onClick = {
-                                    db.yiqi.attachmentsQueries.deleteForNote(n._id)
-                                    db.yiqi.notesQueries.deleteNoteHard(n._id)
-                                    DesktopApp.bump()
-                                }) { Text("彻底删除", color = Pal.danger) }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onClose) { Text("关闭") } },
-        dismissButton = {
-            if (deletedTasks.isNotEmpty() || deletedNotes.isNotEmpty()) {
-                TextButton(onClick = {
-                    db.yiqi.tasksQueries.deleteOrphanReminders()
-                    db.yiqi.tasksQueries.deleteOrphanSubs()
-                    db.yiqi.tasksQueries.deleteOrphanTags()
-                    db.yiqi.tasksQueries.purgeDeletedTasks()
-                    db.yiqi.notesQueries.deleteOrphanAttachments()
-                    db.yiqi.notesQueries.purgeDeletedNotes()
-                    DesktopApp.bump()
-                }) { Text("清空回收站", color = Pal.danger) }
-            }
-        },
-    )
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun SettingsDialog(onOpenTrash: () -> Unit, onClose: () -> Unit) {
-    var showTitle by remember { mutableStateOf(DesktopApp.prefShowTitle()) }
-    var message by remember { mutableStateOf("") }
-    var autostart by remember { mutableStateOf(DesktopApp.autostartEnabled()) }
-    var autostartMsg by remember { mutableStateOf("") }
-    var showAbout by remember { mutableStateOf(false) }
-    val canAutostart = remember { DesktopApp.launcherPath() != null }
-    val scope = rememberCoroutineScope()
-
-    if (showAbout) {
-        val version = remember {
-            checkNotNull(DesktopApp::class.java.getResource("/yiqi-version.txt")).readText(Charsets.UTF_8).trim()
-        }
-        val brandIcon = remember { loadWindowIcon() }
-        AlertDialog(
-            onDismissRequest = { showAbout = false },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (brandIcon != null) {
-                            Image(bitmap = brandIcon, contentDescription = null, modifier = Modifier.size(32.dp))
-                            Spacer(Modifier.width(10.dp))
-                        }
-                        Text(AppInfo.appName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    }
-                    HorizontalDivider()
-                    AboutRow("版本", version)
-                    AboutRow("开发者", AppInfo.developerName)
-                    AboutRow("隐私", AppInfo.privacyNote)
-                }
-            },
-            confirmButton = { TextButton(onClick = { showAbout = false }) { Text("关闭") } },
-        )
-        return
-    }
-
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text("设置") },
-        text = {
-            Column(
-                Modifier.width(440.dp).heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text("外观主题", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.outline)
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    listOf("跟随系统", "浅色", "深色").forEachIndexed { idx, label ->
-                        SegmentedButton(
-                            selected = Pal.themeMode == idx,
-                            onClick = {
-                                Pal.themeMode = idx
-                                DesktopApp.setPref("theme_mode", idx.toString())
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(idx, 3),
-                        ) { Text(label, fontSize = 12.sp) }
-                    }
-                }
-                Text("强调色", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.outline)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Pal.accentPresets.forEachIndexed { idx, c ->
-                        Box(
-                            Modifier.size(26.dp).clip(CircleShape).background(c)
-                                .border(if (idx == Pal.accentIndex) 2.5.dp else 0.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                                .clickable {
-                                    Pal.accentIndex = idx
-                                    DesktopApp.setPref("accent", idx.toString())
-                                },
+                            Modifier.size(32.dp).clip(RoundedCornerShape(8.dp))
+                                .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                                .clickable { chosenIcon = idx.toLong() },
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (idx == Pal.accentIndex) Icon(Icons.Filled.Check, null, Modifier.size(14.dp), tint = Color.White)
+                            Icon(vec, null, Modifier.size(18.dp), tint = if (active) Color(chosenColor) else MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
-                HorizontalDivider()
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable {
-                    DesktopApp.setPref("show_title", (!showTitle).toString())
-                    showTitle = !showTitle
-                }) {
-                    Checkbox(showTitle, onCheckedChange = {
-                        DesktopApp.setPref("show_title", (!showTitle).toString())
-                        showTitle = !showTitle
-                    })
-                    Text("通知显示任务标题")
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable(enabled = canAutostart) {
-                    if (DesktopApp.setAutostart(!autostart)) { autostart = !autostart; autostartMsg = "" }
-                    else autostartMsg = "写入注册表失败"
-                }) {
-                    Checkbox(autostart, enabled = canAutostart, onCheckedChange = {
-                        if (DesktopApp.setAutostart(!autostart)) { autostart = !autostart; autostartMsg = "" }
-                        else autostartMsg = "写入注册表失败"
-                    })
-                    Text("开机自启")
-                }
-                if (!canAutostart) Text("开机自启仅安装版可用（当前从 Gradle 运行）", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
-                if (autostartMsg.isNotBlank()) Text(autostartMsg, fontSize = 11.sp, color = Pal.danger)
-                Text("全局快捷键：Ctrl+Alt+Y 唤起窗口并聚焦快速添加", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
-                HorizontalDivider()
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = {
-                        scope.launch(Dispatchers.Swing) {
-                            val chooser = javax.swing.JFileChooser()
-                            if (chooser.showSaveDialog(null) == javax.swing.JFileChooser.APPROVE_OPTION) {
-                                val picked = chooser.selectedFile
-                                val target = if (picked.name.endsWith(".zip", ignoreCase = true)) picked else File(picked.absolutePath + ".zip")
-                                runCatching {
-                                    withContext(Dispatchers.IO) {
-                                        target.outputStream().use { out ->
-                                            Backup.exportTo(out, DesktopApp.db) { name -> DesktopApp.mediaDir.resolve(name).takeIf { it.isFile }?.readBytes() }
-                                        }
-                                    }
-                                    message = "已导出：${target.name}"
-                                }.onFailure { message = "导出失败：${it.message}" }
-                            }
-                        }
-                    }) { Text("导出备份") }
-                    TextButton(onClick = {
-                        scope.launch(Dispatchers.Swing) {
-                            val chooser = javax.swing.JFileChooser()
-                            if (chooser.showOpenDialog(null) == javax.swing.JFileChooser.APPROVE_OPTION) {
-                                val selected = chooser.selectedFile
-                                runCatching {
-                                    val result = withContext(Dispatchers.IO) {
-                                        val bytes = selected.readBytes()
-                                        val safety = File(DesktopApp.dataDir, "pre-import-" + Backup.fileName(System.currentTimeMillis()))
-                                        safety.outputStream().use { out ->
-                                            Backup.exportTo(out, DesktopApp.db) { name -> DesktopApp.mediaDir.resolve(name).takeIf { it.isFile }?.readBytes() }
-                                        }
-                                        val res = Backup.importFrom(bytes, DesktopApp.db, DesktopApp.mediaDir, safety.absolutePath)
-                                        DesktopApp.ensureUnfiledList()
-                                        Recurrence.expand(DesktopApp.db, System.currentTimeMillis())
-                                        res
-                                    }
-                                    DesktopApp.bump()
-                                    message = "已导入 ${result.tasks} 条任务\n副本：${result.safety}"
-                                }.onFailure { message = "导入失败：${it.message}" }
-                            }
-                        }
-                    }) { Text("导入备份") }
-                }
-                if (message.isNotBlank()) Text(message, fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
-                HorizontalDivider()
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TextButton(onClick = { onClose(); onOpenTrash() }) { Text("回收站") }
-                    TextButton(onClick = { showAbout = true }) { Text("关于意栖") }
-                }
             }
         },
-        confirmButton = { TextButton(onClick = onClose) { Text("关闭") } },
+        confirmButton = {
+            TextButton(onClick = {
+                val now = System.currentTimeMillis()
+                db.yiqi.listsQueries.setListColor(chosenColor.toLong(), list._id)
+                db.yiqi.listsQueries.setListIcon(chosenIcon, now, list._id)
+                DesktopApp.bump()
+                onClose()
+            }) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("取消") } },
     )
 }
 
+/** 重命名清单弹窗。 */
 @Composable
-private fun AboutRow(label: String, value: String) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        Text(label, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(52.dp))
-        Text(value, fontSize = 14.sp, modifier = Modifier.weight(1f))
-    }
+fun RenameListDialog(list: Lists, onClose: () -> Unit) {
+    var text by remember(list) { mutableStateOf(list.name) }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("重命名清单") },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                shape = RoundedCornerShape(14.dp),
+                singleLine = true,
+                placeholder = { Text("清单名称") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (text.isNotBlank()) {
+                    DesktopApp.db.yiqi.listsQueries.renameList(text.trim(), System.currentTimeMillis(), list._id)
+                    DesktopApp.bump()
+                    onClose()
+                }
+            }) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("取消") } },
+    )
+}
+
+/** 删除清单确认弹窗（记事自动回落「未分类」）。 */
+@Composable
+fun DeleteListDialog(list: Lists, onDeleted: (Long) -> Unit, onClose: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("删除清单") },
+        text = { Text("删除「${list.name}」？其中的记事会回落到「未分类」，不会丢失。") },
+        confirmButton = {
+            TextButton(onClick = {
+                val db = DesktopApp.db
+                val now = System.currentTimeMillis()
+                db.yiqi.listsQueries.unassignTasks(now, list._id)
+                db.yiqi.notesQueries.moveNotesList(DesktopApp.unfiledListId(), now, list._id)
+                db.yiqi.listsQueries.tombstoneList(now, now, list._id)
+                DesktopApp.bump()
+                onDeleted(list._id)
+                onClose()
+            }) { Text("删除", color = Pal.danger) }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("取消") } },
+    )
 }

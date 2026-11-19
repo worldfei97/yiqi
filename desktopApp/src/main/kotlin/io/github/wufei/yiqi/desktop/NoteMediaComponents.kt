@@ -1,0 +1,505 @@
+package io.github.wufei.yiqi.desktop
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.decodeToImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import io.github.wufei.yiqi.db.Attachments
+
+/**
+ * 记事/想法统一多媒体呈现区块：
+ * 按「图片画廊 → 视频封面卡片（Windows 原生真实首帧）→ 文档/音频卡片」三层清晰排版，
+ * 既适合卡片预览（compact = true）也适合编辑器内完整管理（compact = false）。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun NoteMediaBlock(
+    attachments: List<Attachments>,
+    compact: Boolean = false,
+    onRemove: ((Attachments) -> Unit)? = null,
+    onDeleteInViewer: ((Attachments) -> Unit)? = onRemove,
+) {
+    if (attachments.isEmpty()) return
+    val images = remember(attachments) { attachments.filter { it.mime.startsWith("image/") } }
+    val videos = remember(attachments) { attachments.filter { it.mime.startsWith("video/") } }
+    val others = remember(attachments) {
+        attachments.filter { !it.mime.startsWith("image/") && !it.mime.startsWith("video/") }
+    }
+    var viewerIndex by remember(attachments) { mutableStateOf<Int?>(null) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+        // 1. 图片画廊
+        if (images.isNotEmpty()) {
+            if (compact && images.size == 1) {
+                val att = images[0]
+                ImageThumbTile(
+                    att = att,
+                    modifier = Modifier.widthIn(max = 320.dp).fillMaxWidth().height(176.dp),
+                    onClick = { viewerIndex = 0 },
+                    onRemove = onRemove?.let { { it(att) } },
+                )
+            } else {
+                val maxShow = if (compact) 4 else images.size
+                val shown = images.take(maxShow)
+                val overflow = images.size - shown.size
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    shown.forEachIndexed { idx, att ->
+                        val isLastOverflow = overflow > 0 && idx == shown.lastIndex
+                        ImageThumbTile(
+                            att = att,
+                            modifier = Modifier.size(width = if (compact) 118.dp else 108.dp, height = if (compact) 86.dp else 82.dp),
+                            overflowCount = if (isLastOverflow) overflow else 0,
+                            onClick = { viewerIndex = idx },
+                            onRemove = onRemove?.let { { it(att) } },
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. 视频封面画廊（通过 Windows Shell 提取真实首帧缩略图）
+        if (videos.isNotEmpty()) {
+            val maxVid = if (compact) 2 else videos.size
+            val shownVids = videos.take(maxVid)
+            val extraVids = videos.size - shownVids.size
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                shownVids.forEachIndexed { idx, att ->
+                    VideoPosterCard(
+                        att = att,
+                        extraBadge = if (extraVids > 0 && idx == shownVids.lastIndex) extraVids else 0,
+                        onPlay = { DesktopApp.openMediaFile(att.path) },
+                        onReveal = { WindowsMedia.revealInExplorer(att.path) },
+                        onRemove = onRemove?.let { { it(att) } },
+                    )
+                }
+            }
+        }
+
+        // 3. 文档与音频附件卡片
+        if (others.isNotEmpty()) {
+            val maxFiles = if (compact) 3 else others.size
+            val shownFiles = others.take(maxFiles)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                shownFiles.forEach { att ->
+                    FileAttachmentRow(
+                        att = att,
+                        onOpen = { DesktopApp.openMediaFile(att.path) },
+                        onReveal = { WindowsMedia.revealInExplorer(att.path) },
+                        onRemove = onRemove?.let { { it(att) } },
+                    )
+                }
+                if (others.size > maxFiles) {
+                    Text(
+                        "还有 ${others.size - maxFiles} 个文件附件，点击编辑查看全部",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
+                }
+            }
+        }
+    }
+
+    // 多图灯箱预览弹窗
+    val currentIdx = viewerIndex
+    if (currentIdx != null && images.isNotEmpty()) {
+        MultiImageLightbox(
+            images = images,
+            currentIndex = currentIdx.coerceIn(0, images.lastIndex),
+            onIndexChange = { viewerIndex = it },
+            onDelete = onDeleteInViewer?.let { del ->
+                { att ->
+                    del(att)
+                    if (images.size <= 1) viewerIndex = null
+                    else viewerIndex = currentIdx.coerceAtMost(images.size - 2)
+                }
+            },
+            onClose = { viewerIndex = null },
+        )
+    }
+}
+
+@Composable
+private fun ImageThumbTile(
+    att: Attachments,
+    modifier: Modifier,
+    overflowCount: Int = 0,
+    onClick: () -> Unit,
+    onRemove: (() -> Unit)? = null,
+) {
+    val bmp: ImageBitmap? = remember(att.path) {
+        runCatching {
+            DesktopApp.mediaDir.resolve(att.path).takeIf { it.isFile }?.readBytes()?.decodeToImageBitmap()
+        }.getOrNull()
+    }
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = att.path,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Text(
+                att.path.substringAfterLast('/'),
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.outline,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(8.dp),
+            )
+        }
+        if (overflowCount > 0) {
+            Box(
+                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.48f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("+$overflowCount", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            }
+        }
+        if (onRemove != null) {
+            RemoveCornerBadge(
+                modifier = Modifier.align(Alignment.TopEnd).padding(4.dp),
+                onClick = onRemove,
+            )
+        }
+    }
+}
+
+/** 16:9 视频封面卡片：异步加载 Windows Shell 真实视频首帧 + 中央磨砂播放钮 + 底部文件名与大小。 */
+@Composable
+private fun VideoPosterCard(
+    att: Attachments,
+    extraBadge: Int = 0,
+    onPlay: () -> Unit,
+    onReveal: () -> Unit,
+    onRemove: (() -> Unit)? = null,
+) {
+    val file = remember(att.path) { DesktopApp.mediaDir.resolve(att.path) }
+    var thumb by remember(att.path) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(att.path) {
+        thumb = WindowsMedia.loadThumbnail(file, width = 440, height = 248)
+    }
+    val fileName = remember(att.path) { att.path.substringAfterLast('/').substringAfterLast('\\') }
+    val sizeText = remember(att.size, att.path) {
+        val bytes = if (att.size > 0L) att.size else file.takeIf { it.isFile }?.length() ?: 0L
+        WindowsMedia.formatFileSize(bytes)
+    }
+
+    Box(
+        modifier = Modifier
+            .size(width = 236.dp, height = 132.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                Brush.linearGradient(listOf(Color(0xFF1F2430), Color(0xFF2D3648)))
+            )
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+            .clickable(onClick = onPlay),
+    ) {
+        if (thumb != null) {
+            Image(
+                bitmap = thumb!!,
+                contentDescription = fileName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        // 左上角视频标签 + 大小
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color.Black.copy(alpha = 0.55f))
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+        ) {
+            Text(
+                if (sizeText.isNotEmpty()) "视频 · $sizeText" else "视频",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium,
+                color = Color.White,
+            )
+            if (extraBadge > 0) {
+                Text("  +$extraBadge", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFFF2C94C))
+            }
+        }
+
+        // 中央磨砂播放按钮
+        Box(
+            modifier = Modifier.align(Alignment.Center)
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.52f))
+                .border(1.5.dp, Color.White.copy(alpha = 0.85f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Filled.PlayArrow, "播放视频", modifier = Modifier.size(26.dp), tint = Color.White)
+        }
+
+        // 底部渐变信息条：文件名 + 定位按钮
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth()
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))))
+                .padding(start = 10.dp, end = 6.dp, top = 14.dp, bottom = 6.dp),
+        ) {
+            Text(
+                fileName,
+                fontSize = 12.sp,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                "定位",
+                fontSize = 11.sp,
+                color = Color.White.copy(alpha = 0.85f),
+                modifier = Modifier.clip(RoundedCornerShape(4.dp))
+                    .clickable(onClick = onReveal)
+                    .padding(horizontal = 5.dp, vertical = 2.dp),
+            )
+        }
+
+        if (onRemove != null) {
+            RemoveCornerBadge(
+                modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
+                onClick = onRemove,
+            )
+        }
+    }
+}
+
+/** 文档与音频附件横条：按扩展名着色徽标 + 文件名 + 大小/时长 + 打开/定位/删除。 */
+@Composable
+private fun FileAttachmentRow(
+    att: Attachments,
+    onOpen: () -> Unit,
+    onReveal: () -> Unit,
+    onRemove: (() -> Unit)? = null,
+) {
+    val file = remember(att.path) { DesktopApp.mediaDir.resolve(att.path) }
+    val fileName = remember(att.path) { att.path.substringAfterLast('/').substringAfterLast('\\') }
+    val ext = remember(fileName) { fileName.substringAfterLast('.', "").uppercase().take(4).ifBlank { "FILE" } }
+    val badgeColor = remember(ext, att.mime) {
+        when {
+            att.mime.startsWith("audio/") -> Color(0xFF2D9CDB)
+            ext == "PDF" -> Color(0xFFE05246)
+            ext in listOf("DOC", "DOCX", "RTF") -> Color(0xFF3B74E6)
+            ext in listOf("XLS", "XLSX", "CSV") -> Color(0xFF2F9E66)
+            ext in listOf("PPT", "PPTX") -> Color(0xFFE67E22)
+            ext in listOf("ZIP", "RAR", "7Z", "TAR", "GZ") -> Color(0xFF8E54E9)
+            else -> Color(0xFF6B7280)
+        }
+    }
+    val meta = remember(att.size, att.duration, att.mime) {
+        val bytes = if (att.size > 0L) att.size else file.takeIf { it.isFile }?.length() ?: 0L
+        buildList {
+            if (att.mime.startsWith("audio/") && att.duration > 0L) add("${att.duration / 1000}秒")
+            val sz = WindowsMedia.formatFileSize(bytes)
+            if (sz.isNotEmpty()) add(sz)
+        }.joinToString(" · ")
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+            .clickable(onClick = onOpen)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        Box(
+            modifier = Modifier.size(width = 40.dp, height = 34.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(badgeColor.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(ext, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = badgeColor)
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(fileName, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (meta.isNotEmpty()) {
+                Text(meta, fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+            }
+        }
+        TextButton(onClick = onOpen) { Text("打开", fontSize = 12.sp) }
+        TextButton(onClick = onReveal) { Text("定位", fontSize = 12.sp) }
+        if (onRemove != null) {
+            IconButton(onClick = onRemove, modifier = Modifier.size(28.dp)) {
+                Icon(Icons.Filled.Close, "删除附件", modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.outline)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RemoveCornerBadge(modifier: Modifier, onClick: () -> Unit) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier.size(22.dp)
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.65f))
+            .clickable(onClick = onClick),
+    ) {
+        Icon(Icons.Filled.Close, "删除附件", modifier = Modifier.size(13.dp), tint = Color.White)
+    }
+}
+
+@Composable
+private fun MultiImageLightbox(
+    images: List<Attachments>,
+    currentIndex: Int,
+    onIndexChange: (Int) -> Unit,
+    onDelete: ((Attachments) -> Unit)?,
+    onClose: () -> Unit,
+) {
+    val currentAtt = images[currentIndex]
+    val file = remember(currentAtt.path) { DesktopApp.mediaDir.resolve(currentAtt.path) }
+    val currentBmp = remember(currentAtt.path) {
+        runCatching { file.takeIf { it.isFile }?.readBytes()?.decodeToImageBitmap() }.getOrNull()
+    }
+    val sizeText = remember(currentAtt.size, currentAtt.path) {
+        val bytes = if (currentAtt.size > 0L) currentAtt.size else file.takeIf { it.isFile }?.length() ?: 0L
+        WindowsMedia.formatFileSize(bytes)
+    }
+
+    Dialog(onDismissRequest = onClose) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = Pal.softCardBorder(MaterialTheme.colorScheme),
+            tonalElevation = 8.dp,
+            modifier = Modifier.onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown) {
+                    when (ev.key) {
+                        Key.DirectionLeft -> {
+                            if (currentIndex > 0) onIndexChange(currentIndex - 1)
+                            true
+                        }
+                        Key.DirectionRight -> {
+                            if (currentIndex < images.lastIndex) onIndexChange(currentIndex + 1)
+                            true
+                        }
+                        Key.Escape -> {
+                            onClose()
+                            true
+                        }
+                        else -> false
+                    }
+                } else false
+            },
+        ) {
+            Column(Modifier.width(720.dp).padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        "${currentIndex + 1} / ${images.size}",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        currentAtt.path.substringAfterLast('/') + if (sizeText.isNotEmpty()) "  ($sizeText)" else "",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (images.size > 1) {
+                        TextButton(enabled = currentIndex > 0, onClick = { onIndexChange(currentIndex - 1) }) { Text("‹ 上一张") }
+                        TextButton(enabled = currentIndex < images.lastIndex, onClick = { onIndexChange(currentIndex + 1) }) { Text("下一张 ›") }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                if (currentBmp != null) {
+                    Image(
+                        bitmap = currentBmp,
+                        contentDescription = currentAtt.path,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp).clip(RoundedCornerShape(12.dp)),
+                    )
+                } else {
+                    Text("无法读取图片文件", color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(40.dp))
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    if (onDelete != null) {
+                        TextButton(onClick = { onDelete(currentAtt) }) { Text("删除图片", color = Pal.danger) }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = { WindowsMedia.revealInExplorer(currentAtt.path) }) { Text("定位文件") }
+                    TextButton(onClick = { DesktopApp.openMediaFile(currentAtt.path) }) { Text("系统程序打开") }
+                    TextButton(onClick = onClose) { Text("关闭") }
+                }
+            }
+        }
+    }
+}
