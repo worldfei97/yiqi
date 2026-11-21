@@ -8,7 +8,9 @@ CREATE TABLE notes (
   updated INTEGER NOT NULL,
   deleted INTEGER NOT NULL DEFAULT 0,
   uuid TEXT,
-  updated_at INTEGER NOT NULL DEFAULT 0
+  updated_at INTEGER NOT NULL DEFAULT 0,
+  body_format TEXT NOT NULL DEFAULT 'plain',
+  pin INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX notes_list ON notes(list_id);
@@ -21,6 +23,12 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?);
 
 updateNote:
 UPDATE notes SET title = ?, body = ?, updated = ?, updated_at = ? WHERE _id = ?;
+
+setNoteFormat:
+UPDATE notes SET body_format = ?, updated_at = ? WHERE _id = ?;
+
+setNotePin:
+UPDATE notes SET pin = ?, updated_at = ? WHERE _id = ?;
 
 softDeleteNote:
 UPDATE notes SET deleted = ?, updated_at = ? WHERE _id = ?;

@@ -1,9 +1,7 @@
 package io.github.wufei.yiqi.desktop
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -18,23 +16,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -43,20 +37,18 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.decodeToImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -68,20 +60,24 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import io.github.wufei.yiqi.db.Attachments
 import io.github.wufei.yiqi.db.Notes
+import io.github.wufei.yiqi.notes.Markdown
+import io.github.wufei.yiqi.notes.MarkdownEditorLogic
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.swing.Swing
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
-/** 想法页：柔彩欢迎横幅 + 多行快速录入（Enter 提交 / Shift+Enter 换行）+ 确认删除粒子消散。 */
+/** 想法页：柔彩欢迎横幅 + 多行快速录入（支持 Ctrl+V 粘贴截图/附件，Enter 提交 / Shift+Enter 换行）+ 归入记事自动拆 Markdown。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun IdeasPane(
@@ -94,6 +90,7 @@ fun IdeasPane(
     onConvertToTask: (Notes) -> Unit,
 ) {
     val db = DesktopApp.db
+    val scope = rememberCoroutineScope()
     val dissolve = LocalDissolveController.current
     val ideas = remember(version) {
         db.yiqi.notesQueries.selectAllNotes().executeAsList()
@@ -115,8 +112,19 @@ fun IdeasPane(
     }
 
     var input by remember { mutableStateOf("") }
+    var pendingAttachments by remember { mutableStateOf<List<Triple<String, String, Long>>>(emptyList()) }
+    var pasteHint by remember { mutableStateOf("") }
     var editingIdea by remember { mutableStateOf<Notes?>(null) }
     var deletingIdea by remember { mutableStateOf<Notes?>(null) }
+    val listState = rememberLazyListState()
+
+    DisposableEffect(Unit) {
+        onDispose {
+            pendingAttachments.forEach { (path, _, _) ->
+                runCatching { DesktopApp.mediaDir.resolve(path).delete() }
+            }
+        }
+    }
 
     LaunchedEffect(focusSignal) {
         if (focusSignal > 0) {
@@ -125,15 +133,49 @@ fun IdeasPane(
         }
     }
 
+    fun pasteIdeaMedia() {
+        scope.launch(Dispatchers.Swing) {
+            val imported = withContext(Dispatchers.IO) { WindowsMedia.importClipboardMedia() }
+            if (imported.isNotEmpty()) {
+                pendingAttachments = pendingAttachments + imported
+                pasteHint = "已粘贴 ${imported.size} 个附件，按 Enter 一并记录"
+            }
+        }
+    }
+
     val submitIdea = {
         val text = input.trim()
-        if (text.isNotEmpty()) {
+        if (text.isNotEmpty() || pendingAttachments.isNotEmpty()) {
             val now = System.currentTimeMillis()
-            // 与 Android IdeasScreen 统一口径：想法正文写入 notes.title
-            db.yiqi.notesQueries.insertNote(null, text, "", null, now, now, UUID.randomUUID().toString(), now)
-            DesktopApp.bump()
+            val uuid = UUID.randomUUID().toString()
+            val toSave = pendingAttachments
+            db.yiqi.transaction {
+                // 与 Android IdeasScreen 统一口径：想法正文写入 notes.title
+                db.yiqi.notesQueries.insertNote(null, text, "", null, now, now, uuid, now)
+                if (toSave.isNotEmpty()) {
+                    val newId = db.yiqi.notesQueries.selectNoteIdByUuid(uuid).executeAsOne()
+                    toSave.forEachIndexed { idx, (path, mime, len) ->
+                        val size = if (len > 0L) len else DesktopApp.mediaDir.resolve(path).takeIf { it.isFile }?.length() ?: 0L
+                        db.yiqi.attachmentsQueries.insertAttachment(newId, path, mime, size, 0L, idx.toLong())
+                    }
+                }
+            }
+            pendingAttachments = emptyList()
+            pasteHint = ""
             input = ""
+            DesktopApp.bump()
         }
+    }
+
+    fun archiveIdeaToNotes(idea: Notes, targetListId: Long) {
+        val now = System.currentTimeMillis()
+        val (newTitle, newBody) = MarkdownEditorLogic.splitIdeaToMarkdownNote(idea.title, idea.body)
+        db.yiqi.transaction {
+            db.yiqi.notesQueries.updateNote(newTitle, newBody, now, now, idea._id)
+            db.yiqi.notesQueries.setNoteFormat(Markdown.FORMAT, now, idea._id)
+            db.yiqi.notesQueries.setNoteList(targetListId, now, idea._id)
+        }
+        DesktopApp.bump()
     }
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -158,78 +200,137 @@ fun IdeasPane(
                 shape = RoundedCornerShape(16.dp),
                 maxLines = 4,
                 modifier = Modifier.fillMaxWidth().focusRequester(quickAddFocus).onPreviewKeyEvent { ev ->
-                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter && !ev.isShiftPressed && !ev.isCtrlPressed && !ev.isAltPressed) {
-                        submitIdea()
-                        true
+                    if (ev.type == KeyEventType.KeyDown) {
+                        when {
+                            ev.key == Key.Enter && !ev.isShiftPressed && !ev.isCtrlPressed && !ev.isAltPressed -> {
+                                submitIdea()
+                                true
+                            }
+                            ev.isCtrlPressed && ev.key == Key.V && WindowsMedia.hasClipboardMedia() -> {
+                                pasteIdeaMedia()
+                                true
+                            }
+                            else -> false
+                        }
                     } else false
                 },
-                placeholder = { Text("记个想法...") },
+                placeholder = { Text("记个想法…（支持 Ctrl+V 粘贴截图/附件，Shift+Enter 换行）") },
                 trailingIcon = {
                     IconButton(onClick = submitIdea) { Icon(Icons.Filled.Check, "记录") }
                 },
             )
-            Spacer(Modifier.height(14.dp))
-            LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (ideas.isNotEmpty() && searchQuery.isBlank()) {
-                    item(key = "ideas-welcome-banner") {
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                            modifier = Modifier.fillMaxWidth(),
+            if (pendingAttachments.isNotEmpty() || pasteHint.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    pendingAttachments.forEach { item ->
+                        val (path, _, _) = item
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                                .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f))
+                                .padding(start = 8.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
+                            Text(
+                                path,
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 180.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            IconButton(
+                                onClick = {
+                                    runCatching { DesktopApp.mediaDir.resolve(path).delete() }
+                                    pendingAttachments = pendingAttachments.filterNot { it.first == path }
+                                    if (pendingAttachments.isEmpty()) pasteHint = ""
+                                },
+                                modifier = Modifier.size(18.dp),
                             ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        "想法有落脚处",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    )
-                                    Spacer(Modifier.height(3.dp))
-                                    Text(
-                                        "共有 ${ideas.size} 条灵感等待整理，随时可转待办或归入记事清单",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
-                                    )
-                                }
-                                YiqiMascot(mood = MascotMood.HAPPY, size = 54.dp)
+                                Icon(Icons.Filled.Close, "移除附件", modifier = Modifier.size(12.dp))
                             }
                         }
                     }
-                }
-                items(filtered.size, key = { "idea-${filtered[it]._id}" }) { i ->
-                    val idea = filtered[i]
-                    val atts = attsByNote[idea._id].orEmpty()
-                    val dKey = "idea-${idea._id}"
-                    IdeaCard(
-                        modifier = Modifier.dissolveTarget(dKey),
-                        idea = idea,
-                        attachments = atts,
-                        noteLists = noteLists,
-                        onConvertToTask = { onConvertToTask(idea) },
-                        onMoveToList = { listId ->
-                            val now = System.currentTimeMillis()
-                            db.yiqi.notesQueries.setNoteList(listId, now, idea._id)
-                            DesktopApp.bump()
-                        },
-                        onEdit = { editingIdea = idea },
-                        onDelete = { deletingIdea = idea },
-                        onRemoveAttachment = { att ->
-                            db.yiqi.attachmentsQueries.deleteAttachment(att._id)
-                            DesktopApp.bump()
-                        },
-                    )
-                }
-                if (filtered.isEmpty()) {
-                    item {
-                        EmptyMascotState(
-                            text = if (searchQuery.isNotBlank()) "没有匹配的想法" else "想法有落脚处，先记下来再慢慢整理",
+                    if (pasteHint.isNotBlank()) {
+                        Text(
+                            pasteHint,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.align(Alignment.CenterVertically),
                         )
                     }
                 }
+            }
+            Spacer(Modifier.height(14.dp))
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize().padding(end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (ideas.isNotEmpty() && searchQuery.isBlank()) {
+                        item(key = "ideas-welcome-banner") {
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            "想法有落脚处",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        )
+                                        Spacer(Modifier.height(3.dp))
+                                        Text(
+                                            "共有 ${ideas.size} 条灵感等待整理，随时可转待办或归入记事清单",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                                        )
+                                    }
+                                    YiqiMascot(mood = MascotMood.HAPPY, size = 54.dp)
+                                }
+                            }
+                        }
+                    }
+                    items(filtered.size, key = { "idea-${filtered[it]._id}" }) { i ->
+                        val idea = filtered[i]
+                        val atts = attsByNote[idea._id].orEmpty()
+                        val dKey = "idea-${idea._id}"
+                        IdeaCard(
+                            modifier = Modifier.dissolveTarget(dKey),
+                            idea = idea,
+                            attachments = atts,
+                            noteLists = noteLists,
+                            onConvertToTask = { onConvertToTask(idea) },
+                            onMoveToList = { listId -> archiveIdeaToNotes(idea, listId) },
+                            onEdit = { editingIdea = idea },
+                            onDelete = { deletingIdea = idea },
+                            onRemoveAttachment = { att ->
+                                db.yiqi.attachmentsQueries.deleteAttachment(att._id)
+                                WindowsMedia.deleteUnusedMediaFiles(db, listOf(att.path))
+                                DesktopApp.bump()
+                            },
+                        )
+                    }
+                    if (filtered.isEmpty()) {
+                        item {
+                            EmptyMascotState(
+                                text = if (searchQuery.isNotBlank()) "没有匹配的想法" else "想法有落脚处，先记下来再慢慢整理",
+                            )
+                        }
+                    }
+                }
+                DesktopVerticalScrollbar(listState)
             }
         }
     }

@@ -4,6 +4,7 @@ plugins {
     id("org.jetbrains.kotlin.multiplatform")
     id("com.android.library")
     id("app.cash.sqldelight")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 kotlin {
@@ -28,6 +29,8 @@ kotlin {
             api("app.cash.sqldelight:runtime:2.4.1")
         }
         jvmCommon.dependencies {
+            implementation("org.jetbrains.compose.material3:material3:1.9.0")
+            implementation("org.jetbrains.compose.foundation:foundation:1.9.0")
             api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
         }
         commonTest.dependencies {

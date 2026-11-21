@@ -1,4 +1,4 @@
-﻿package io.github.wufei.yiqi.android
+package io.github.wufei.yiqi.android
 
 import android.Manifest
 import android.content.Intent
@@ -350,7 +350,7 @@ private fun NoteCard(
                 )
                 if (n.title.isNotBlank() && n.body.isNotBlank()) Spacer(Modifier.height(4.dp))
                 if (n.body.isNotBlank()) Text(
-                    n.body, style = MaterialTheme.typography.bodyMedium,
+                    if (n.body_format == io.github.wufei.yiqi.notes.Markdown.FORMAT) io.github.wufei.yiqi.notes.Markdown.plainText(n.body) else n.body, style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 3, overflow = TextOverflow.Ellipsis,
                 )

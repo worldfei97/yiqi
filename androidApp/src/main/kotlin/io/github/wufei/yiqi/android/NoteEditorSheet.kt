@@ -1,4 +1,4 @@
-﻿package io.github.wufei.yiqi.android
+package io.github.wufei.yiqi.android
 
 import android.Manifest
 import android.content.Intent
@@ -97,6 +97,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.github.wufei.yiqi.db.Attachments
 import io.github.wufei.yiqi.db.Notes
+import io.github.wufei.yiqi.notes.Markdown
+import io.github.wufei.yiqi.notes.MarkdownBody
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
@@ -120,6 +122,7 @@ fun NoteEditorSheet(
     }
     var title by remember(existing) { mutableStateOf(existing?.title ?: "") }
     var body by remember(existing) { mutableStateOf(existing?.body ?: "") }
+    var reading by remember(noteId) { mutableStateOf(existing?.body_format == Markdown.FORMAT) }
     // 清单归属：新建默认未分类（记事域入口）；想法转记事时同样落到这里，保存即离开想法域
     var listId: Long by remember(existing) { mutableStateOf(existing?.list_id ?: prefillListId ?: app.unfiledListId()) }
     var showListPick by remember { mutableStateOf(false) }
@@ -378,7 +381,23 @@ fun NoteEditorSheet(
                     keyboardActions = KeyboardActions(onNext = { bodyFocus.requestFocus() }),
                 )
                 Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
+                if (existing?.body_format == Markdown.FORMAT) {
+                    Row {
+                        TextButton(onClick = { reading = false }, enabled = reading) { Text("编辑源码") }
+                        TextButton(onClick = { reading = true }, enabled = !reading) { Text("阅读") }
+                    }
+                }
+                if (reading) {
+                    MarkdownBody(body) { path ->
+                        val index = savedImages.indexOfFirst { it.path == path }
+                        if (index >= 0) {
+                            NoteImageThumbnails(
+                                listOf(File(app.mediaDir, path)),
+                                onOpen = { imagePreview = index },
+                            )
+                        } else Text("附件不可用 · $path")
+                    }
+                } else OutlinedTextField(
                     body, { body = it },
                     modifier = Modifier.fillMaxWidth().focusRequester(bodyFocus),
                     shape = RoundedCornerShape(12.dp),

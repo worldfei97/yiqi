@@ -47,7 +47,7 @@ object Backup {
     const val MIME = "application/zip"
     const val APP = "yiqi"
     const val FORMAT = 1L
-    const val SCHEMA = 12L
+    const val SCHEMA = 13L
     private const val BLOB_PREFIX = "\u0001b64:"
     private val COLUMN = Regex("[A-Za-z_][A-Za-z0-9_]*")
     val TABLES = listOf("lists", "series", "tasks", "reminders", "subs", "tags", "notes", "attachments")
@@ -203,6 +203,8 @@ object Backup {
     }
 
     private fun noteJson(r: Notes): JsonObject = buildJsonObject {
+        put("body_format", r.body_format)
+        put("pin", r.pin)
         put("_id", r._id); put("list_id", r.list_id); put("title", r.title); put("body", r.body)
         put("url", r.url); put("created", r.created); put("updated", r.updated); put("deleted", r.deleted)
         put("uuid", r.uuid); put("updated_at", r.updated_at)

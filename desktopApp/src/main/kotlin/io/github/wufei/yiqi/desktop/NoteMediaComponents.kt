@@ -42,7 +42,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.decodeToImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -54,12 +53,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import io.github.wufei.yiqi.db.Attachments
 
 /**
  * 记事/想法统一多媒体呈现区块：
- * 按「图片画廊 → 视频封面卡片（Windows 原生真实首帧）→ 文档/音频卡片」三层清晰排版，
- * 既适合卡片预览（compact = true）也适合编辑器内完整管理（compact = false）。
+ * 按「图片画廊（后台异步解码缓存）→ 视频封面卡片（Windows 原生真实首帧）→ 文档/音频卡片」三层清晰排版。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -68,6 +67,7 @@ fun NoteMediaBlock(
     compact: Boolean = false,
     onRemove: ((Attachments) -> Unit)? = null,
     onDeleteInViewer: ((Attachments) -> Unit)? = onRemove,
+    onImageClick: ((Attachments) -> Unit)? = null,
 ) {
     if (attachments.isEmpty()) return
     val images = remember(attachments) { attachments.filter { it.mime.startsWith("image/") } }
@@ -85,7 +85,16 @@ fun NoteMediaBlock(
                 ImageThumbTile(
                     att = att,
                     modifier = Modifier.widthIn(max = 320.dp).fillMaxWidth().height(176.dp),
-                    onClick = { viewerIndex = 0 },
+                    onClick = { if (onImageClick != null) onImageClick(att) else viewerIndex = 0 },
+                    onRemove = onRemove?.let { { it(att) } },
+                )
+            } else if (!compact && images.size == 1 && onImageClick != null) {
+                val att = images[0]
+                ImageThumbTile(
+                    att = att,
+                    modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth().heightIn(min = 120.dp, max = 300.dp),
+                    contentScale = ContentScale.Fit,
+                    onClick = { onImageClick(att) },
                     onRemove = onRemove?.let { { it(att) } },
                 )
             } else {
@@ -102,7 +111,7 @@ fun NoteMediaBlock(
                             att = att,
                             modifier = Modifier.size(width = if (compact) 118.dp else 108.dp, height = if (compact) 86.dp else 82.dp),
                             overflowCount = if (isLastOverflow) overflow else 0,
-                            onClick = { viewerIndex = idx },
+                            onClick = { if (onImageClick != null) onImageClick(att) else viewerIndex = idx },
                             onRemove = onRemove?.let { { it(att) } },
                         )
                     }
@@ -158,7 +167,7 @@ fun NoteMediaBlock(
 
     // 多图灯箱预览弹窗
     val currentIdx = viewerIndex
-    if (currentIdx != null && images.isNotEmpty()) {
+    if (onImageClick == null && currentIdx != null && images.isNotEmpty()) {
         MultiImageLightbox(
             images = images,
             currentIndex = currentIdx.coerceIn(0, images.lastIndex),
@@ -180,13 +189,17 @@ private fun ImageThumbTile(
     att: Attachments,
     modifier: Modifier,
     overflowCount: Int = 0,
+    contentScale: ContentScale = ContentScale.Crop,
     onClick: () -> Unit,
     onRemove: (() -> Unit)? = null,
 ) {
-    val bmp: ImageBitmap? = remember(att.path) {
-        runCatching {
-            DesktopApp.mediaDir.resolve(att.path).takeIf { it.isFile }?.readBytes()?.decodeToImageBitmap()
-        }.getOrNull()
+    val file = remember(att.path) { DesktopApp.mediaDir.resolve(att.path) }
+    var bmp by remember(att.path) { mutableStateOf<ImageBitmap?>(null) }
+    var loadDone by remember(att.path) { mutableStateOf(false) }
+    LaunchedEffect(att.path) {
+        loadDone = false
+        bmp = WindowsMedia.loadImageThumb(file, maxDim = 720)
+        loadDone = true
     }
     Box(
         modifier = modifier
@@ -198,14 +211,14 @@ private fun ImageThumbTile(
     ) {
         if (bmp != null) {
             Image(
-                bitmap = bmp,
+                bitmap = bmp!!,
                 contentDescription = att.path,
-                contentScale = ContentScale.Crop,
+                contentScale = contentScale,
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
             Text(
-                att.path.substringAfterLast('/'),
+                if (!loadDone) "加载中…" else att.path.substringAfterLast('/'),
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.outline,
                 maxLines = 2,
@@ -269,7 +282,6 @@ private fun VideoPosterCard(
             )
         }
 
-        // 左上角视频标签 + 大小
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
@@ -288,7 +300,6 @@ private fun VideoPosterCard(
             }
         }
 
-        // 中央磨砂播放按钮
         Box(
             modifier = Modifier.align(Alignment.Center)
                 .size(44.dp)
@@ -300,7 +311,6 @@ private fun VideoPosterCard(
             Icon(Icons.Filled.PlayArrow, "播放视频", modifier = Modifier.size(26.dp), tint = Color.White)
         }
 
-        // 底部渐变信息条：文件名 + 定位按钮
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth()
@@ -413,24 +423,32 @@ private fun RemoveCornerBadge(modifier: Modifier, onClick: () -> Unit) {
 }
 
 @Composable
-private fun MultiImageLightbox(
+fun MultiImageLightbox(
     images: List<Attachments>,
     currentIndex: Int,
     onIndexChange: (Int) -> Unit,
     onDelete: ((Attachments) -> Unit)?,
     onClose: () -> Unit,
 ) {
-    val currentAtt = images[currentIndex]
+    val safeIndex = currentIndex.coerceIn(0, images.lastIndex)
+    val currentAtt = images[safeIndex]
     val file = remember(currentAtt.path) { DesktopApp.mediaDir.resolve(currentAtt.path) }
-    val currentBmp = remember(currentAtt.path) {
-        runCatching { file.takeIf { it.isFile }?.readBytes()?.decodeToImageBitmap() }.getOrNull()
+    var currentBmp by remember(currentAtt.path) { mutableStateOf<ImageBitmap?>(null) }
+    var loaded by remember(currentAtt.path) { mutableStateOf(false) }
+    LaunchedEffect(currentAtt.path) {
+        loaded = false
+        currentBmp = WindowsMedia.loadFullImage(file)
+        loaded = true
     }
     val sizeText = remember(currentAtt.size, currentAtt.path) {
         val bytes = if (currentAtt.size > 0L) currentAtt.size else file.takeIf { it.isFile }?.length() ?: 0L
         WindowsMedia.formatFileSize(bytes)
     }
 
-    Dialog(onDismissRequest = onClose) {
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -440,11 +458,11 @@ private fun MultiImageLightbox(
                 if (ev.type == KeyEventType.KeyDown) {
                     when (ev.key) {
                         Key.DirectionLeft -> {
-                            if (currentIndex > 0) onIndexChange(currentIndex - 1)
+                            if (safeIndex > 0) onIndexChange(safeIndex - 1)
                             true
                         }
                         Key.DirectionRight -> {
-                            if (currentIndex < images.lastIndex) onIndexChange(currentIndex + 1)
+                            if (safeIndex < images.lastIndex) onIndexChange(safeIndex + 1)
                             true
                         }
                         Key.Escape -> {
@@ -456,10 +474,10 @@ private fun MultiImageLightbox(
                 } else false
             },
         ) {
-            Column(Modifier.width(720.dp).padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.widthIn(min = 560.dp, max = 820.dp).padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        "${currentIndex + 1} / ${images.size}",
+                        "${safeIndex + 1} / ${images.size}",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,
@@ -474,20 +492,24 @@ private fun MultiImageLightbox(
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (images.size > 1) {
-                        TextButton(enabled = currentIndex > 0, onClick = { onIndexChange(currentIndex - 1) }) { Text("‹ 上一张") }
-                        TextButton(enabled = currentIndex < images.lastIndex, onClick = { onIndexChange(currentIndex + 1) }) { Text("下一张 ›") }
+                        TextButton(enabled = safeIndex > 0, onClick = { onIndexChange(safeIndex - 1) }) { Text("‹ 上一张") }
+                        TextButton(enabled = safeIndex < images.lastIndex, onClick = { onIndexChange(safeIndex + 1) }) { Text("下一张 ›") }
                     }
                 }
                 Spacer(Modifier.height(10.dp))
                 if (currentBmp != null) {
                     Image(
-                        bitmap = currentBmp,
+                        bitmap = currentBmp!!,
                         contentDescription = currentAtt.path,
                         contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp).clip(RoundedCornerShape(12.dp)),
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp).clip(RoundedCornerShape(12.dp)),
                     )
                 } else {
-                    Text("无法读取图片文件", color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(40.dp))
+                    Text(
+                        if (!loaded) "正在加载图片…" else "无法读取图片文件",
+                        color = MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.padding(40.dp),
+                    )
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {

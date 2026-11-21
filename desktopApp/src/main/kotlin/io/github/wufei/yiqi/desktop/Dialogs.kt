@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import io.github.wufei.yiqi.db.Lists
+import io.github.wufei.yiqi.notes.Markdown
 import kotlinx.coroutines.delay
 import java.util.UUID
 import kotlin.math.PI
@@ -98,7 +99,11 @@ fun GlobalSearchDialog(
     }
     val hitNotes = remember(q) {
         if (q.isEmpty()) emptyList()
-        else allNotes.filter { it.list_id != null && (it.title.contains(q, true) || it.body.contains(q, true)) }.take(20)
+        else allNotes.filter { n ->
+            if (n.list_id == null) return@filter false
+            val searchableBody = if (n.body_format == Markdown.FORMAT) Markdown.plainText(n.body) else n.body
+            n.title.contains(q, true) || searchableBody.contains(q, true)
+        }.take(20)
     }
 
     Dialog(onDismissRequest = onClose) {
@@ -119,61 +124,66 @@ fun GlobalSearchDialog(
                     leadingIcon = { Icon(Icons.Filled.Search, null, Modifier.size(18.dp)) },
                 )
                 Spacer(Modifier.height(12.dp))
-                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (q.isEmpty()) {
-                        Text("输入关键词即可同时检索三域内容", fontSize = 13.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(12.dp))
-                    } else if (hitIdeas.isEmpty() && hitTasks.isEmpty() && hitNotes.isEmpty()) {
-                        EmptyMascotState("没有找到「$q」")
-                    } else {
-                        if (hitTasks.isNotEmpty()) {
-                            Text("待办 (${hitTasks.size})", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.outline)
-                            hitTasks.forEach { t ->
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                        .clickable { onClose(); onOpenTask(t._id) }
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                ) {
-                                    Box(Modifier.size(8.dp).background(Pal.priority(t.priority), CircleShape))
-                                    Spacer(Modifier.width(10.dp))
-                                    Text(t.title, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    if (t.due != null) Text(dateHead(t.due!!), fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                val searchScroll = rememberScrollState()
+                Box(Modifier.weight(1f, fill = false).fillMaxWidth()) {
+                    Column(Modifier.fillMaxWidth().verticalScroll(searchScroll).padding(end = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (q.isEmpty()) {
+                            Text("输入关键词即可同时检索三域内容", fontSize = 13.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(12.dp))
+                        } else if (hitIdeas.isEmpty() && hitTasks.isEmpty() && hitNotes.isEmpty()) {
+                            EmptyMascotState("没有找到「$q」")
+                        } else {
+                            if (hitTasks.isNotEmpty()) {
+                                Text("待办 (${hitTasks.size})", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.outline)
+                                hitTasks.forEach { t ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                            .clickable { onClose(); onOpenTask(t._id) }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    ) {
+                                        Box(Modifier.size(8.dp).background(Pal.priority(t.priority), CircleShape))
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(t.title, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (t.due != null) Text(dateHead(t.due!!), fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                                    }
                                 }
                             }
-                        }
-                        if (hitIdeas.isNotEmpty()) {
-                            Text("想法 (${hitIdeas.size})", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 6.dp))
-                            hitIdeas.forEach { n ->
-                                val preview = n.title.ifBlank { n.body }.lineSequence().firstOrNull().orEmpty()
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                        .clickable { onClose(); onJumpIdea() }
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                ) {
-                                    Icon(IcIdea, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
-                                    Spacer(Modifier.width(10.dp))
-                                    Text(preview, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (hitIdeas.isNotEmpty()) {
+                                Text("想法 (${hitIdeas.size})", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 6.dp))
+                                hitIdeas.forEach { n ->
+                                    val preview = n.title.ifBlank { n.body }.lineSequence().firstOrNull().orEmpty()
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                            .clickable { onClose(); onJumpIdea() }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    ) {
+                                        Icon(IcIdea, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(preview, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
                             }
-                        }
-                        if (hitNotes.isNotEmpty()) {
-                            Text("记事 (${hitNotes.size})", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 6.dp))
-                            hitNotes.forEach { n ->
-                                val preview = n.title.ifBlank { n.body.lineSequence().firstOrNull().orEmpty() }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                        .clickable { onClose(); onOpenNote(n._id) }
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                ) {
-                                    Icon(IcNote, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
-                                    Spacer(Modifier.width(10.dp))
-                                    Text(preview, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (hitNotes.isNotEmpty()) {
+                                Text("记事 (${hitNotes.size})", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 6.dp))
+                                hitNotes.forEach { n ->
+                                    val plainBody = if (n.body_format == Markdown.FORMAT) Markdown.plainText(n.body) else n.body
+                                    val preview = n.title.ifBlank { plainBody.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty() }.ifBlank { "（空记事）" }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                            .clickable { onClose(); onOpenNote(n._id) }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    ) {
+                                        Icon(IcNote, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(preview, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
                             }
                         }
                     }
+                    DesktopVerticalScrollbar(searchScroll)
                 }
                 Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onClose) { Text("关闭") }

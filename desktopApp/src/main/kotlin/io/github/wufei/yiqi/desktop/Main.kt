@@ -161,6 +161,7 @@ fun main() {
         var visible by remember { mutableStateOf(true) }
         var showRequestSeq by remember { mutableStateOf(0L) }
         var showGlobalSearch by remember { mutableStateOf(false) }
+        var hasActiveModal by remember { mutableStateOf(false) }
         val windowIcon = remember { loadWindowIcon() }
         val searchFocus = remember { FocusRequester() }
         val saved = remember { DesktopApp.prefWindowBounds() }
@@ -202,7 +203,7 @@ fun main() {
             icon = windowIcon?.let { BitmapPainter(it) },
             state = windowState,
             onPreviewKeyEvent = { ev ->
-                if (ev.type == KeyEventType.KeyDown && ev.isCtrlPressed) {
+                if (!hasActiveModal && ev.type == KeyEventType.KeyDown && ev.isCtrlPressed) {
                     when (ev.key) {
                         Key.K -> {
                             showGlobalSearch = !showGlobalSearch
@@ -245,6 +246,7 @@ fun main() {
                         showGlobalSearch = showGlobalSearch,
                         onOpenGlobalSearch = { showGlobalSearch = true },
                         onCloseGlobalSearch = { showGlobalSearch = false },
+                        onModalStateChange = { hasActiveModal = it },
                     )
                 }
             }
@@ -289,6 +291,7 @@ fun MainRoot(
     showGlobalSearch: Boolean,
     onOpenGlobalSearch: () -> Unit,
     onCloseGlobalSearch: () -> Unit,
+    onModalStateChange: (Boolean) -> Unit = {},
 ) {
     val version = DesktopApp.dataVersion.value
     var pane by remember { mutableStateOf("tasks") } // ideas / tasks / notes / calendar / settings / trash
@@ -302,6 +305,9 @@ fun MainRoot(
     var styleList by remember { mutableStateOf<Lists?>(null) }
     var renameList by remember { mutableStateOf<Lists?>(null) }
     var deleteList by remember { mutableStateOf<Lists?>(null) }
+
+    val modalOpen = editing != null || noteEditing != null || showNewList || styleList != null || renameList != null || deleteList != null
+    LaunchedEffect(modalOpen) { onModalStateChange(modalOpen) }
 
     val quickAddFocus = remember { FocusRequester() }
     val focusSignal = DesktopApp.quickAddSignal.value

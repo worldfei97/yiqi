@@ -1,23 +1,30 @@
 package io.github.wufei.yiqi.desktop
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.defaultScrollbarStyle
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -70,6 +77,42 @@ import java.awt.GraphicsEnvironment
 import java.awt.Window as AwtWindow
 import java.awt.event.WindowEvent
 import java.awt.event.WindowFocusListener
+
+/** 桌面端可见垂直滚动条（适配 ScrollState）。 */
+@Composable
+fun BoxScope.DesktopVerticalScrollbar(
+    scrollState: ScrollState,
+    modifier: Modifier = Modifier,
+) {
+    val style = defaultScrollbarStyle().copy(
+        unhoverColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.28f),
+        hoverColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.58f),
+        thickness = 6.dp,
+    )
+    VerticalScrollbar(
+        adapter = rememberScrollbarAdapter(scrollState),
+        style = style,
+        modifier = modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 4.dp, horizontal = 2.dp),
+    )
+}
+
+/** 桌面端可见垂直滚动条（适配 LazyListState）。 */
+@Composable
+fun BoxScope.DesktopVerticalScrollbar(
+    listState: LazyListState,
+    modifier: Modifier = Modifier,
+) {
+    val style = defaultScrollbarStyle().copy(
+        unhoverColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.28f),
+        hoverColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.58f),
+        thickness = 6.dp,
+    )
+    VerticalScrollbar(
+        adapter = rememberScrollbarAdapter(listState),
+        style = style,
+        modifier = modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 4.dp, horizontal = 2.dp),
+    )
+}
 
 /** Windows 风格紧凑搜索栏（38dp 高度，与标题与按钮齐平，避免 56dp 移动端大框显得笨重）。 */
 @Composable

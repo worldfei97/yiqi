@@ -6,9 +6,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.sun.jna.platform.win32.Advapi32Util
+import com.sun.jna.platform.win32.Kernel32
 import com.sun.jna.platform.win32.User32
+import com.sun.jna.platform.win32.WinDef
 import com.sun.jna.platform.win32.WinReg
 import com.sun.jna.platform.win32.WinUser
+import io.github.wufei.yiqi.backup.Backup
 import io.github.wufei.yiqi.core.Recurrence
 import io.github.wufei.yiqi.core.ReminderScanner
 import io.github.wufei.yiqi.db.Db
@@ -24,6 +27,7 @@ import java.awt.MouseInfo
 import java.awt.SystemTray
 import java.awt.Toolkit
 import java.awt.TrayIcon
+import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.image.BufferedImage
@@ -37,6 +41,8 @@ import java.nio.channels.FileLock
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Properties
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -70,14 +76,46 @@ data class TrayMenuAnchor(
     val seq: Long,
 )
 
+data class HotkeySpec(
+    val modifiers: Int,
+    val vk: Int,
+) {
+    fun label(): String = buildList {
+        if ((modifiers and WinUser.MOD_CONTROL) != 0) add("Ctrl")
+        if ((modifiers and WinUser.MOD_ALT) != 0) add("Alt")
+        if ((modifiers and WinUser.MOD_SHIFT) != 0) add("Shift")
+        if ((modifiers and WinUser.MOD_WIN) != 0) add("Win")
+        add(vkName(vk))
+    }.joinToString(" + ")
+
+    companion object {
+        val DEFAULT = HotkeySpec(WinUser.MOD_CONTROL or WinUser.MOD_ALT, VK_Y)
+
+        fun vkName(vk: Int): String = when (vk) {
+            in 0x41..0x5A -> ('A' + (vk - 0x41)).toString()
+            in 0x30..0x39 -> ('0' + (vk - 0x30)).toString()
+            in 0x70..0x7B -> "F${vk - 0x70 + 1}"
+            KeyEvent.VK_SPACE -> "Space"
+            else -> runCatching { KeyEvent.getKeyText(vk) }.getOrNull()?.takeIf { it.isNotBlank() } ?: "0x${vk.toString(16).uppercase()}"
+        }
+    }
+}
+
+data class HotkeyStatus(
+    val spec: HotkeySpec,
+    val registered: Boolean,
+    val message: String,
+)
+
 /**
  * 桌面端应用单例：库（%APPDATA%/yiqi/tasks.db）、单实例互斥、托盘常驻、
- * ScheduledExecutor 提醒巡检与桌面强提醒弹窗、偏好 Properties、窗口状态记忆。
+ * ScheduledExecutor 提醒巡检与桌面强提醒弹窗、偏好 Properties、窗口状态记忆、自动滚动备份、可自定义全局热键。
  */
 object DesktopApp {
     lateinit var db: Db
     val dataDir = File(System.getenv("APPDATA") ?: System.getProperty("user.home"), "yiqi").apply { mkdirs() }
     val mediaDir = File(dataDir, "media").apply { mkdirs() }
+    val backupsDir = File(dataDir, "backups").apply { mkdirs() }
 
     /** 数据变更版本号：界面读它重组，任何线程 bump。 */
     val dataVersion = mutableStateOf(0L)
@@ -94,7 +132,14 @@ object DesktopApp {
     /** 托盘右键自绘浮层菜单锚点（仅含「退出」，跟随主题圆角渲染）。 */
     val trayMenuAnchor = mutableStateOf<TrayMenuAnchor?>(null)
 
+    /** 全局热键注册状态（用于设置页展示及冲突提示）。 */
+    val hotkeyStatus = mutableStateOf(HotkeyStatus(HotkeySpec.DEFAULT, false, "正在注册…"))
+
+    /** 最近一次自动备份时间戳（毫秒）。 */
+    val lastAutoBackupMs = mutableStateOf(0L)
+
     private val scheduler = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "yiqi-reminders") }
+    private val backupExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "yiqi-backup").apply { isDaemon = true } }
     private val fired = ConcurrentHashMap<Long, Long>()
     private val prefs = Properties()
     private var lockChannel: FileChannel? = null
@@ -105,9 +150,12 @@ object DesktopApp {
     @Volatile private var alarmRingFuture: ScheduledFuture<*>? = null
     @Volatile private var alarmStopFuture: ScheduledFuture<*>? = null
     @Volatile private var lastExpandDay: LocalDate = LocalDate.now()
+    @Volatile private var hotkeyThreadId: Int = 0
+    @Volatile private var hotkeyThread: Thread? = null
+    @Volatile private var autoBackupRunning: Boolean = false
     var showWindow: () -> Unit = {}
 
-    /** 全局快捷键触发时 bump：界面切到待办今日并聚焦快速添加。 */
+    /** 全局快捷键触发时 bump：界面切到想法并聚焦快速添加。 */
     val quickAddSignal = mutableStateOf(0L)
     var onHotkey: () -> Unit = {}
 
@@ -118,7 +166,6 @@ object DesktopApp {
         val acquired = runCatching { ch.tryLock() }.getOrNull()
         if (acquired == null) {
             runCatching { ch.close() }
-            // 重试一次，兼容首个实例刚抢到锁还在写 instance.port 的窗口期；等服务端回 OK 再关连接，避免 Windows 回环 RST 吞掉 SHOW
             for (attempt in 0 until 2) {
                 val port = runCatching { portFile.readText().trim().toInt() }.getOrNull()
                 if (port != null && port in 1..65535) {
@@ -171,18 +218,31 @@ object DesktopApp {
         val dbFile = File(dataDir, "tasks.db")
         val isNew = !dbFile.exists()
         val driver = JdbcSqliteDriver("jdbc:sqlite:" + dbFile.absolutePath)
-        if (isNew) YiqiDatabase.Schema.create(driver).value
+        if (isNew) {
+            YiqiDatabase.Schema.create(driver).value
+        } else {
+            val cols = driver.executeQuery(null, "PRAGMA table_info(notes)", { cursor ->
+                val set = HashSet<String>()
+                while (cursor.next().value) {
+                    cursor.getString(1)?.let { set.add(it) }
+                }
+                app.cash.sqldelight.db.QueryResult.Value(set)
+            }, 0).value
+            if ("body_format" !in cols) YiqiDatabase.Schema.migrate(driver, 1, 2).value
+            if ("pin" !in cols) YiqiDatabase.Schema.migrate(driver, 2, 3).value
+        }
         db = Db(driver)
         ensureUnfiledList()
         prefsFile().takeIf { it.exists() }?.inputStream()?.use { prefs.load(it) }
         Pal.themeMode = prefThemeMode()
         Pal.accentIndex = prefAccent()
         Pal.dynamicMotion = prefDynamicMotion()
+        lastAutoBackupMs.value = prefLastAutoBackupMs()
         systemDark.value = querySystemDark()
         lastExpandDay = LocalDate.now()
         Recurrence.expand(db, System.currentTimeMillis())
         startTray()
-        startHotkey()
+        startHotkey(prefHotkeySpec())
         scheduler.scheduleAtFixedRate({ runCatching { periodicTick() } }, 10, 15, TimeUnit.SECONDS)
     }
 
@@ -209,6 +269,67 @@ object DesktopApp {
     fun prefStrongReminder(): Boolean = prefs.getProperty("strong_reminder", "true").toBoolean()
     fun prefAlarmDurationSec(): Int = (prefs.getProperty("alarm_duration_sec", "60").toIntOrNull() ?: 60)
         .let { if (it in listOf(30, 60, 120)) it else 60 }
+
+    fun prefNoteSort(): String = prefs.getProperty("note_sort", "updated")
+        .takeIf { it in listOf("updated", "created", "title") } ?: "updated"
+
+    fun prefAutoBackupEnabled(): Boolean = prefs.getProperty("auto_backup_enabled", "true").toBoolean()
+    fun prefAutoBackupKeepCount(): Int = (prefs.getProperty("auto_backup_keep", "10").toIntOrNull() ?: 10)
+        .let { if (it in listOf(5, 10, 20)) it else 10 }
+    fun prefAutoBackupIntervalHours(): Int = (prefs.getProperty("auto_backup_interval_hours", "24").toIntOrNull() ?: 24)
+        .coerceIn(1, 168)
+    fun prefLastAutoBackupMs(): Long = prefs.getProperty("auto_backup_last_ms", "0").toLongOrNull() ?: 0L
+
+    fun prefHotkeySpec(): HotkeySpec {
+        val mods = prefs.getProperty("hotkey_mods")?.toIntOrNull() ?: HotkeySpec.DEFAULT.modifiers
+        val vk = prefs.getProperty("hotkey_vk")?.toIntOrNull() ?: HotkeySpec.DEFAULT.vk
+        return if (mods != 0 && vk > 0) HotkeySpec(mods, vk) else HotkeySpec.DEFAULT
+    }
+
+    fun updateHotkey(spec: HotkeySpec) {
+        setPref("hotkey_mods", spec.modifiers.toString())
+        setPref("hotkey_vk", spec.vk.toString())
+        startHotkey(spec)
+    }
+
+    fun resetHotkeyToDefault() {
+        updateHotkey(HotkeySpec.DEFAULT)
+    }
+
+    /** 执行一次本地自动滚动备份（写入 %APPDATA%/yiqi/backups/ 并仅保留最近 N 份）。 */
+    fun runAutoBackupNow(): Result<File> = runCatching {
+        backupsDir.mkdirs()
+        val now = System.currentTimeMillis()
+        val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
+        val target = File(backupsDir, "yiqi-auto-backup-$stamp.zip")
+        val tmp = File(backupsDir, "yiqi-auto-backup-$stamp.tmp")
+        val stylePrefs = exportStylePrefs()
+        tmp.outputStream().use { out ->
+            Backup.exportTo(out, db, stylePrefs) { name ->
+                mediaDir.resolve(name).takeIf { it.isFile }?.readBytes()
+            }
+        }
+        if (target.exists()) target.delete()
+        if (!tmp.renameTo(target)) {
+            tmp.copyTo(target, overwrite = true)
+            tmp.delete()
+        }
+        val keep = prefAutoBackupKeepCount()
+        val allBackups = backupsDir.listFiles { f -> f.isFile && f.name.startsWith("yiqi-auto-backup-") && f.name.endsWith(".zip") }
+            ?.sortedByDescending { it.lastModified() }
+            .orEmpty()
+        allBackups.drop(keep).forEach { runCatching { it.delete() } }
+        setPref("auto_backup_last_ms", now.toString())
+        SwingUtilities.invokeLater {
+            Snapshot.withMutableSnapshot { lastAutoBackupMs.value = now }
+        }
+        target
+    }
+
+    fun listAutoBackups(): List<File> =
+        backupsDir.listFiles { f -> f.isFile && f.name.startsWith("yiqi-auto-backup-") && f.name.endsWith(".zip") }
+            ?.sortedByDescending { it.lastModified() }
+            .orEmpty()
 
     @Synchronized
     fun exportStylePrefs(): JsonObject = buildJsonObject {
@@ -304,6 +425,7 @@ object DesktopApp {
             "jpg", "jpeg" -> "image/jpeg"
             "webp" -> "image/webp"
             "gif" -> "image/gif"
+            "bmp" -> "image/bmp"
             "mp4", "mkv", "mov" -> "video/$ext"
             "m4a", "mp3", "wav", "ogg" -> "audio/$ext"
             "pdf" -> "application/pdf"
@@ -439,7 +561,7 @@ object DesktopApp {
 
     private fun prefsFile() = File(dataDir, "settings.properties")
 
-    /** 15 秒周期巡检：同步系统深浅色、跨天展开重复任务、30 分钟窗口提醒补发。 */
+    /** 15 秒周期巡检：同步系统深浅色、跨天展开重复任务、30 分钟窗口提醒补发、自动滚动备份检查。 */
     private fun periodicTick() {
         val darkNow = querySystemDark()
         if (darkNow != systemDark.value) {
@@ -461,9 +583,23 @@ object DesktopApp {
             if (fired[r._id] == trigger) continue
             if (trigger <= now) {
                 fired[r._id] = trigger
-                // 30 分钟补发窗口（与 Android ReminderMaintenanceJob 一致，兼容电脑休眠唤醒）
                 if (trigger > now - 30 * 60_000L) {
                     fireReminderUI(ReminderAlert(r._id, t._id, t.title, t.due))
+                }
+            }
+        }
+        // 自动滚动备份检查
+        if (prefAutoBackupEnabled() && !autoBackupRunning) {
+            val intervalMs = prefAutoBackupIntervalHours() * 3_600_000L
+            val last = prefLastAutoBackupMs()
+            if (now - last >= intervalMs) {
+                autoBackupRunning = true
+                backupExecutor.execute {
+                    try {
+                        runAutoBackupNow()
+                    } finally {
+                        autoBackupRunning = false
+                    }
                 }
             }
         }
@@ -504,6 +640,7 @@ object DesktopApp {
     }
 
     fun exitApp() {
+        stopHotkey()
         removeTrayIcon()
         runCatching { lock?.release() }
         runCatching { lockChannel?.close() }
@@ -546,12 +683,44 @@ object DesktopApp {
         }
     }
 
-    private fun startHotkey() {
+    @Synchronized
+    private fun stopHotkey() {
+        val tid = hotkeyThreadId
+        val prev = hotkeyThread
+        hotkeyThreadId = 0
+        hotkeyThread = null
+        if (tid != 0) {
+            runCatching {
+                User32.INSTANCE.PostThreadMessage(tid, WinUser.WM_QUIT, WinDef.WPARAM(0), WinDef.LPARAM(0))
+            }
+        }
+        if (prev != null && prev !== Thread.currentThread()) {
+            runCatching { prev.join(600) }
+        }
+    }
+
+    @Synchronized
+    private fun startHotkey(spec: HotkeySpec) {
+        stopHotkey()
         val t = Thread {
             val u = User32.INSTANCE
-            if (!u.RegisterHotKey(null, HOTKEY_ID, WinUser.MOD_CONTROL or WinUser.MOD_ALT, VK_Y)) {
-                System.err.println("yiqi: RegisterHotKey 失败（Ctrl+Alt+Y 可能被占用）")
+            val tid = Kernel32.INSTANCE.GetCurrentThreadId()
+            hotkeyThreadId = tid
+            if (!u.RegisterHotKey(null, HOTKEY_ID, spec.modifiers, spec.vk)) {
+                val msg = "注册失败：${spec.label()} 可能已被其他程序占用"
+                System.err.println("yiqi: $msg")
+                hotkeyThreadId = 0
+                SwingUtilities.invokeLater {
+                    Snapshot.withMutableSnapshot {
+                        hotkeyStatus.value = HotkeyStatus(spec, false, msg)
+                    }
+                }
                 return@Thread
+            }
+            SwingUtilities.invokeLater {
+                Snapshot.withMutableSnapshot {
+                    hotkeyStatus.value = HotkeyStatus(spec, true, "已生效")
+                }
             }
             val msg = WinUser.MSG()
             while (true) {
@@ -563,6 +732,7 @@ object DesktopApp {
         }
         t.isDaemon = true
         t.name = "yiqi-hotkey"
+        hotkeyThread = t
         t.start()
     }
 

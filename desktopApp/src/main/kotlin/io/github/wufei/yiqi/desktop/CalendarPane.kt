@@ -266,17 +266,18 @@ private fun MonthSplitView(
                     items(dayList.size, key = { "c-${dayList[it]._id}" }) { i ->
                         val t = dayList[i]
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalAlignment = Alignment.Top,
                             modifier = Modifier.fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(MaterialTheme.colorScheme.surfaceContainerLow)
                                 .clickable { onEdit(t._id, null) }
                                 .padding(vertical = 10.dp, horizontal = 10.dp),
                         ) {
-                            Box(Modifier.size(9.dp).background(Pal.priorityRing(t.priority, dark), CircleShape))
+                            Box(Modifier.padding(top = 5.dp).size(9.dp).background(Pal.priorityRing(t.priority, dark), CircleShape))
                             Spacer(Modifier.width(10.dp))
-                            Text(t.title, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(timeOf(t.due!!), fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                            Text(t.title, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.weight(1f))
+                            Spacer(Modifier.width(8.dp))
+                            Text(timeOf(t.due!!), fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 2.dp))
                         }
                     }
                     if (dayList.isEmpty()) {

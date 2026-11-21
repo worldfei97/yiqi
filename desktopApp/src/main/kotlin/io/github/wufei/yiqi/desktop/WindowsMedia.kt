@@ -1,6 +1,7 @@
 package io.github.wufei.yiqi.desktop
 
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.decodeToImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import com.sun.jna.Function
 import com.sun.jna.Native
@@ -16,28 +17,42 @@ import com.sun.jna.platform.win32.WinNT
 import com.sun.jna.ptr.PointerByReference
 import com.sun.jna.win32.StdCallLibrary
 import com.sun.jna.win32.W32APIOptions
+import io.github.wufei.yiqi.db.Db
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
+import java.awt.Desktop
+import java.awt.FileDialog
+import java.awt.Frame
 import java.awt.Image
+import java.awt.RenderingHints
 import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
 import java.awt.image.BufferedImage
 import java.io.File
+import java.io.FilenameFilter
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import javax.imageio.ImageIO
 
 /**
- * Windows 原生媒体辅助：
+ * Windows 原生媒体与文件辅助：
  * 1. 通过 Shell32 IShellItemImageFactory 提取视频真实封面帧（零外部依赖，结果持久化缓存到 thumbs/）；
- * 2. 支持在 Windows 资源管理器中定位选中文件；
- * 3. 友好的文件大小格式化。
+ * 2. 图片后台异步缩略图解码与有界 LRU 内存缓存；
+ * 3. Windows 原生 FileDialog 文件打开/保存对话框；
+ * 4. 在资源管理器中定位文件/打开文件夹、剪贴板导入、安全清理无引用磁盘媒体。
  */
 object WindowsMedia {
     private val thumbDir = File(DesktopApp.dataDir, "thumbs").apply { mkdirs() }
     private val memCache = ConcurrentHashMap<String, ImageBitmap>()
+    private val imageThumbCache: MutableMap<String, ImageBitmap> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, ImageBitmap>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean = size > 96
+        },
+    )
 
     /** COM STA 专用单线程，避免在非 STA 线程调用 Shell 接口导致异常。 */
     private val comExecutor = Executors.newSingleThreadExecutor { r ->
@@ -67,6 +82,133 @@ object WindowsMedia {
 
     private val IID_ISHELLITEMIMAGEFACTORY = Guid.REFIID(Guid.IID("{bcc18b79-ba16-442f-80c4-8a59c30c463b}"))
 
+    /** 后台异步解码并按需等比缩小图片缩略图（带 LRU 缓存，避免多图卡顿）。 */
+    suspend fun loadImageThumb(file: File, maxDim: Int = 640): ImageBitmap? {
+        if (!file.isFile) return null
+        val cacheKey = "${file.name}_${file.length()}_${file.lastModified()}_$maxDim"
+        imageThumbCache[cacheKey]?.let { return it }
+
+        return withContext(Dispatchers.IO) {
+            val decoded = runCatching {
+                val bi = ImageIO.read(file)
+                if (bi != null) {
+                    val w = bi.width
+                    val h = bi.height
+                    val longest = maxOf(w, h)
+                    val target = if (longest > maxDim && longest > 0) {
+                        val scale = maxDim.toDouble() / longest.toDouble()
+                        val nw = (w * scale).toInt().coerceAtLeast(1)
+                        val nh = (h * scale).toInt().coerceAtLeast(1)
+                        BufferedImage(nw, nh, BufferedImage.TYPE_INT_ARGB).also { scaled ->
+                            val g = scaled.createGraphics()
+                            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+                            g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
+                            g.drawImage(bi, 0, 0, nw, nh, null)
+                            g.dispose()
+                        }
+                    } else {
+                        bi
+                    }
+                    target.toComposeImageBitmap()
+                } else {
+                    file.readBytes().decodeToImageBitmap()
+                }
+            }.getOrNull()
+            if (decoded != null) {
+                imageThumbCache[cacheKey] = decoded
+            }
+            decoded
+        }
+    }
+
+    /** 后台异步解码原图（灯箱全屏预览使用）。 */
+    suspend fun loadFullImage(file: File): ImageBitmap? {
+        if (!file.isFile) return null
+        return withContext(Dispatchers.IO) {
+            runCatching { file.readBytes().decodeToImageBitmap() }.getOrNull()
+        }
+    }
+
+    /** 驱逐指定文件名的内存缓存（文件被删时调用）。 */
+    fun evictMediaCache(relPath: String) {
+        val prefix = "${File(relPath).name}_"
+        synchronized(imageThumbCache) {
+            val it = imageThumbCache.keys.iterator()
+            while (it.hasNext()) {
+                if (it.next().startsWith(prefix)) it.remove()
+            }
+        }
+        memCache.keys.removeIf { it.startsWith(prefix) }
+    }
+
+    /**
+     * 安全删除 mediaDir 下不再被任何记事引用的磁盘媒体文件。
+     * 调用方应在数据库记录删除后调用，确保共享同一文件名的其他记事不受影响。
+     */
+    fun deleteUnusedMediaFiles(db: Db, candidatePaths: Collection<String>) {
+        if (candidatePaths.isEmpty()) return
+        val stillReferenced = db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
+            .mapTo(HashSet()) { it.path }
+        for (path in candidatePaths.distinct()) {
+            if (path.isNotBlank() && path !in stillReferenced) {
+                runCatching { DesktopApp.mediaDir.resolve(path).delete() }
+                evictMediaCache(path)
+            }
+        }
+    }
+
+    /** 使用 Windows 原生 FileDialog 选择一个或多个文件。必须在 Swing/AWT EDT 调用。 */
+    fun pickOpenFiles(
+        title: String,
+        extensions: List<String>? = null,
+        multiSelect: Boolean = true,
+    ): List<File> {
+        val owner = Frame.getFrames().firstOrNull { it.isShowing }
+        val dialog = FileDialog(owner, title, FileDialog.LOAD).apply {
+            isMultipleMode = multiSelect
+            if (!extensions.isNullOrEmpty()) {
+                // Windows FileDialog 原生过滤器格式：*.png;*.jpg;*.webp
+                file = extensions.joinToString(";") { "*.${it.trimStart('.')}" }
+                filenameFilter = FilenameFilter { _, name ->
+                    val ext = name.substringAfterLast('.', "").lowercase()
+                    ext in extensions.map { it.lowercase().trimStart('.') }
+                }
+            }
+        }
+        dialog.isVisible = true
+        val files = dialog.files?.filter { it.isFile }.orEmpty()
+        if (files.isNotEmpty()) return files
+        val singleDir = dialog.directory
+        val singleFile = dialog.file
+        return if (singleDir != null && singleFile != null) {
+            listOf(File(singleDir, singleFile)).filter { it.isFile }
+        } else {
+            emptyList()
+        }
+    }
+
+    /** 使用 Windows 原生 FileDialog 选择保存路径。必须在 Swing/AWT EDT 调用。 */
+    fun pickSaveFile(
+        title: String,
+        defaultFileName: String,
+        extension: String? = null,
+    ): File? {
+        val owner = Frame.getFrames().firstOrNull { it.isShowing }
+        val dialog = FileDialog(owner, title, FileDialog.SAVE).apply {
+            file = defaultFileName
+        }
+        dialog.isVisible = true
+        val dir = dialog.directory ?: return null
+        val name = dialog.file ?: return null
+        val picked = File(dir, name)
+        val ext = extension?.trimStart('.')
+        return if (!ext.isNullOrBlank() && !picked.name.endsWith(".$ext", ignoreCase = true)) {
+            File(picked.absolutePath + ".$ext")
+        } else {
+            picked
+        }
+    }
+
     suspend fun loadThumbnail(file: File, width: Int = 440, height: Int = 248): ImageBitmap? {
         if (!file.isFile) return null
         val cacheKey = "${file.name}_${file.length()}_${file.lastModified()}"
@@ -74,7 +216,9 @@ object WindowsMedia {
 
         val thumbFile = File(thumbDir, "${cacheKey.hashCode().toUInt()}.png")
         if (thumbFile.isFile) {
-            val cached = runCatching { ImageIO.read(thumbFile)?.toComposeImageBitmap() }.getOrNull()
+            val cached = withContext(Dispatchers.IO) {
+                runCatching { ImageIO.read(thumbFile)?.toComposeImageBitmap() }.getOrNull()
+            }
             if (cached != null) {
                 memCache[cacheKey] = cached
                 return cached
@@ -105,12 +249,9 @@ object WindowsMedia {
         val factoryPtr = ppv.value ?: return null
         try {
             val vtable = factoryPtr.getPointer(0) ?: return null
-            // IShellItemImageFactory::GetImage 在 vtable 第 3 槽（0:QI 1:AddRef 2:Release 3:GetImage）
             val getImageFn = Function.getFunction(vtable.getPointer(3L * Native.POINTER_SIZE), Function.ALT_CONVENTION)
-            // x64 Windows 按值传递 8 字节 SIZE{cx, cy} 等价于单 64-bit 参数 (cy<<32 | cx)
             val packedSize = (height.toLong() shl 32) or (width.toLong() and 0xFFFFFFFFL)
             val phbm = PointerByReference()
-            // 优先 SIIGBF_THUMBNAILONLY (0x08) | SIIGBF_BIGGERSIZEOK (0x01)
             val res = getImageFn.invokeInt(arrayOf(factoryPtr, packedSize, 0x09, phbm))
             val hbmPtr = if (res >= 0) phbm.value else null
             if (hbmPtr == null) return null
@@ -144,7 +285,7 @@ object WindowsMedia {
         val bmi = WinGDI.BITMAPINFO()
         bmi.bmiHeader.biSize = bmi.bmiHeader.size()
         bmi.bmiHeader.biWidth = w
-        bmi.bmiHeader.biHeight = -h // top-down DIB
+        bmi.bmiHeader.biHeight = -h
         bmi.bmiHeader.biPlanes = 1
         bmi.bmiHeader.biBitCount = 32
         bmi.bmiHeader.biCompression = WinGDI.BI_RGB
@@ -156,7 +297,6 @@ object WindowsMedia {
             val lines = GDI32.INSTANCE.GetDIBits(hdc, hbm, 0, h, mem, bmi, WinGDI.DIB_RGB_COLORS)
             if (lines == 0) return null
             mem.read(0, pixels, 0, pixels.size)
-            // 确保 Alpha 通道不透明（部分视频缩略图 alpha 字节为 0）
             var hasAlpha = false
             for (p in pixels) {
                 if ((p ushr 24) != 0) {
@@ -180,6 +320,14 @@ object WindowsMedia {
         if (!file.exists()) return
         runCatching {
             ProcessBuilder("explorer.exe", "/select,${file.absolutePath}").start()
+        }
+    }
+
+    fun openFolder(dir: File) {
+        dir.mkdirs()
+        runCatching {
+            if (Desktop.isDesktopSupported()) Desktop.getDesktop().open(dir)
+            else ProcessBuilder("explorer.exe", dir.absolutePath).start()
         }
     }
 
@@ -242,6 +390,7 @@ object WindowsMedia {
     /** 清理缩略图缓存目录（清空回收站时调用）。 */
     fun clearThumbCache() {
         memCache.clear()
+        synchronized(imageThumbCache) { imageThumbCache.clear() }
         runCatching { thumbDir.listFiles()?.forEach { it.delete() } }
     }
 }
