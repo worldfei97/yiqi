@@ -1,16 +1,22 @@
+@file:OptIn(ExperimentalTime::class)
+
 package io.github.wufei.yiqi.desktop
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,13 +28,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -36,6 +47,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -49,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -67,56 +80,131 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.wufei.yiqi.db.Attachments
+import io.github.wufei.yiqi.db.Lists
 import io.github.wufei.yiqi.db.Notes
-import io.github.wufei.yiqi.notes.Markdown
-import io.github.wufei.yiqi.notes.MarkdownEditorLogic
+import io.github.wufei.yiqi.db.Tasks
+import io.github.wufei.yiqi.notes.IdeaActions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.swing.Swing
 import kotlinx.coroutines.withContext
-import java.util.UUID
+import kotlinx.datetime.DatePeriod
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.atTime
+import kotlinx.datetime.plus
+import kotlinx.datetime.toInstant
+import kotlinx.datetime.toLocalDateTime
+import kotlin.time.ExperimentalTime
+import kotlin.time.Instant
 
-/** 想法页：柔彩欢迎横幅 + 多行快速录入（支持 Ctrl+V 粘贴截图/附件，Enter 提交 / Shift+Enter 换行）+ 归入记事自动拆 Markdown。 */
-@OptIn(ExperimentalLayoutApi::class)
+private sealed class UnifiedIdeaItem {
+    abstract val created: Long
+    abstract val stableKey: String
+    abstract val displayTitle: String
+    abstract val displaySubtitle: String
+
+    data class TaskItem(
+        val task: Tasks,
+        val subProgress: Pair<Int, Int>?,
+    ) : UnifiedIdeaItem() {
+        override val created: Long get() = task.created
+        override val stableKey: String get() = "idea-task-${task._id}"
+        override val displayTitle: String get() = task.title
+        override val displaySubtitle: String get() = task.note.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
+    }
+
+    data class NoteItem(
+        val note: Notes,
+        val attachments: List<Attachments>,
+    ) : UnifiedIdeaItem() {
+        override val created: Long get() = note.created
+        override val stableKey: String get() = "idea-note-${note._id}"
+        override val displayTitle: String
+            get() {
+                val combined = listOf(note.title, note.body).filter { it.isNotBlank() }.joinToString("\n")
+                return combined.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().ifBlank { "（图片/附件想法）" }
+            }
+        override val displaySubtitle: String
+            get() {
+                val combined = listOf(note.title, note.body).filter { it.isNotBlank() }.joinToString("\n")
+                return combined.lineSequence().drop(1).firstOrNull { it.isNotBlank() }.orEmpty()
+            }
+    }
+}
+
+/**
+ * 想法页（方案 A：想法 = 无日期待办）：
+ * 统一承载未完成的无日期待办 `tasks(due=null, done=0)` 与未归类/带附件的想法 `notes(list_id=null)`。
+ * 支持顶部 Enter 秒记 + Ctrl+V 贴图、左侧圆圈勾选直达「已完成」、一键排期（今天/明天/选日期）、点击编辑详情及一键转为 Markdown 记事。
+ */
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun IdeasPane(
+    dark: Boolean,
     version: Long,
     searchQuery: String,
     onSearchChange: (String) -> Unit,
     searchFocus: FocusRequester,
     quickAddFocus: FocusRequester,
     focusSignal: Long,
+    onOpenTask: (Long) -> Unit,
     onConvertToTask: (Notes) -> Unit,
 ) {
     val db = DesktopApp.db
     val scope = rememberCoroutineScope()
     val dissolve = LocalDissolveController.current
-    val ideas = remember(version) {
-        db.yiqi.notesQueries.selectAllNotes().executeAsList()
-            .filter { it.deleted == 0L && it.list_id == null }
-            .sortedByDescending { it.created }
-    }
-    val filtered = remember(ideas, searchQuery) {
-        val q = searchQuery.trim()
-        if (q.isEmpty()) ideas
-        else ideas.filter { it.title.contains(q, ignoreCase = true) || it.body.contains(q, ignoreCase = true) }
+
+    val subCountsByTask = remember(version) {
+        db.yiqi.subsQueries.selectAllSubs().executeAsList()
+            .groupBy { it.task }
+            .mapValues { (_, list) -> list.count { it.done != 0L } to list.size }
     }
     val attsByNote = remember(version) {
         db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList().groupBy { it.note }
     }
+    val unifiedItems = remember(version) {
+        val noDateTasks = db.yiqi.tasksQueries.selectAllTasks().executeAsList()
+            .filter { it.deleted == 0L && it.done == 0L && it.due == null }
+            .map { t -> UnifiedIdeaItem.TaskItem(t, subCountsByTask[t._id]) }
+        val legacyIdeas = db.yiqi.notesQueries.selectAllNotes().executeAsList()
+            .filter { it.deleted == 0L && it.list_id == null }
+            .map { n -> UnifiedIdeaItem.NoteItem(n, attsByNote[n._id].orEmpty()) }
+        (noDateTasks + legacyIdeas).sortedByDescending { it.created }
+    }
+    val filtered = remember(unifiedItems, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) unifiedItems
+        else unifiedItems.filter { item ->
+            when (item) {
+                is UnifiedIdeaItem.TaskItem ->
+                    item.task.title.contains(q, ignoreCase = true) || item.task.note.contains(q, ignoreCase = true)
+                is UnifiedIdeaItem.NoteItem ->
+                    item.note.title.contains(q, ignoreCase = true) || item.note.body.contains(q, ignoreCase = true)
+            }
+        }
+    }
     val noteLists = remember(version) {
         db.yiqi.listsQueries.selectAllLists().executeAsList()
             .filter { it.deleted == 0L && it.default_kind == 2L }
-            .sortedWith(compareByDescending<io.github.wufei.yiqi.db.Lists> { it.pin }.thenBy { it.sort }.thenBy { it._id })
+            .sortedWith(compareByDescending<Lists> { it.pin }.thenBy { it.sort }.thenBy { it._id })
     }
 
     var input by remember { mutableStateOf("") }
     var pendingAttachments by remember { mutableStateOf<List<Triple<String, String, Long>>>(emptyList()) }
     var pasteHint by remember { mutableStateOf("") }
-    var editingIdea by remember { mutableStateOf<Notes?>(null) }
-    var deletingIdea by remember { mutableStateOf<Notes?>(null) }
+    var statusNotice by remember { mutableStateOf("") }
+    var editingIdeaNote by remember { mutableStateOf<Notes?>(null) }
+    var deletingItem by remember { mutableStateOf<UnifiedIdeaItem?>(null) }
+    var schedulingItem by remember { mutableStateOf<UnifiedIdeaItem?>(null) }
     val listState = rememberLazyListState()
+
+    LaunchedEffect(statusNotice) {
+        if (statusNotice.isNotBlank()) {
+            delay(2600)
+            statusNotice = ""
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -147,19 +235,11 @@ fun IdeasPane(
         val text = input.trim()
         if (text.isNotEmpty() || pendingAttachments.isNotEmpty()) {
             val now = System.currentTimeMillis()
-            val uuid = UUID.randomUUID().toString()
-            val toSave = pendingAttachments
-            db.yiqi.transaction {
-                // 与 Android IdeasScreen 统一口径：想法正文写入 notes.title
-                db.yiqi.notesQueries.insertNote(null, text, "", null, now, now, uuid, now)
-                if (toSave.isNotEmpty()) {
-                    val newId = db.yiqi.notesQueries.selectNoteIdByUuid(uuid).executeAsOne()
-                    toSave.forEachIndexed { idx, (path, mime, len) ->
-                        val size = if (len > 0L) len else DesktopApp.mediaDir.resolve(path).takeIf { it.isFile }?.length() ?: 0L
-                        db.yiqi.attachmentsQueries.insertAttachment(newId, path, mime, size, 0L, idx.toLong())
-                    }
-                }
+            val toSave = pendingAttachments.map { (path, mime, len) ->
+                val size = if (len > 0L) len else DesktopApp.mediaDir.resolve(path).takeIf { it.isFile }?.length() ?: 0L
+                Triple(path, mime, size)
             }
+            IdeaActions.createQuickIdea(db, text, toSave, now)
             pendingAttachments = emptyList()
             pasteHint = ""
             input = ""
@@ -167,23 +247,72 @@ fun IdeasPane(
         }
     }
 
-    fun archiveIdeaToNotes(idea: Notes, targetListId: Long) {
+    fun todayQuickDueMillis(): Long {
         val now = System.currentTimeMillis()
-        val (newTitle, newBody) = MarkdownEditorLogic.splitIdeaToMarkdownNote(idea.title, idea.body)
-        db.yiqi.transaction {
-            db.yiqi.notesQueries.updateNote(newTitle, newBody, now, now, idea._id)
-            db.yiqi.notesQueries.setNoteFormat(Markdown.FORMAT, now, idea._id)
-            db.yiqi.notesQueries.setNoteList(targetListId, now, idea._id)
+        val nowLocal = local(now)
+        val (h, m) = if (nowLocal.hour < 22) (nowLocal.hour + 1) to 0 else 23 to 30
+        return nowLocal.date.atTime(h, m).toInstant(desktopZone).toEpochMilliseconds()
+    }
+
+    fun tomorrowQuickDueMillis(): Long {
+        val now = System.currentTimeMillis()
+        return local(now).date.plus(DatePeriod(days = 1)).atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds()
+    }
+
+    fun completeItem(item: UnifiedIdeaItem) {
+        val now = System.currentTimeMillis()
+        when (item) {
+            is UnifiedIdeaItem.TaskItem -> IdeaActions.completeNoDateTask(db, item.task._id, now)
+            is UnifiedIdeaItem.NoteItem -> IdeaActions.completeIdeaNoteAsTask(db, item.note, now)
+        }
+        statusNotice = "已完成，已移入「待办 → 已完成」"
+        DesktopApp.bump()
+    }
+
+    fun scheduleItem(item: UnifiedIdeaItem, dueMillis: Long, label: String) {
+        val now = System.currentTimeMillis()
+        when (item) {
+            is UnifiedIdeaItem.TaskItem -> IdeaActions.scheduleNoDateTask(db, item.task._id, dueMillis, now)
+            is UnifiedIdeaItem.NoteItem -> IdeaActions.scheduleIdeaNoteToTask(db, item.note, dueMillis, now)
+        }
+        statusNotice = "已排期到$label，移入待办日程"
+        DesktopApp.bump()
+    }
+
+    fun setItemPriority(item: UnifiedIdeaItem, priority: Long) {
+        val now = System.currentTimeMillis()
+        when (item) {
+            is UnifiedIdeaItem.TaskItem -> {
+                val t = item.task
+                db.yiqi.tasksQueries.updateOneOff(t.title, t.note, priority, t.due, t.end, t.list_id, now, t._id)
+            }
+            is UnifiedIdeaItem.NoteItem -> {
+                IdeaActions.promoteIdeaNotePriority(db, item.note, priority, now)
+            }
         }
         DesktopApp.bump()
     }
 
+    fun archiveItemToNotes(item: UnifiedIdeaItem, targetList: Lists) {
+        val now = System.currentTimeMillis()
+        when (item) {
+            is UnifiedIdeaItem.TaskItem -> IdeaActions.archiveTaskToNote(db, item.task, targetList._id, now)
+            is UnifiedIdeaItem.NoteItem -> IdeaActions.archiveIdeaNoteToNote(db, item.note, targetList._id, now)
+        }
+        statusNotice = "已转为 Markdown 记事并归入「${targetList.name}」"
+        DesktopApp.bump()
+    }
+
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        Column(Modifier.widthIn(max = 920.dp).fillMaxSize().padding(20.dp)) {
+        Column(Modifier.widthIn(max = 960.dp).fillMaxSize().padding(20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text("想法", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.width(8.dp))
-                Text("${ideas.size}", fontSize = 14.sp, color = MaterialTheme.colorScheme.outline)
+                Text("${unifiedItems.size}", fontSize = 14.sp, color = MaterialTheme.colorScheme.outline)
+                if (statusNotice.isNotBlank()) {
+                    Spacer(Modifier.width(12.dp))
+                    Text(statusNotice, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                }
                 Spacer(Modifier.weight(1f))
                 DesktopSearchBox(
                     value = searchQuery,
@@ -214,7 +343,7 @@ fun IdeasPane(
                         }
                     } else false
                 },
-                placeholder = { Text("记个想法…（支持 Ctrl+V 粘贴截图/附件，Shift+Enter 换行）") },
+                placeholder = { Text("记个想法…（回车秒记，支持 Ctrl+V 贴图，Shift+Enter 换行）") },
                 trailingIcon = {
                     IconButton(onClick = submitIdea) { Icon(Icons.Filled.Check, "记录") }
                 },
@@ -270,18 +399,18 @@ fun IdeasPane(
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize().padding(end = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (ideas.isNotEmpty() && searchQuery.isBlank()) {
+                    if (unifiedItems.isNotEmpty() && searchQuery.isBlank()) {
                         item(key = "ideas-welcome-banner") {
                             Surface(
-                                shape = RoundedCornerShape(20.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                                 ) {
                                     Column(Modifier.weight(1f)) {
                                         Text(
@@ -290,31 +419,38 @@ fun IdeasPane(
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                                         )
-                                        Spacer(Modifier.height(3.dp))
+                                        Spacer(Modifier.height(2.dp))
                                         Text(
-                                            "共有 ${ideas.size} 条灵感等待整理，随时可转待办或归入记事清单",
+                                            "共有 ${unifiedItems.size} 条未排期想法：直接勾选完成、一键排期到日程，或归入记事长期保存",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f),
                                         )
                                     }
-                                    YiqiMascot(mood = MascotMood.HAPPY, size = 54.dp)
+                                    YiqiMascot(mood = MascotMood.HAPPY, size = 48.dp)
                                 }
                             }
                         }
                     }
-                    items(filtered.size, key = { "idea-${filtered[it]._id}" }) { i ->
-                        val idea = filtered[i]
-                        val atts = attsByNote[idea._id].orEmpty()
-                        val dKey = "idea-${idea._id}"
-                        IdeaCard(
-                            modifier = Modifier.dissolveTarget(dKey),
-                            idea = idea,
-                            attachments = atts,
+                    items(filtered.size, key = { filtered[it].stableKey }) { i ->
+                        val item = filtered[i]
+                        UnifiedIdeaRow(
+                            modifier = Modifier.dissolveTarget(item.stableKey),
+                            dark = dark,
+                            item = item,
                             noteLists = noteLists,
-                            onConvertToTask = { onConvertToTask(idea) },
-                            onMoveToList = { listId -> archiveIdeaToNotes(idea, listId) },
-                            onEdit = { editingIdea = idea },
-                            onDelete = { deletingIdea = idea },
+                            onComplete = { completeItem(item) },
+                            onScheduleToday = { scheduleItem(item, todayQuickDueMillis(), "今天") },
+                            onScheduleTomorrow = { scheduleItem(item, tomorrowQuickDueMillis(), "明天") },
+                            onPickDate = { schedulingItem = item },
+                            onSetPriority = { p -> setItemPriority(item, p) },
+                            onArchiveToList = { targetList -> archiveItemToNotes(item, targetList) },
+                            onOpenEdit = {
+                                when (item) {
+                                    is UnifiedIdeaItem.TaskItem -> onOpenTask(item.task._id)
+                                    is UnifiedIdeaItem.NoteItem -> editingIdeaNote = item.note
+                                }
+                            },
+                            onDelete = { deletingItem = item },
                             onRemoveAttachment = { att ->
                                 db.yiqi.attachmentsQueries.deleteAttachment(att._id)
                                 WindowsMedia.deleteUnusedMediaFiles(db, listOf(att.path))
@@ -325,7 +461,7 @@ fun IdeasPane(
                     if (filtered.isEmpty()) {
                         item {
                             EmptyMascotState(
-                                text = if (searchQuery.isNotBlank()) "没有匹配的想法" else "想法有落脚处，先记下来再慢慢整理",
+                                text = if (searchQuery.isNotBlank()) "没有匹配的想法" else "想法有落脚处，未定日期的事先记在这里",
                             )
                         }
                     }
@@ -335,28 +471,53 @@ fun IdeasPane(
         }
     }
 
-    deletingIdea?.let { idea ->
-        val dKey = "idea-${idea._id}"
-        AlertDialog(
-            onDismissRequest = { deletingIdea = null },
-            title = { Text("删除想法") },
-            text = { Text("将这条想法移入回收站？") },
+    // 选日期一键排期弹窗
+    schedulingItem?.let { target ->
+        val dateState = rememberDatePickerState()
+        DatePickerDialog(
+            onDismissRequest = { schedulingItem = null },
             confirmButton = {
                 TextButton(onClick = {
-                    deletingIdea = null
+                    dateState.selectedDateMillis?.let { picked ->
+                        val d = Instant.fromEpochMilliseconds(picked).toLocalDateTime(TimeZone.UTC).date
+                        val due = d.atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds()
+                        scheduleItem(target, due, dateHead(due))
+                    }
+                    schedulingItem = null
+                }) { Text("确定", maxLines = 1, softWrap = false) }
+            },
+            dismissButton = {
+                TextButton(onClick = { schedulingItem = null }) { Text("取消", maxLines = 1, softWrap = false) }
+            },
+        ) { DatePicker(dateState) }
+    }
+
+    // 删除确认弹窗
+    deletingItem?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deletingItem = null },
+            title = { Text("删除想法") },
+            text = { Text("将「${target.displayTitle}」移入回收站？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deletingItem = null
                     val commit = {
                         val now = System.currentTimeMillis()
-                        db.yiqi.notesQueries.softDeleteNote(now, now, idea._id)
+                        when (target) {
+                            is UnifiedIdeaItem.TaskItem -> db.yiqi.tasksQueries.softDeleteTask(now, now, target.task._id)
+                            is UnifiedIdeaItem.NoteItem -> db.yiqi.notesQueries.softDeleteNote(now, now, target.note._id)
+                        }
                         DesktopApp.bump()
                     }
-                    if (dissolve != null) dissolve.trigger(dKey, DissolvePreset.DUST, commit) else commit()
-                }) { Text("删除", color = Pal.danger) }
+                    if (dissolve != null) dissolve.trigger(target.stableKey, DissolvePreset.DUST, commit) else commit()
+                }) { Text("删除", color = Pal.danger, maxLines = 1, softWrap = false) }
             },
-            dismissButton = { TextButton(onClick = { deletingIdea = null }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { deletingItem = null }) { Text("取消", maxLines = 1, softWrap = false) } },
         )
     }
 
-    editingIdea?.let { idea ->
+    // 带附件/遗留想法弹窗编辑（支持直接保存正文，或转为待办详情编辑）
+    editingIdeaNote?.let { idea ->
         var text by remember(idea) {
             mutableStateOf(
                 listOf(idea.title, idea.body).filter { it.isNotBlank() }.joinToString("\n")
@@ -369,57 +530,77 @@ fun IdeasPane(
                 db.yiqi.notesQueries.updateNote(trimmed, "", now, now, idea._id)
                 DesktopApp.bump()
             }
-            editingIdea = null
+            editingIdeaNote = null
         }
         AlertDialog(
-            onDismissRequest = { editingIdea = null },
+            onDismissRequest = { editingIdeaNote = null },
             title = { Text("编辑想法") },
             text = {
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().onPreviewKeyEvent { ev ->
-                        if (ev.type == KeyEventType.KeyDown && ev.isCtrlPressed && ev.key == Key.Enter) {
-                            save()
-                            true
-                        } else false
-                    },
-                    minLines = 4,
-                    placeholder = { Text("想法内容（Ctrl+Enter 保存）") },
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().onPreviewKeyEvent { ev ->
+                            if (ev.type == KeyEventType.KeyDown && ev.isCtrlPressed && ev.key == Key.Enter) {
+                                save()
+                                true
+                            } else false
+                        },
+                        minLines = 4,
+                        placeholder = { Text("想法内容（Ctrl+Enter 保存）") },
+                    )
+                    TextButton(
+                        onClick = {
+                            editingIdeaNote = null
+                            onConvertToTask(idea)
+                        },
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                    ) {
+                        Text("在完整待办编辑器中打开（可设重复/子任务/时间）", fontSize = 12.sp)
+                    }
+                }
             },
-            confirmButton = { TextButton(onClick = save) { Text("保存") } },
-            dismissButton = { TextButton(onClick = { editingIdea = null }) { Text("取消") } },
+            confirmButton = { TextButton(onClick = save) { Text("保存", maxLines = 1, softWrap = false) } },
+            dismissButton = { TextButton(onClick = { editingIdeaNote = null }) { Text("取消", maxLines = 1, softWrap = false) } },
         )
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun IdeaCard(
+private fun UnifiedIdeaRow(
     modifier: Modifier,
-    idea: Notes,
-    attachments: List<Attachments>,
-    noteLists: List<io.github.wufei.yiqi.db.Lists>,
-    onConvertToTask: () -> Unit,
-    onMoveToList: (Long) -> Unit,
-    onEdit: () -> Unit,
+    dark: Boolean,
+    item: UnifiedIdeaItem,
+    noteLists: List<Lists>,
+    onComplete: () -> Unit,
+    onScheduleToday: () -> Unit,
+    onScheduleTomorrow: () -> Unit,
+    onPickDate: () -> Unit,
+    onSetPriority: (Long) -> Unit,
+    onArchiveToList: (Lists) -> Unit,
+    onOpenEdit: () -> Unit,
     onDelete: () -> Unit,
     onRemoveAttachment: (Attachments) -> Unit,
 ) {
     val density = LocalDensity.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    var showMoveMenu by remember { mutableStateOf(false) }
+    val focused by interaction.collectIsFocusedAsState()
+    var showArchiveMenu by remember { mutableStateOf(false) }
     var contextMenuOpen by remember { mutableStateOf(false) }
     var menuOffset by remember { mutableStateOf(DpOffset.Zero) }
-    val contentText = listOf(idea.title, idea.body).filter { it.isNotBlank() }.joinToString("\n")
+
+    val priority = (item as? UnifiedIdeaItem.TaskItem)?.task?.priority ?: 0L
+    val subProgress = (item as? UnifiedIdeaItem.TaskItem)?.subProgress
+    val attachments = (item as? UnifiedIdeaItem.NoteItem)?.attachments.orEmpty()
+
     Box(modifier.fillMaxWidth()) {
         Surface(
             modifier = Modifier.fillMaxWidth()
                 .hoverable(interaction)
-                .pointerInput(idea._id) {
+                .focusable(interactionSource = interaction)
+                .pointerInput(item.stableKey) {
                     awaitPointerEventScope {
                         while (true) {
                             val ev = awaitPointerEvent()
@@ -433,54 +614,214 @@ private fun IdeaCard(
                         }
                     }
                 },
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = if (hovered) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)) else Pal.softCardBorder(MaterialTheme.colorScheme),
+            shape = RoundedCornerShape(14.dp),
+            color = if (hovered) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surface,
+            border = if (hovered || focused) {
+                BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+            } else {
+                Pal.softCardBorder(MaterialTheme.colorScheme)
+            },
         ) {
-            Column(Modifier.padding(14.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "${dateHead(idea.created)} ${timeOf(idea.created)}",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.outline,
-                    )
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = onConvertToTask) { Text("转待办", fontSize = 12.sp) }
-                    Box {
-                        TextButton(onClick = { showMoveMenu = true }) { Text("归入记事", fontSize = 12.sp) }
-                        DesktopContextMenu(expanded = showMoveMenu, offset = DpOffset.Zero, onDismissRequest = { showMoveMenu = false }) {
-                            noteLists.forEach { l ->
-                                DesktopMenuItem(l.name, icon = listIcon(l.icon)) {
-                                    showMoveMenu = false
-                                    onMoveToList(l._id)
+            Column(
+                modifier = Modifier.fillMaxWidth()
+                    .clickable(interactionSource = interaction, indication = null, onClick = onOpenEdit)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    // 1. 左侧待办同款完成圆圈勾选框
+                    Box(Modifier.padding(top = 2.dp), contentAlignment = Alignment.Center) {
+                        Box(
+                            Modifier.size(19.dp)
+                                .background(Color.Transparent, CircleShape)
+                                .border(
+                                    if (priority == 3L) 2.5.dp else 2.dp,
+                                    Pal.priorityRing(priority, dark),
+                                    CircleShape,
+                                )
+                                .clickable(onClick = onComplete),
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+
+                    // 2. 中间标题与次要元信息
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                item.displayTitle,
+                                fontSize = 14.5.sp,
+                                lineHeight = 21.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (priority >= 2L) {
+                                val pColor = Pal.priorityRing(priority, dark)
+                                Box(
+                                    Modifier.clip(RoundedCornerShape(6.dp))
+                                        .background(pColor.copy(alpha = if (dark) 0.2f else 0.12f))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                ) {
+                                    Text(
+                                        if (priority == 3L) "高" else "中",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = pColor,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+                        val hasMeta = item.displaySubtitle.isNotBlank() || (subProgress != null && subProgress.second > 0) || attachments.isNotEmpty()
+                        if (hasMeta) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(top = 2.dp),
+                            ) {
+                                if (subProgress != null && subProgress.second > 0) {
+                                    Text(
+                                        "子任务 ${subProgress.first}/${subProgress.second}",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                                if (attachments.isNotEmpty()) {
+                                    Text(
+                                        mediaSummaryLabel(attachments),
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                                if (item.displaySubtitle.isNotBlank()) {
+                                    Text(
+                                        item.displaySubtitle,
+                                        fontSize = 11.5.sp,
+                                        color = MaterialTheme.colorScheme.outline,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
                         }
                     }
-                    IconButton(onClick = onEdit, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Filled.Edit, "编辑", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
-                    }
-                    IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Filled.Delete, "删除", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
+
+                    Spacer(Modifier.width(8.dp))
+
+                    // 3. 右侧一键排期与归入记事操作区
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        IdeaActionChip("今天", onClick = onScheduleToday)
+                        IdeaActionChip("明天", onClick = onScheduleTomorrow)
+                        IdeaActionChip("选日期", onClick = onPickDate)
+                        Box {
+                            IdeaActionChip("归入记事", onClick = { showArchiveMenu = true })
+                            DesktopContextMenu(
+                                expanded = showArchiveMenu,
+                                offset = DpOffset.Zero,
+                                onDismissRequest = { showArchiveMenu = false },
+                            ) {
+                                noteLists.forEach { l ->
+                                    DesktopMenuItem(l.name, icon = listIcon(l.icon)) {
+                                        showArchiveMenu = false
+                                        onArchiveToList(l)
+                                    }
+                                }
+                            }
+                        }
+                        Box(Modifier.size(26.dp), contentAlignment = Alignment.Center) {
+                            if (hovered || focused || contextMenuOpen) {
+                                IconButton(onClick = onDelete, modifier = Modifier.size(26.dp)) {
+                                    Icon(
+                                        Icons.Filled.Delete,
+                                        "删除",
+                                        modifier = Modifier.size(15.dp),
+                                        tint = MaterialTheme.colorScheme.outline,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
-                if (contentText.isNotBlank()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(contentText, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
-                }
+
                 if (attachments.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
-                    NoteMediaBlock(attachments, compact = true, onDeleteInViewer = onRemoveAttachment)
+                    Box(Modifier.padding(start = 29.dp)) {
+                        NoteMediaBlock(attachments, compact = true, onDeleteInViewer = onRemoveAttachment)
+                    }
                 }
             }
         }
-        DesktopContextMenu(expanded = contextMenuOpen, offset = menuOffset, onDismissRequest = { contextMenuOpen = false }) {
-            DesktopMenuItem("转为待办", IcDone) { contextMenuOpen = false; onConvertToTask() }
-            DesktopMenuItem("归入「未分类」记事", IcNote) { contextMenuOpen = false; onMoveToList(DesktopApp.unfiledListId()) }
-            DesktopMenuItem("编辑想法", Icons.Filled.Edit) { contextMenuOpen = false; onEdit() }
+
+        // 4. 右键菜单：完整覆盖完成/排期/优先级/归入记事清单/编辑/删除
+        DesktopContextMenu(
+            expanded = contextMenuOpen,
+            offset = menuOffset,
+            onDismissRequest = { contextMenuOpen = false },
+        ) {
+            DesktopMenuItem("标记为已完成", Icons.Filled.Check) { contextMenuOpen = false; onComplete() }
             DesktopMenuDivider()
-            DesktopMenuItem("删除想法", Icons.Filled.Delete, color = Pal.danger) { contextMenuOpen = false; onDelete() }
+            DesktopMenuItem("排期到今天", Icons.Filled.DateRange) { contextMenuOpen = false; onScheduleToday() }
+            DesktopMenuItem("排期到明天 09:00", Icons.Filled.DateRange) { contextMenuOpen = false; onScheduleTomorrow() }
+            DesktopMenuItem("选择日期…", Icons.Filled.DateRange) { contextMenuOpen = false; onPickDate() }
+            DesktopMenuDivider()
+            DesktopMenuItem("高优先级", color = Pal.priorityHigh) { contextMenuOpen = false; onSetPriority(3L) }
+            DesktopMenuItem("中优先级", color = Pal.priorityMid) { contextMenuOpen = false; onSetPriority(2L) }
+            DesktopMenuItem("无优先级") { contextMenuOpen = false; onSetPriority(0L) }
+            if (noteLists.isNotEmpty()) {
+                DesktopMenuDivider()
+                noteLists.forEach { l ->
+                    DesktopMenuItem("归入记事「${l.name}」", icon = listIcon(l.icon)) {
+                        contextMenuOpen = false
+                        onArchiveToList(l)
+                    }
+                }
+            }
+            DesktopMenuDivider()
+            DesktopMenuItem("编辑", Icons.Filled.Edit) { contextMenuOpen = false; onOpenEdit() }
+            DesktopMenuItem("删除", Icons.Filled.Delete, color = Pal.danger) { contextMenuOpen = false; onDelete() }
         }
+    }
+}
+
+@Composable
+private fun IdeaActionChip(label: String, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+                if (hovered) MaterialTheme.colorScheme.secondaryContainer
+                else MaterialTheme.colorScheme.surfaceContainerLow,
+            )
+            .border(
+                1.dp,
+                if (hovered) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                RoundedCornerShape(8.dp),
+            )
+            .hoverable(interaction)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+    ) {
+        Text(
+            label,
+            fontSize = 11.5.sp,
+            color = if (hovered) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 

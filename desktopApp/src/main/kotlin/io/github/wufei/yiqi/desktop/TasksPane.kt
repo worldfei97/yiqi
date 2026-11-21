@@ -150,7 +150,15 @@ fun TasksPane(
     var showBatchDatePicker by remember { mutableStateOf(false) }
     var deletingTask by remember { mutableStateOf<Tasks?>(null) }
     var confirmBatchDelete by remember { mutableStateOf(false) }
+    var statusNotice by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
+
+    LaunchedEffect(statusNotice) {
+        if (statusNotice.isNotBlank()) {
+            delay(3000)
+            statusNotice = ""
+        }
+    }
 
     LaunchedEffect(listKey) {
         selectingMode = false
@@ -190,6 +198,10 @@ fun TasksPane(
         Column(Modifier.widthIn(max = 920.dp).fillMaxSize().padding(20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text(title, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                if (statusNotice.isNotBlank()) {
+                    Spacer(Modifier.width(12.dp))
+                    Text(statusNotice, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                }
                 Spacer(Modifier.weight(1f))
                 DesktopSearchBox(
                     value = searchQuery,
@@ -265,12 +277,17 @@ fun TasksPane(
                                 showReschedule = false
                                 showBatchDatePicker = true
                             })
-                            DropdownMenuItem(text = { Text("清除日期") }, onClick = {
+                            DropdownMenuItem(text = { Text("清除日期（移入想法）") }, onClick = {
                                 showReschedule = false
                                 val now = System.currentTimeMillis()
-                                selectedIds.forEach { db.yiqi.tasksQueries.setTaskDue(null, null, now, it) }
+                                val count = selectedIds.size
+                                selectedIds.forEach {
+                                    db.yiqi.tasksQueries.setTaskDue(null, null, now, it)
+                                    Reminds.replace(db, it, emptyList())
+                                }
                                 selectedIds = emptySet()
                                 selectingMode = false
+                                statusNotice = "已清除日期，${count} 条待办已移入「想法」"
                                 DesktopApp.bump()
                             })
                         }
@@ -327,6 +344,7 @@ fun TasksPane(
                                         selectedIds = if (task._id in selectedIds) selectedIds - task._id else selectedIds + task._id
                                     },
                                     onDelete = { deletingTask = task },
+                                    onClearedDue = { statusNotice = "已清除日期，已移入「想法」" },
                                     onEdit = onEdit,
                                 )
                             }
@@ -431,6 +449,7 @@ private fun TaskRow(
     selected: Boolean,
     onToggleSelect: () -> Unit,
     onDelete: () -> Unit,
+    onClearedDue: () -> Unit = {},
     onEdit: (Long, Long?) -> Unit,
 ) {
     val db = DesktopApp.db
@@ -477,6 +496,7 @@ private fun TaskRow(
             if (Reminds.load(db, t._id).isEmpty()) Reminds.replace(db, t._id, listOf(0))
         } else {
             Reminds.replace(db, t._id, emptyList())
+            onClearedDue()
         }
         DesktopApp.bump()
     }
@@ -641,7 +661,7 @@ private fun TaskRow(
             DesktopMenuItem("改期到今天 09:00", Icons.Filled.DateRange) { menuOpen = false; setDueDaysFromToday(0) }
             DesktopMenuItem("改期到明天 09:00", Icons.Filled.DateRange) { menuOpen = false; setDueDaysFromToday(1) }
             if (t.due != null) {
-                DesktopMenuItem("清除日期", Icons.Filled.Close) { menuOpen = false; setDueDaysFromToday(null) }
+                DesktopMenuItem("清除日期（移入想法）", Icons.Filled.Close) { menuOpen = false; setDueDaysFromToday(null) }
             }
             DesktopMenuDivider()
             DesktopMenuItem("高优先级", color = Pal.priorityHigh) { menuOpen = false; setPriority(3L) }

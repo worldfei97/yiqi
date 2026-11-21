@@ -71,10 +71,11 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 
-/** 跨「想法 + 待办 + 记事」全局搜索弹窗（Ctrl+K）。 */
+/** 跨「想法（含无日期待办）+ 待办 + 记事」全局搜索弹窗（Ctrl+K）。 */
 @Composable
 fun GlobalSearchDialog(
     onOpenTask: (Long) -> Unit,
+    onOpenIdeaTask: (Long) -> Unit = onOpenTask,
     onOpenNote: (Long) -> Unit,
     onJumpIdea: () -> Unit,
     onClose: () -> Unit,
@@ -89,13 +90,17 @@ fun GlobalSearchDialog(
     val allTasks = remember { db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L } }
     val allNotes = remember { db.yiqi.notesQueries.selectAllNotes().executeAsList().filter { it.deleted == 0L } }
     val q = query.trim()
-    val hitIdeas = remember(q) {
+    val hitIdeaTasks = remember(q) {
+        if (q.isEmpty()) emptyList()
+        else allTasks.filter { it.due == null && it.done == 0L && (it.title.contains(q, true) || it.note.contains(q, true)) }.take(15)
+    }
+    val hitIdeaNotes = remember(q) {
         if (q.isEmpty()) emptyList()
         else allNotes.filter { it.list_id == null && (it.title.contains(q, true) || it.body.contains(q, true)) }.take(15)
     }
     val hitTasks = remember(q) {
         if (q.isEmpty()) emptyList()
-        else allTasks.filter { it.title.contains(q, true) || it.note.contains(q, true) }.take(20)
+        else allTasks.filter { (it.due != null || it.done != 0L) && (it.title.contains(q, true) || it.note.contains(q, true)) }.take(20)
     }
     val hitNotes = remember(q) {
         if (q.isEmpty()) emptyList()
@@ -105,6 +110,7 @@ fun GlobalSearchDialog(
             n.title.contains(q, true) || searchableBody.contains(q, true)
         }.take(20)
     }
+    val totalIdeasHit = hitIdeaTasks.size + hitIdeaNotes.size
 
     Dialog(onDismissRequest = onClose) {
         Surface(
@@ -129,7 +135,7 @@ fun GlobalSearchDialog(
                     Column(Modifier.fillMaxWidth().verticalScroll(searchScroll).padding(end = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (q.isEmpty()) {
                             Text("输入关键词即可同时检索三域内容", fontSize = 13.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(12.dp))
-                        } else if (hitIdeas.isEmpty() && hitTasks.isEmpty() && hitNotes.isEmpty()) {
+                        } else if (totalIdeasHit == 0 && hitTasks.isEmpty() && hitNotes.isEmpty()) {
                             EmptyMascotState("没有找到「$q」")
                         } else {
                             if (hitTasks.isNotEmpty()) {
@@ -148,9 +154,21 @@ fun GlobalSearchDialog(
                                     }
                                 }
                             }
-                            if (hitIdeas.isNotEmpty()) {
-                                Text("想法 (${hitIdeas.size})", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 6.dp))
-                                hitIdeas.forEach { n ->
+                            if (totalIdeasHit > 0) {
+                                Text("想法 ($totalIdeasHit)", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 6.dp))
+                                hitIdeaTasks.forEach { t ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                            .clickable { onClose(); onOpenIdeaTask(t._id) }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    ) {
+                                        Icon(IcIdea, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(t.title, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                hitIdeaNotes.forEach { n ->
                                     val preview = n.title.ifBlank { n.body }.lineSequence().firstOrNull().orEmpty()
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -186,7 +204,7 @@ fun GlobalSearchDialog(
                     DesktopVerticalScrollbar(searchScroll)
                 }
                 Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onClose) { Text("关闭") }
+                    TextButton(onClick = onClose) { Text("关闭", maxLines = 1, softWrap = false) }
                 }
             }
         }

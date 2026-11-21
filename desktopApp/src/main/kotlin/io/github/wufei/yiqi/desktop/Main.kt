@@ -84,6 +84,7 @@ import com.sun.jna.platform.win32.WinUser
 import io.github.wufei.yiqi.core.TaskGrouper
 import io.github.wufei.yiqi.db.Lists
 import io.github.wufei.yiqi.db.Notes
+import io.github.wufei.yiqi.notes.IdeaActions
 import kotlinx.coroutines.delay
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.number
@@ -352,12 +353,18 @@ fun MainRoot(
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 when (pane) {
                     "ideas" -> IdeasPane(
+                        dark = dark,
                         version = version,
                         searchQuery = searchQuery,
                         onSearchChange = { searchQuery = it },
                         searchFocus = searchFocus,
                         quickAddFocus = quickAddFocus,
                         focusSignal = focusSignal,
+                        onOpenTask = { id ->
+                            convertingIdea = null
+                            editing = id
+                            prefillDue = null
+                        },
                         onConvertToTask = { idea ->
                             convertingIdea = idea
                             editing = -1L
@@ -400,6 +407,11 @@ fun MainRoot(
         GlobalSearchDialog(
             onOpenTask = { id ->
                 pane = "tasks"
+                editing = id
+                prefillDue = null
+            },
+            onOpenIdeaTask = { id ->
+                pane = "ideas"
                 editing = id
                 prefillDue = null
             },
@@ -483,7 +495,7 @@ private fun Sidebar(
         )
     }
     val ideaCount = remember(version) {
-        db.yiqi.notesQueries.selectAllNotes().executeAsList().count { it.deleted == 0L && it.list_id == null }
+        IdeaActions.countUnifiedIdeas(db)
     }
     val unfiledId = remember(version) { DesktopApp.unfiledListId() }
     val noteLists = lists.filter { it.default_kind == 2L && it.uuid != UNFILED_LIST_UUID }
@@ -538,13 +550,12 @@ private fun Sidebar(
             )
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-            // 待办域
+            // 待办域（无日期待办已合并入顶层「想法」）
             Text("待办", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
             listOf(
                 Triple("today", "今天", IcToday),
                 Triple("week", "最近7天", IcWeek7),
                 Triple("plan", "计划", IcPlan),
-                Triple("nodate", "无日期", IcInbox),
                 Triple("done", "已完成", IcDone),
             ).forEach { (key, name, icon) ->
                 SidebarItem(
