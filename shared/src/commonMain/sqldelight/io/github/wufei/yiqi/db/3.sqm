@@ -1,0 +1,1 @@
+ALTER TABLE series ADD COLUMN subs_json TEXT NOT NULL DEFAULT '';

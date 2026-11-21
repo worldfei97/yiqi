@@ -454,7 +454,10 @@ fun MultiImageLightbox(
             color = MaterialTheme.colorScheme.surface,
             border = Pal.softCardBorder(MaterialTheme.colorScheme),
             tonalElevation = 8.dp,
-            modifier = Modifier.onPreviewKeyEvent { ev ->
+            modifier = Modifier
+                .padding(horizontal = 24.dp, vertical = 18.dp)
+                .width(780.dp)
+                .onPreviewKeyEvent { ev ->
                 if (ev.type == KeyEventType.KeyDown) {
                     when (ev.key) {
                         Key.DirectionLeft -> {
@@ -474,13 +477,15 @@ fun MultiImageLightbox(
                 } else false
             },
         ) {
-            Column(Modifier.widthIn(min = 560.dp, max = 820.dp).padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.fillMaxWidth().padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Text(
                         "${safeIndex + 1} / ${images.size}",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                     Spacer(Modifier.width(10.dp))
                     Text(
@@ -492,8 +497,8 @@ fun MultiImageLightbox(
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (images.size > 1) {
-                        TextButton(enabled = safeIndex > 0, onClick = { onIndexChange(safeIndex - 1) }) { Text("‹ 上一张") }
-                        TextButton(enabled = safeIndex < images.lastIndex, onClick = { onIndexChange(safeIndex + 1) }) { Text("下一张 ›") }
+                        TextButton(enabled = safeIndex > 0, onClick = { onIndexChange(safeIndex - 1) }) { Text("‹ 上一张", maxLines = 1, softWrap = false) }
+                        TextButton(enabled = safeIndex < images.lastIndex, onClick = { onIndexChange(safeIndex + 1) }) { Text("下一张 ›", maxLines = 1, softWrap = false) }
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -514,12 +519,12 @@ fun MultiImageLightbox(
                 Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     if (onDelete != null) {
-                        TextButton(onClick = { onDelete(currentAtt) }) { Text("删除图片", color = Pal.danger) }
+                        TextButton(onClick = { onDelete(currentAtt) }) { Text("删除图片", color = Pal.danger, maxLines = 1, softWrap = false) }
                     }
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick = { WindowsMedia.revealInExplorer(currentAtt.path) }) { Text("定位文件") }
-                    TextButton(onClick = { DesktopApp.openMediaFile(currentAtt.path) }) { Text("系统程序打开") }
-                    TextButton(onClick = onClose) { Text("关闭") }
+                    TextButton(onClick = { WindowsMedia.revealInExplorer(currentAtt.path) }) { Text("定位文件", maxLines = 1, softWrap = false) }
+                    TextButton(onClick = { DesktopApp.openMediaFile(currentAtt.path) }) { Text("系统程序打开", maxLines = 1, softWrap = false) }
+                    TextButton(onClick = onClose) { Text("关闭", maxLines = 1, softWrap = false) }
                 }
             }
         }

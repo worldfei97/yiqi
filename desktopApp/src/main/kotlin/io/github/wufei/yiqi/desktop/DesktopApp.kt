@@ -221,15 +221,18 @@ object DesktopApp {
         if (isNew) {
             YiqiDatabase.Schema.create(driver).value
         } else {
-            val cols = driver.executeQuery(null, "PRAGMA table_info(notes)", { cursor ->
+            fun tableColumns(table: String): Set<String> = driver.executeQuery(null, "PRAGMA table_info($table)", { cursor ->
                 val set = HashSet<String>()
                 while (cursor.next().value) {
                     cursor.getString(1)?.let { set.add(it) }
                 }
                 app.cash.sqldelight.db.QueryResult.Value(set)
             }, 0).value
-            if ("body_format" !in cols) YiqiDatabase.Schema.migrate(driver, 1, 2).value
-            if ("pin" !in cols) YiqiDatabase.Schema.migrate(driver, 2, 3).value
+            val noteCols = tableColumns("notes")
+            if ("body_format" !in noteCols) YiqiDatabase.Schema.migrate(driver, 1, 2).value
+            if ("pin" !in noteCols) YiqiDatabase.Schema.migrate(driver, 2, 3).value
+            val seriesCols = tableColumns("series")
+            if ("subs_json" !in seriesCols) YiqiDatabase.Schema.migrate(driver, 3, 4).value
         }
         db = Db(driver)
         ensureUnfiledList()

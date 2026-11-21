@@ -175,7 +175,7 @@ object Backup {
         put("_id", r._id); put("title", r.title); put("note", r.note); put("priority", r.priority)
         put("private", r.private_); put("start", r.start); put("frequency", r.frequency); put("interval", r.interval)
         put("until_time", r.until_time); put("zone", r.zone); put("notify", r.notify); put("cursor", r.cursor)
-        put("list_id", r.list_id); put("minutes", r.minutes)
+        put("list_id", r.list_id); put("minutes", r.minutes); put("subs_json", r.subs_json)
         put("uuid", r.uuid); put("deleted", r.deleted); put("updated_at", r.updated_at)
     }
 

@@ -1034,7 +1034,11 @@ fun EditorDialog(
                 }
 
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     if (existing != null) {
                         TextButton(onClick = {
                             val now = System.currentTimeMillis()
@@ -1044,12 +1048,12 @@ fun EditorDialog(
                         }) {
                             Icon(Icons.Filled.Delete, null, tint = Pal.danger, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("删除", color = Pal.danger)
+                            Text("删除", color = Pal.danger, maxLines = 1, softWrap = false)
                         }
                     }
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick = requestClose) { Text("取消") }
-                    Button(enabled = title.isNotBlank(), onClick = doSave) { Text("保存") }
+                    TextButton(onClick = requestClose) { Text("取消", maxLines = 1, softWrap = false) }
+                    Button(enabled = title.isNotBlank(), onClick = doSave) { Text("保存", maxLines = 1, softWrap = false) }
                 }
             }
         }
@@ -1206,8 +1210,21 @@ private fun saveTask(
             }
         }
         existing != null && repeatFreq > 0 -> {
-            db.yiqi.tasksQueries.softDeleteTask(now, now, existing._id)
-            insertSeriesAndExpand(title, note, priority, due, listId, reminders, repeatFreq)
+            val start = due ?: local(now).date.atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds()
+            Recurrence.convertOneOffToSeries(
+                db = db,
+                existingTaskId = existing._id,
+                title = title,
+                note = note,
+                priority = priority,
+                start = start,
+                frequency = repeatFreq,
+                zone = desktopZone.id,
+                listId = listId,
+                reminders = reminders,
+                subs = subs.map { it.title to it.done },
+                nowMillis = now,
+            )
         }
         existing == null && repeatFreq == 0 -> {
             val uuid = UUID.randomUUID().toString()
@@ -1218,19 +1235,23 @@ private fun saveTask(
                 replaceSubs(id)
             }
         }
-        else -> insertSeriesAndExpand(title, note, priority, due, listId, reminders, repeatFreq)
+        else -> {
+            val start = due ?: local(now).date.atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds()
+            Recurrence.createSeriesWithSubs(
+                db = db,
+                title = title,
+                note = note,
+                priority = priority,
+                start = start,
+                frequency = repeatFreq,
+                zone = desktopZone.id,
+                listId = listId,
+                reminders = reminders,
+                subs = subs.map { it.title to it.done },
+                nowMillis = now,
+            )
+        }
     }
-}
-
-private fun insertSeriesAndExpand(
-    title: String, note: String, priority: Long, due: Long?, listId: Long?, reminders: List<Int>, repeatFreq: Int,
-) {
-    val db = DesktopApp.db
-    val now = System.currentTimeMillis()
-    val start = due ?: local(now).date.atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds()
-    val effective = if (reminders.isEmpty()) listOf(0) else reminders
-    db.yiqi.seriesQueries.insertSeries(title, note, priority, 0, start, repeatFreq.toLong(), 1, null, desktopZone.id, 0, 0, listId, Reminds.join(effective))
-    Recurrence.expand(db, now)
 }
 
 @Composable

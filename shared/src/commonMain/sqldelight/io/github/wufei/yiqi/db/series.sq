@@ -16,7 +16,8 @@ CREATE TABLE series (
   -- 同步地基：规则本身发 uuid；实例不发（按 (series_uuid, slot) 自然键幂等）
   uuid TEXT,
   deleted INTEGER NOT NULL DEFAULT 0,
-  updated_at INTEGER NOT NULL DEFAULT 0
+  updated_at INTEGER NOT NULL DEFAULT 0,
+  subs_json TEXT NOT NULL DEFAULT ''
 );
 
 CREATE UNIQUE INDEX sync_uuid_series ON series(uuid) WHERE uuid IS NOT NULL;
@@ -27,6 +28,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 selectAllSeries:
 SELECT * FROM series;
+
+setSeriesSubs:
+UPDATE series SET subs_json = ?, updated_at = ? WHERE _id = ?;
 
 updateCursor:
 UPDATE series SET cursor = ? WHERE _id = ?;

@@ -55,11 +55,11 @@ class MarkdownTest {
     }
 
     @Test fun multilineBlockquoteWithBlankQuoteLine() {
-        val md = "> 第一行\n>\n> 第三行"
+        val md = "> 第一行\n>\n> > 嵌套引用\n>>> 三层引用"
         val blocks = Markdown.blocks(md)
         assertEquals(1, blocks.size)
         assertEquals("quote", blocks[0].kind)
-        assertEquals("第一行\n\n第三行", blocks[0].text)
+        assertEquals("第一行\n\n嵌套引用\n三层引用", blocks[0].text)
     }
 
     @Test fun underscoreWordBoundary() {
@@ -188,6 +188,15 @@ class MarkdownTest {
                 app.cash.sqldelight.db.QueryResult.Value(cursor.getLong(0))
             }, 0).value
             assertEquals(0L, pin)
+
+            driver.execute(null, "CREATE TABLE series (_id INTEGER PRIMARY KEY, title TEXT)", 0)
+            driver.execute(null, "INSERT INTO series VALUES (1, 'daily')", 0)
+            YiqiDatabase.Schema.migrate(driver, 3, 4).value
+            val subsJson = driver.executeQuery(null, "SELECT subs_json FROM series", { cursor ->
+                cursor.next()
+                app.cash.sqldelight.db.QueryResult.Value(cursor.getString(0))
+            }, 0).value
+            assertEquals("", subsJson)
         } finally { driver.close() }
     }
 

@@ -882,9 +882,8 @@ fun NoteEditorDialog(noteId: Long?, defaultListId: Long? = null, onClose: () -> 
             tonalElevation = 6.dp,
             modifier = Modifier
                 .padding(horizontal = 24.dp, vertical = 18.dp)
-                .widthIn(min = 580.dp, max = targetWidth)
-                .fillMaxWidth(if (isSplit) 0.94f else 0.78f)
-                .heightIn(min = 540.dp, max = 820.dp)
+                .width(targetWidth)
+                .heightIn(min = 520.dp, max = 820.dp)
                 .dragAndDropTarget(
                     shouldStartDragAndDrop = { true },
                     target = dropTarget,
@@ -948,24 +947,38 @@ fun NoteEditorDialog(noteId: Long?, defaultListId: Long? = null, onClose: () -> 
         ) {
             Box(Modifier.fillMaxSize()) {
                 Column(Modifier.fillMaxSize().padding(20.dp)) {
-                    // 顶部栏：标题态 + 模式切换（编辑 / 分栏 / 阅读） + 格式切换 + 清单选择 + 导出 .md
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            when {
-                                currentNoteId == null -> "新建记事"
-                                viewMode == NoteViewMode.READ -> "阅读记事"
-                                viewMode == NoteViewMode.SPLIT -> "分栏编辑"
-                                else -> "编辑记事"
-                            },
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        if (hasChanges) {
-                            Spacer(Modifier.width(8.dp))
-                            Text("未保存", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.primary)
+                    // 顶部栏：使用 FlowRow 自适应排版，所有按钮与标签强制单行不折字
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                when {
+                                    currentNoteId == null -> "新建记事"
+                                    viewMode == NoteViewMode.READ -> "阅读记事"
+                                    viewMode == NoteViewMode.SPLIT -> "分栏编辑"
+                                    else -> "编辑记事"
+                                },
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                            if (hasChanges) {
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "未保存",
+                                    fontSize = 11.5.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
-                        Spacer(Modifier.width(16.dp))
-                        SingleChoiceSegmentedButtonRow(Modifier.width(210.dp)) {
+                        SingleChoiceSegmentedButtonRow(Modifier.width(204.dp)) {
                             listOf(
                                 NoteViewMode.EDIT to "编辑",
                                 NoteViewMode.SPLIT to "分栏",
@@ -976,19 +989,21 @@ fun NoteEditorDialog(noteId: Long?, defaultListId: Long? = null, onClose: () -> 
                                     onClick = { viewMode = mode },
                                     icon = {},
                                     shape = SegmentedButtonDefaults.itemShape(idx, 3),
-                                ) { Text(label, fontSize = 12.sp) }
+                                ) { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
                             }
                         }
-                        Spacer(Modifier.weight(1f))
                         TextButton(
                             onClick = {
                                 bodyFormat = if (bodyFormat == Markdown.FORMAT) Markdown.PLAIN_FORMAT else Markdown.FORMAT
                                 statusHint = if (bodyFormat == Markdown.FORMAT) "已切换为 Markdown 格式" else "已切换为纯文本格式"
                             },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         ) {
                             Text(
                                 if (bodyFormat == Markdown.FORMAT) "Markdown · 切纯文本" else "纯文本 · 转 Markdown",
                                 fontSize = 12.sp,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                         TextButton(
@@ -1011,10 +1026,23 @@ fun NoteEditorDialog(noteId: Long?, defaultListId: Long? = null, onClose: () -> 
                                     }
                                 }
                             },
-                        ) { Text("导出 .md", fontSize = 12.sp) }
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        ) { Text("导出 .md", fontSize = 12.sp, maxLines = 1, softWrap = false) }
                         Box {
                             val listName = noteLists.firstOrNull { it._id == selectedListId }?.name ?: "未分类"
-                            TextButton(onClick = { showListMenu = true }) { Text("清单：$listName", fontSize = 12.5.sp) }
+                            TextButton(
+                                onClick = { showListMenu = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    "清单：$listName",
+                                    fontSize = 12.5.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 180.dp),
+                                )
+                            }
                             DropdownMenu(expanded = showListMenu, onDismissRequest = { showListMenu = false }) {
                                 noteLists.forEach { l ->
                                     DropdownMenuItem(
@@ -1355,7 +1383,11 @@ fun NoteEditorDialog(noteId: Long?, defaultListId: Long? = null, onClose: () -> 
                     }
 
                     HorizontalDivider(Modifier.padding(vertical = 10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         if (currentNoteId != null) {
                             TextButton(onClick = {
                                 val now = System.currentTimeMillis()
@@ -1366,16 +1398,20 @@ fun NoteEditorDialog(noteId: Long?, defaultListId: Long? = null, onClose: () -> 
                             }) {
                                 Icon(Icons.Filled.Delete, null, tint = Pal.danger, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("删除", color = Pal.danger)
+                                Text("删除", color = Pal.danger, maxLines = 1, softWrap = false)
                             }
                         }
                         Spacer(Modifier.weight(1f))
-                        TextButton(onClick = requestClose) { Text(if (viewMode == NoteViewMode.READ && !hasChanges) "关闭" else "取消") }
+                        TextButton(onClick = requestClose) {
+                            Text(if (viewMode == NoteViewMode.READ && !hasChanges) "关闭" else "取消", maxLines = 1, softWrap = false)
+                        }
                         if (viewMode != NoteViewMode.READ || hasChanges) {
                             OutlinedButton(enabled = canSave, onClick = { commitSave(closeAfter = false) }) {
-                                Text("暂存 (Ctrl+S)", fontSize = 12.5.sp)
+                                Text("暂存 (Ctrl+S)", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
                             }
-                            Button(enabled = canSave, onClick = { commitSave(closeAfter = true) }) { Text("保存") }
+                            Button(enabled = canSave, onClick = { commitSave(closeAfter = true) }) {
+                                Text("保存", maxLines = 1, softWrap = false)
+                            }
                         }
                     }
                 }
@@ -1461,6 +1497,6 @@ private fun ToolbarChip(label: String, onClick: () -> Unit) {
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
         modifier = Modifier.height(30.dp),
     ) {
-        Text(label, fontSize = 12.sp)
+        Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false)
     }
 }

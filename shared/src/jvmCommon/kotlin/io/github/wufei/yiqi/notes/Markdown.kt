@@ -111,24 +111,21 @@ object Markdown {
                 continue
             }
 
-            // 6. Blockquote (merge consecutive '>' lines, including blank '>' lines)
+            // 6. Blockquote (merge consecutive '>' lines, including blank '>' and nested '> >' lines)
             if (trimmed == ">" || trimmed.startsWith(">")) {
                 flush()
                 val quoteLines = mutableListOf<String>()
                 while (index < lines.size) {
                     val qTrim = lines[index].trimStart()
-                    if (qTrim == ">") {
-                        quoteLines += ""
-                        index++
-                    } else if (qTrim.startsWith("> ")) {
-                        quoteLines += qTrim.drop(2)
-                        index++
-                    } else if (qTrim.startsWith(">")) {
-                        quoteLines += qTrim.drop(1)
-                        index++
-                    } else {
-                        break
+                    if (!qTrim.startsWith(">")) break
+                    var rest = qTrim
+                    while (rest.startsWith(">")) {
+                        rest = rest.drop(1)
+                        if (rest.startsWith(" ")) rest = rest.drop(1)
+                        rest = rest.trimStart()
                     }
+                    quoteLines += rest
+                    index++
                 }
                 result += Block("quote", quoteLines.joinToString("\n"), lineIndex = lineIdx)
                 continue

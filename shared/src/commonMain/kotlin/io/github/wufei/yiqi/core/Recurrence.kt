@@ -58,18 +58,129 @@ object Recurrence {
         else -> if (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) 29 else 28
     }
 
+    /** 编码重复系列的子任务模板（每行一条，转义反斜杠与换行，跨平台无额外依赖）。 */
+    fun encodeSubTemplates(titles: List<String>): String = titles
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .joinToString("\n") { it.replace("\\", "\\\\").replace("\r", "").replace("\n", "\\n") }
+
+    /** 解码重复系列的子任务模板列表。 */
+    fun decodeSubTemplates(raw: String): List<String> {
+        if (raw.isBlank()) return emptyList()
+        return raw.split('\n').mapNotNull { line ->
+            if (line.isEmpty()) return@mapNotNull null
+            val sb = StringBuilder(line.length)
+            var i = 0
+            while (i < line.length) {
+                if (line[i] == '\\' && i + 1 < line.length) {
+                    when (line[i + 1]) {
+                        'n' -> sb.append('\n')
+                        '\\' -> sb.append('\\')
+                        else -> sb.append(line[i + 1])
+                    }
+                    i += 2
+                } else {
+                    sb.append(line[i++])
+                }
+            }
+            sb.toString().trim().takeIf { it.isNotEmpty() }
+        }
+    }
+
+    /**
+     * 创建重复待办系列并立即展开实例，支持携带子任务模板（首条实例同步当前勾选状态，其余及未来展开实例均为未完成模板）。
+     * 返回新创建的 series._id。
+     */
+    fun createSeriesWithSubs(
+        db: Db,
+        title: String,
+        note: String,
+        priority: Long,
+        start: Long,
+        frequency: Int,
+        zone: String,
+        listId: Long?,
+        reminders: List<Int>,
+        subs: List<Pair<String, Boolean>>,
+        nowMillis: Long,
+        interval: Int = 1,
+        untilTime: Long? = null,
+    ): Long {
+        val cleanSubs = subs.mapNotNull { (t, done) -> t.trim().takeIf { it.isNotEmpty() }?.to(done) }
+        val encodedSubs = encodeSubTemplates(cleanSubs.map { it.first })
+        val effectiveReminders = if (reminders.isEmpty()) listOf(0) else reminders
+        var seriesId = -1L
+        db.yiqi.transaction {
+            db.yiqi.seriesQueries.insertSeries(
+                title, note, priority, 0, start, frequency.toLong(), interval.toLong(),
+                untilTime, zone, 0, 0, listId, Reminds.join(effectiveReminders),
+            )
+            seriesId = db.yiqi.tasksQueries.lastInsertRowId().executeAsOne()
+            if (encodedSubs.isNotEmpty()) {
+                db.yiqi.seriesQueries.setSeriesSubs(encodedSubs, nowMillis, seriesId)
+            }
+        }
+        expand(db, nowMillis)
+        // 若首条实例（slot 0）存在且用户预设了已完成子任务，同步首条实例的勾选状态
+        if (cleanSubs.any { it.second }) {
+            val firstTaskId = db.yiqi.tasksQueries.selectInstanceId(seriesId, 0L).executeAsOneOrNull()
+            if (firstTaskId != null) {
+                db.yiqi.transaction {
+                    db.yiqi.subsQueries.deleteForTask(firstTaskId)
+                    cleanSubs.forEachIndexed { idx, (subTitle, done) ->
+                        db.yiqi.subsQueries.insertSub(firstTaskId, subTitle, if (done) 1L else 0L, idx.toLong())
+                    }
+                }
+            }
+        }
+        return seriesId
+    }
+
+    /** 将已有一次性待办转为重复待办（软删原一次性待办，创建携带其子任务的重复系列并展开）。 */
+    fun convertOneOffToSeries(
+        db: Db,
+        existingTaskId: Long,
+        title: String,
+        note: String,
+        priority: Long,
+        start: Long,
+        frequency: Int,
+        zone: String,
+        listId: Long?,
+        reminders: List<Int>,
+        subs: List<Pair<String, Boolean>>,
+        nowMillis: Long,
+    ): Long {
+        db.yiqi.tasksQueries.softDeleteTask(nowMillis, nowMillis, existingTaskId)
+        return createSeriesWithSubs(
+            db = db,
+            title = title,
+            note = note,
+            priority = priority,
+            start = start,
+            frequency = frequency,
+            zone = zone,
+            listId = listId,
+            reminders = reminders,
+            subs = subs,
+            nowMillis = nowMillis,
+        )
+    }
+
     /**
      * 把每条规则补足到视野期（now+32 天）内的实例。
      * INSERT OR IGNORE + (series, slot) 唯一索引保证：补跑不重复、软删/物理删的实例不复活；
-     * 只有真正新插入的实例才带提醒偏移。闹钟重排是平台层的事，这里只管库。
+     * 只有真正新插入的实例才带提醒偏移与子任务模板。闹钟重排是平台层的事，这里只管库。
      */
     fun expand(db: Db, nowMillis: Long) {
         val horizon = nowMillis + 32L * 86400000
         val yiqi = db.yiqi
         yiqi.transaction {
             yiqi.seriesQueries.selectAllSeries().executeAsList().forEach { s ->
+                if (s.deleted != 0L) return@forEach
                 val until = s.until_time ?: Long.MAX_VALUE
                 val offsets = Reminds.parse(s.minutes)
+                val subTemplates = decodeSubTemplates(s.subs_json)
                 var index = s.cursor
                 var generated = 0
                 while (generated < 1000) {
@@ -81,6 +192,9 @@ object Recurrence {
                     if (inserted) {
                         val taskId = yiqi.tasksQueries.selectInstanceId(s._id, index).executeAsOne()
                         offsets.forEach { yiqi.remindersQueries.insertForTask(taskId, it.toLong()) }
+                        subTemplates.forEachIndexed { subIdx, subTitle ->
+                            yiqi.subsQueries.insertSub(taskId, subTitle, 0L, subIdx.toLong())
+                        }
                     }
                     index++
                     generated++
