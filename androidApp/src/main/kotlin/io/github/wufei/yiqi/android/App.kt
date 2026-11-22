@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.toArgb
 import app.cash.sqldelight.driver.android.AndroidSqliteDriver
 import io.github.wufei.yiqi.backup.AutoBackup
 import io.github.wufei.yiqi.core.Recurrence
+import io.github.wufei.yiqi.core.TrashAutoPurge
 import io.github.wufei.yiqi.db.Db
 import io.github.wufei.yiqi.db.YiqiDatabase
 import kotlinx.serialization.json.JsonObject
@@ -35,6 +36,16 @@ class App : Application() {
     }
 
     fun isAutoBackupEnabled(): Boolean = prefs.getBoolean(PREF_AUTO_BACKUP, true)
+
+    fun isTrashAutoPurgeEnabled(): Boolean = prefs.getBoolean(PREF_TRASH_AUTO_PURGE, true)
+
+    fun runTrashAutoPurgeIfEnabled(): TrashAutoPurge.Result {
+        if (!isTrashAutoPurgeEnabled()) return TrashAutoPurge.Result(0, 0, 0)
+        return TrashAutoPurge.purgeExpired(db, System.currentTimeMillis()) { rel ->
+            val f = File(mediaDir, rel)
+            if (f.isFile) f.delete()
+        }
+    }
 
     fun runAutoBackupIfDue(): File? = synchronized(autoBackupLock) {
         if (!isAutoBackupEnabled()) return null
@@ -96,7 +107,10 @@ class App : Application() {
         Recurrence.expand(db, System.currentTimeMillis())
         Reminders.rescheduleAll(this)
         ReminderMaintenanceJob.schedule(this)
-        Thread { runCatching { runAutoBackupIfDue() } }.start()
+        Thread {
+            runCatching { runAutoBackupIfDue() }
+            runCatching { runTrashAutoPurgeIfEnabled() }
+        }.start()
         // 每日维护：补未来实例（旧版 Recurrence 自闹钟的等价物）
         val am = getSystemService(AlarmManager::class.java)
         val pi = PendingIntent.getBroadcast(
@@ -113,6 +127,7 @@ class App : Application() {
         const val ACTION_DAILY_MAINTENANCE = "io.github.wufei.yiqi.DAILY_MAINTENANCE"
         const val PREF_AUTO_BACKUP = "auto_backup_enabled"
         const val PREF_LAST_AUTO_BACKUP = "auto_backup_last_ms"
+        const val PREF_TRASH_AUTO_PURGE = "trash_auto_purge"
     }
 }
 

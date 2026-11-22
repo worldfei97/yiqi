@@ -1,9 +1,11 @@
 package io.github.wufei.yiqi.android
 
+import android.app.Activity
 import android.app.AlarmManager
 import android.app.AppOpsManager
 import android.app.NotificationManager
 import android.content.Intent
+import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
@@ -27,6 +29,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,6 +45,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -65,6 +69,7 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -90,13 +95,21 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
     var showTheme by remember { mutableStateOf(false) }
     var showAccent by remember { mutableStateOf(false) }
     var showAlarmDuration by remember { mutableStateOf(false) }
+    var showAlarmSound by remember { mutableStateOf(false) }
     var showAutoBackups by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
     var importResult by remember { mutableStateOf<String?>(null) }
     var resumeTick by remember { mutableIntStateOf(0) }
     var alarmStrong by remember { mutableStateOf(app.prefs.getBoolean(Reminders.PREF_ALARM_STRONG, true)) }
     var alarmDurationSec by remember { mutableIntStateOf(app.prefs.getInt(Reminders.PREF_ALARM_DURATION_SEC, 60)) }
+    var alarmSoundMode by remember {
+        mutableStateOf(app.prefs.getString(Reminders.PREF_ALARM_SOUND_MODE, Reminders.SOUND_MODE_DEFAULT) ?: Reminders.SOUND_MODE_DEFAULT)
+    }
+    var alarmRingtoneName by remember {
+        mutableStateOf(app.prefs.getString(Reminders.PREF_ALARM_RINGTONE_NAME, "") ?: "")
+    }
     var autoBackupEnabled by remember { mutableStateOf(app.isAutoBackupEnabled()) }
+    var trashAutoPurge by remember { mutableStateOf(app.isTrashAutoPurgeEnabled()) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val windowFocused = LocalWindowInfo.current.isWindowFocused
 
@@ -155,6 +168,53 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
     fun collectStylePrefs() = buildJsonObject {
         app.prefs.all.filterKeys { it.startsWith("list_color:") || it.startsWith("list_icon:") }
             .forEach { (k, v) -> (v as? Int)?.let { put(k, it) } }
+    }
+
+    val ringtonePicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val picked: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+            }
+            if (picked == null) {
+                alarmSoundMode = Reminders.SOUND_MODE_VIBRATE_ONLY
+                alarmRingtoneName = ""
+                app.prefs.edit()
+                    .putString(Reminders.PREF_ALARM_SOUND_MODE, Reminders.SOUND_MODE_VIBRATE_ONLY)
+                    .remove(Reminders.PREF_ALARM_RINGTONE_URI)
+                    .remove(Reminders.PREF_ALARM_RINGTONE_NAME)
+                    .apply()
+            } else {
+                val title = runCatching { RingtoneManager.getRingtone(context, picked)?.getTitle(context) }
+                    .getOrNull()?.takeIf { it.isNotBlank() } ?: "自定义铃声"
+                alarmSoundMode = Reminders.SOUND_MODE_CUSTOM
+                alarmRingtoneName = title
+                app.prefs.edit()
+                    .putString(Reminders.PREF_ALARM_SOUND_MODE, Reminders.SOUND_MODE_CUSTOM)
+                    .putString(Reminders.PREF_ALARM_RINGTONE_URI, picked.toString())
+                    .putString(Reminders.PREF_ALARM_RINGTONE_NAME, title)
+                    .apply()
+            }
+        }
+    }
+
+    fun launchRingtonePicker() {
+        val currentUri = app.prefs.getString(Reminders.PREF_ALARM_RINGTONE_URI, null)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+        val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+            putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM)
+            putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "选择提醒铃声")
+            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+            putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, currentUri)
+        }
+        runCatching { ringtonePicker.launch(intent) }.onFailure {
+            importResult = "无法打开系统铃声选择器"
+        }
     }
 
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
@@ -228,6 +288,7 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                             color = MaterialTheme.colorScheme.outline,
                         )
                     }
+                    Spacer(Modifier.width(12.dp))
                     Switch(Pal.dynamicMotion, { checked ->
                         Pal.dynamicMotion = checked
                         app.prefs.edit().putBoolean("dynamic_motion", checked).apply()
@@ -244,6 +305,7 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                         Spacer(Modifier.height(2.dp))
                         Text(if (app.prefs.getBoolean("show_title", false)) "开：通知正文显示任务标题" else "关：通知正文一律「你有一条提醒」", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                     }
+                    Spacer(Modifier.width(12.dp))
                     Switch(app.prefs.getBoolean("show_title", false), {
                         app.prefs.edit().putBoolean("show_title", it).apply()
                         onBump()
@@ -255,11 +317,16 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                         Text("强提醒闹钟", fontSize = 16.sp)
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            if (alarmStrong) "开：到点持续响铃震动并锁屏全屏弹出" else "关：仅发送普通系统提醒通知",
+                            when {
+                                !alarmStrong -> "关：仅发送普通系统提醒通知"
+                                alarmSoundMode == Reminders.SOUND_MODE_VIBRATE_ONLY -> "开：到点持续震动（仅震动不响铃）并锁屏全屏弹出"
+                                else -> "开：到点持续响铃震动并锁屏全屏弹出"
+                            },
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.outline,
                         )
                     }
+                    Spacer(Modifier.width(12.dp))
                     Switch(alarmStrong, { checked ->
                         alarmStrong = checked
                         app.prefs.edit().putBoolean(Reminders.PREF_ALARM_STRONG, checked).apply()
@@ -268,6 +335,28 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                 }
                 HorizontalDivider(color = divColor)
                 if (alarmStrong) {
+                    val alarmSoundSummary = when (alarmSoundMode) {
+                        Reminders.SOUND_MODE_VIBRATE_ONLY -> "仅震动"
+                        Reminders.SOUND_MODE_CUSTOM -> alarmRingtoneName.ifBlank { "自定义铃声" }
+                        else -> "默认铃声"
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().clickable { showAlarmSound = true }.padding(vertical = 15.dp),
+                    ) {
+                        Text("提醒铃声与震动", fontSize = 16.sp)
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            alarmSoundSummary,
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                        )
+                    }
+                    HorizontalDivider(color = divColor)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth().clickable { showAlarmDuration = true }.padding(vertical = 15.dp),
@@ -318,6 +407,7 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                             color = MaterialTheme.colorScheme.outline,
                         )
                     }
+                    Spacer(Modifier.width(12.dp))
                     Switch(keepAliveEnabled, { checked ->
                         keepAliveEnabled = checked
                         app.prefs.edit().putBoolean(KeepAliveService.PREF_KEEP_ALIVE, checked).apply()
@@ -417,6 +507,35 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                     Text("$trashCount 项", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 HorizontalDivider(color = divColor)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("回收站 30 天自动清理", fontSize = 16.sp)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            if (trashAutoPurge) "开：自动永久清理删除满 30 天的任务、记事及闲置附件" else "关：回收站内容一直保留，直到手动清空",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.outline,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(trashAutoPurge, { checked ->
+                        trashAutoPurge = checked
+                        app.prefs.edit().putBoolean(App.PREF_TRASH_AUTO_PURGE, checked).apply()
+                        if (checked) {
+                            Thread {
+                                val res = runCatching { app.runTrashAutoPurgeIfEnabled() }.getOrNull()
+                                if (res != null && res.totalPurged > 0) {
+                                    android.os.Handler(android.os.Looper.getMainLooper()).post { onBump() }
+                                }
+                            }.start()
+                        }
+                        onBump()
+                    })
+                }
+                HorizontalDivider(color = divColor)
                 val autoBackupFiles = remember(dataVersion, showAutoBackups, resumeTick) {
                     io.github.wufei.yiqi.backup.AutoBackup.list(app.autoBackupDir)
                 }
@@ -436,6 +555,7 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                         }
                         Text(desc, fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                     }
+                    Spacer(Modifier.width(12.dp))
                     Switch(autoBackupEnabled, { checked ->
                         autoBackupEnabled = checked
                         app.prefs.edit().putBoolean(App.PREF_AUTO_BACKUP, checked).apply()
@@ -471,22 +591,35 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
             onDismissRequest = { showTheme = false },
             title = { Text("主题") },
             text = {
-                // 分段按钮即点即生效，弹窗保持打开可反复试
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    listOf(0 to "跟随系统", 1 to "浅色", 2 to "深色").forEachIndexed { i, (v, name) ->
-                        SegmentedButton(
-                            selected = Pal.themeMode == v,
-                            onClick = {
-                                app.prefs.edit().putInt("theme_mode", v).apply()
-                                Pal.themeMode = v
-                                onBump()
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(index = i, count = 3),
-                        ) { Text(name) }
+                // 纵向单选列表，大字号（1.5x）下不挤压换行，且点选即刻生效
+                Column {
+                    listOf(0 to "跟随系统", 1 to "浅色", 2 to "深色").forEach { (v, name) ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    app.prefs.edit().putInt("theme_mode", v).apply()
+                                    Pal.themeMode = v
+                                    onBump()
+                                }
+                                .padding(vertical = 8.dp),
+                        ) {
+                            RadioButton(
+                                selected = Pal.themeMode == v,
+                                onClick = {
+                                    app.prefs.edit().putInt("theme_mode", v).apply()
+                                    Pal.themeMode = v
+                                    onBump()
+                                },
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(name, fontSize = 15.sp)
+                        }
                     }
                 }
             },
-            confirmButton = {},
+            confirmButton = { TextButton(onClick = { showTheme = false }) { Text("完成") } },
         )
     }
     if (showAccent) {
@@ -580,6 +713,27 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
             },
         )
     }
+    if (showAlarmSound) {
+        AlarmSoundDialog(
+            currentMode = alarmSoundMode,
+            customName = alarmRingtoneName,
+            onSelectDefault = {
+                alarmSoundMode = Reminders.SOUND_MODE_DEFAULT
+                app.prefs.edit().putString(Reminders.PREF_ALARM_SOUND_MODE, Reminders.SOUND_MODE_DEFAULT).apply()
+                showAlarmSound = false
+            },
+            onPickCustom = {
+                showAlarmSound = false
+                launchRingtonePicker()
+            },
+            onSelectVibrateOnly = {
+                alarmSoundMode = Reminders.SOUND_MODE_VIBRATE_ONLY
+                app.prefs.edit().putString(Reminders.PREF_ALARM_SOUND_MODE, Reminders.SOUND_MODE_VIBRATE_ONLY).apply()
+                showAlarmSound = false
+            },
+            onDismiss = { showAlarmSound = false },
+        )
+    }
     if (showAlarmDuration) {
         AlarmDurationDialog(
             currentSec = alarmDurationSec,
@@ -603,8 +757,16 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
 /** 关于对话框的信息行。 */
 @Composable
 private fun AboutRow(label: String, value: String) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        Text(label, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(52.dp))
+    Row(verticalAlignment = Alignment.Top, modifier = Modifier.fillMaxWidth()) {
+        Text(
+            label,
+            fontSize = 14.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.widthIn(min = 72.dp),
+        )
+        Spacer(Modifier.width(10.dp))
         Text(value, fontSize = 14.sp, modifier = Modifier.weight(1f))
     }
 }

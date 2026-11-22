@@ -34,6 +34,7 @@ class ReminderMaintenanceJob : JobService() {
             }
             Reminders.rescheduleAll(applicationContext)
             app.runAutoBackupIfDue()
+            app.runTrashAutoPurgeIfEnabled()
             app.prefs.edit().putLong(PREF_LAST_JOB_CHECK, now).apply()
         }
 

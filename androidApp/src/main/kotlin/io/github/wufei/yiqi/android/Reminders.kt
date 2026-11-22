@@ -150,6 +150,12 @@ object Reminders {
     const val PREF_LAST_FIRED = "last_alarm_fired"
     const val PREF_ALARM_STRONG = "alarm_strong"
     const val PREF_ALARM_DURATION_SEC = "alarm_duration_sec"
+    const val PREF_ALARM_SOUND_MODE = "alarm_sound_mode"
+    const val PREF_ALARM_RINGTONE_URI = "alarm_ringtone_uri"
+    const val PREF_ALARM_RINGTONE_NAME = "alarm_ringtone_name"
+    const val SOUND_MODE_DEFAULT = "default"
+    const val SOUND_MODE_CUSTOM = "custom"
+    const val SOUND_MODE_VIBRATE_ONLY = "vibrate_only"
     private const val TEST_REQ_CODE = 9999
 }
 
@@ -161,6 +167,10 @@ class AlarmReceiver : BroadcastReceiver() {
             App.ACTION_DAILY_MAINTENANCE -> {
                 Recurrence.expand(app.db, System.currentTimeMillis())
                 Reminders.rescheduleAll(context)
+                Thread {
+                    runCatching { app.runAutoBackupIfDue() }
+                    runCatching { app.runTrashAutoPurgeIfEnabled() }
+                }.start()
             }
             KeepAliveService.ACTION_RESTART_GUARD -> {
                 KeepAliveService.sync(context)

@@ -5,6 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -43,6 +45,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,6 +59,7 @@ import kotlinx.coroutines.delay
 /**
  * 跨「想法（无日期待办 + 未归类记事）/ 待办 / 记事」全局搜索页（与桌面 Ctrl+K 分组口径完全一致）。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GlobalSearchDialog(
     dataVersion: Int,
@@ -108,7 +112,7 @@ fun GlobalSearchDialog(
                         onValueChange = { query = it },
                         modifier = Modifier.weight(1f).focusRequester(focus),
                         shape = RoundedCornerShape(24.dp),
-                        placeholder = { Text("全局搜索想法、待办、记事…", fontSize = 14.sp) },
+                        placeholder = { Text("全局搜索想法、待办、记事…", fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         singleLine = true,
                         leadingIcon = { Icon(Icons.Filled.Search, null, Modifier.size(18.dp)) },
                         trailingIcon = {
@@ -121,7 +125,7 @@ fun GlobalSearchDialog(
                     )
                 }
 
-                Row(
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 ) {
@@ -142,18 +146,34 @@ fun GlobalSearchDialog(
                 val q = query.trim()
                 if (q.isEmpty()) {
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(horizontal = 24.dp),
+                        ) {
                             YiqiMascot(mood = MascotMood.IDLE, size = 78.dp)
                             Spacer(Modifier.height(10.dp))
-                            Text("输入关键词同时检索想法、待办与记事", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                "输入关键词同时检索想法、待办与记事",
+                                fontSize = 14.sp,
+                                textAlign = TextAlign.Center,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                 } else if (visibleCount == 0) {
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(horizontal = 24.dp),
+                        ) {
                             YiqiMascot(mood = MascotMood.IDLE, size = 78.dp)
                             Spacer(Modifier.height(10.dp))
-                            Text("没有找到「$q」", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                "没有找到「$q」",
+                                fontSize = 14.sp,
+                                textAlign = TextAlign.Center,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                 } else {

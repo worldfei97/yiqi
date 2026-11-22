@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -547,28 +548,40 @@ private fun FloatingPillBottomBar(
                             .clip(RoundedCornerShape(22.dp))
                             .background(if (selected) colors.primaryContainer else Color.Transparent)
                             .clickable { onSelect(idx) }
-                            .padding(horizontal = 12.dp),
+                            .padding(horizontal = 6.dp),
                     ) {
                         val tint = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant
-                        if (idx == 0 && ideaCount > 0) {
-                            BadgedBox(badge = {
-                                Badge(
-                                    containerColor = colors.primary,
-                                    contentColor = colors.onPrimary,
-                                ) { Text("$ideaCount") }
-                            }) {
-                                Icon(ic, null, Modifier.size(20.dp), tint = tint)
-                            }
-                        } else {
-                            Icon(ic, null, Modifier.size(20.dp), tint = tint)
-                        }
-                        Spacer(Modifier.width(6.dp))
+                        Icon(ic, null, Modifier.size(19.dp), tint = tint)
+                        Spacer(Modifier.width(5.dp))
                         Text(
                             label,
                             fontSize = 13.sp,
+                            maxLines = 1,
+                            softWrap = false,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             color = tint,
                         )
+                        if (idx == 0 && ideaCount > 0) {
+                            Spacer(Modifier.width(4.dp))
+                            Box(
+                                modifier = Modifier
+                                    .widthIn(min = 18.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(colors.primary)
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    if (ideaCount > 99) "99+" else "$ideaCount",
+                                    fontSize = 10.sp,
+                                    lineHeight = 12.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.onPrimary,
+                                )
+                            }
+                        }
                     }
                 }
             }

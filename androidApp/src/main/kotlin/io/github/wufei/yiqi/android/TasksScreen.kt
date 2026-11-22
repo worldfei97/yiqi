@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
@@ -237,11 +239,15 @@ fun TasksScreen(
                     Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(onClick = { selected = groups.flatMap { it.second }.map { it._id }.toSet() }) { Text("全选") }
-                    TextButton(onClick = { showReschedule = true }) { Text("改期") }
-                    TextButton(onClick = { batchComplete() }) { Text("完成") }
-                    TextButton(onClick = { batchDelete() }) { Text("删除", color = Pal.danger) }
-                    Spacer(Modifier.weight(1f))
+                    Row(
+                        modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(onClick = { selected = groups.flatMap { it.second }.map { it._id }.toSet() }) { Text("全选", maxLines = 1, softWrap = false) }
+                        TextButton(onClick = { showReschedule = true }) { Text("改期", maxLines = 1, softWrap = false) }
+                        TextButton(onClick = { batchComplete() }) { Text("完成", maxLines = 1, softWrap = false) }
+                        TextButton(onClick = { batchDelete() }) { Text("删除", color = Pal.danger, maxLines = 1, softWrap = false) }
+                    }
                     IconButton(onClick = { selected = setOf() }) { Icon(Icons.Filled.Close, "退出选择") }
                 }
             }

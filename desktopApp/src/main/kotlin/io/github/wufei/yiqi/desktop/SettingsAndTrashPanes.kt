@@ -91,6 +91,7 @@ fun SettingsPane() {
     var alarmDuration by remember { mutableIntStateOf(DesktopApp.prefAlarmDurationSec()) }
     var autoBackupEnabled by remember { mutableStateOf(DesktopApp.prefAutoBackupEnabled()) }
     var autoBackupKeep by remember { mutableIntStateOf(DesktopApp.prefAutoBackupKeepCount()) }
+    var trashAutoPurge by remember { mutableStateOf(DesktopApp.prefTrashAutoPurge()) }
     var backupCount by remember { mutableIntStateOf(DesktopApp.listAutoBackups().size) }
     var message by remember { mutableStateOf("") }
     var autostart by remember { mutableStateOf(DesktopApp.autostartEnabled()) }
@@ -472,6 +473,28 @@ fun SettingsPane() {
                             }
                         }
 
+                        HorizontalDivider(color = divColor)
+
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.weight(1f)) {
+                                Text("回收站 30 天自动清理", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                                    if (trashAutoPurge) "开：自动永久清理删除满 30 天的待办、记事及闲置附件" else "关：回收站项目一直保留，直到手动清空",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.outline,
+                                )
+                            }
+                            Switch(trashAutoPurge, onCheckedChange = { on ->
+                                trashAutoPurge = on
+                                DesktopApp.setPref("trash_auto_purge", on.toString())
+                                if (on) {
+                                    scope.launch(Dispatchers.IO) {
+                                        runCatching { DesktopApp.runTrashAutoPurgeIfEnabled() }
+                                    }
+                                }
+                            })
+                        }
+
                         if (message.isNotBlank()) {
                             Text(message, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                         }
@@ -565,6 +588,14 @@ fun TrashPane(version: Long) {
                 if (deletedTasks.isNotEmpty() || deletedNotes.isNotEmpty()) {
                     TextButton(onClick = { confirmEmpty = true }) { Text("清空回收站", color = Pal.danger) }
                 }
+            }
+            if (DesktopApp.prefTrashAutoPurge()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "已开启 30 天自动清理：删除满 30 天的项目将自动永久移除",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.outline,
+                )
             }
             Spacer(Modifier.height(14.dp))
 

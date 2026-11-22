@@ -136,6 +136,66 @@ internal fun AppDetailsGuideRow() {
     }
 }
 
+/** 提醒铃声与仅震动选择弹窗。 */
+@Composable
+internal fun AlarmSoundDialog(
+    currentMode: String,
+    customName: String,
+    onSelectDefault: () -> Unit,
+    onPickCustom: () -> Unit,
+    onSelectVibrateOnly: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("提醒铃声与震动") },
+        text = {
+            Column {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().clickable { onSelectDefault() }.padding(vertical = 10.dp),
+                ) {
+                    RadioButton(currentMode == Reminders.SOUND_MODE_DEFAULT, onClick = onSelectDefault)
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("默认闹钟铃声")
+                        Text("使用系统默认闹钟铃声并持续震动", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().clickable { onPickCustom() }.padding(vertical = 10.dp),
+                ) {
+                    RadioButton(currentMode == Reminders.SOUND_MODE_CUSTOM, onClick = onPickCustom)
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("自定义系统铃声")
+                        Text(
+                            if (currentMode == Reminders.SOUND_MODE_CUSTOM && customName.isNotBlank()) "当前：$customName（点击更换）"
+                            else "从系统铃声库中选择提示音",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.outline,
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().clickable { onSelectVibrateOnly() }.padding(vertical = 10.dp),
+                ) {
+                    RadioButton(currentMode == Reminders.SOUND_MODE_VIBRATE_ONLY, onClick = onSelectVibrateOnly)
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("仅震动不响铃")
+                        Text("安静场景使用，到点只持续震动与弹窗", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
 /** 响铃持续时间选择弹窗。 */
 @Composable
 internal fun AlarmDurationDialog(
@@ -285,6 +345,14 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                 ) { Text("清空", color = if (tasks.isNotEmpty() || notes.isNotEmpty()) Pal.danger else MaterialTheme.colorScheme.outline) }
             },
         )
+        if (app.isTrashAutoPurgeEnabled()) {
+            Text(
+                "已开启 30 天自动清理：超过 30 天的回收站项目将自动永久移除",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            )
+        }
         if (tasks.isEmpty() && notes.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -303,17 +371,21 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                             border = Pal.softCardBorder(MaterialTheme.colorScheme),
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).dissolvable("trash-t-${t._id}"),
                         ) {
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(t.title, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                                    Text("任务 · 删除于 " + Ui.dateHead(t.deleted), fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                            Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 12.dp, bottom = 6.dp)) {
+                                Text(t.title, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                Spacer(Modifier.height(2.dp))
+                                Text("任务 · 删除于 " + Ui.dateHead(t.deleted), fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End,
+                                ) {
+                                    TextButton(onClick = {
+                                        app.db.yiqi.tasksQueries.restoreTask(System.currentTimeMillis(), t._id)
+                                        Reminders.rescheduleAll(app)
+                                        onBump()
+                                    }) { Text("恢复") }
+                                    TextButton(onClick = { purgeTask = t }) { Text("永久删除", color = Pal.danger) }
                                 }
-                                TextButton(onClick = {
-                                    app.db.yiqi.tasksQueries.restoreTask(System.currentTimeMillis(), t._id)
-                                    Reminders.rescheduleAll(app)
-                                    onBump()
-                                }) { Text("恢复") }
-                                TextButton(onClick = { purgeTask = t }) { Text("永久删除", color = Pal.danger) }
                             }
                         }
                     }
@@ -326,16 +398,20 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                             border = Pal.softCardBorder(MaterialTheme.colorScheme),
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).dissolvable("trash-n-${n._id}"),
                         ) {
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(n.title.ifBlank { "(无标题)" }, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                                    Text("记事 · 删除于 " + Ui.dateHead(n.deleted), fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                            Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 12.dp, bottom = 6.dp)) {
+                                Text(n.title.ifBlank { "(无标题)" }, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                Spacer(Modifier.height(2.dp))
+                                Text("记事 · 删除于 " + Ui.dateHead(n.deleted), fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End,
+                                ) {
+                                    TextButton(onClick = {
+                                        app.db.yiqi.notesQueries.restoreNote(System.currentTimeMillis(), n._id)
+                                        onBump()
+                                    }) { Text("恢复") }
+                                    TextButton(onClick = { purgeNote = n }) { Text("永久删除", color = Pal.danger) }
                                 }
-                                TextButton(onClick = {
-                                    app.db.yiqi.notesQueries.restoreNote(System.currentTimeMillis(), n._id)
-                                    onBump()
-                                }) { Text("恢复") }
-                                TextButton(onClick = { purgeNote = n }) { Text("永久删除", color = Pal.danger) }
                             }
                         }
                     }

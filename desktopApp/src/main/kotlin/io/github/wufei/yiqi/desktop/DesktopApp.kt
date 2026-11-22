@@ -14,6 +14,7 @@ import com.sun.jna.platform.win32.WinUser
 import io.github.wufei.yiqi.backup.Backup
 import io.github.wufei.yiqi.core.Recurrence
 import io.github.wufei.yiqi.core.ReminderScanner
+import io.github.wufei.yiqi.core.TrashAutoPurge
 import io.github.wufei.yiqi.db.Db
 import io.github.wufei.yiqi.db.YiqiDatabase
 import kotlinx.serialization.json.JsonObject
@@ -263,6 +264,7 @@ object DesktopApp {
         systemDark.value = querySystemDark()
         lastExpandDay = LocalDate.now()
         Recurrence.expand(db, System.currentTimeMillis())
+        runCatching { runTrashAutoPurgeIfEnabled() }
         startTray()
         startHotkey(prefHotkeySpec())
         scheduler.scheduleAtFixedRate({ runCatching { periodicTick() } }, 10, 15, TimeUnit.SECONDS)
@@ -296,6 +298,19 @@ object DesktopApp {
         .takeIf { it in listOf("updated", "created", "title") } ?: "updated"
 
     fun prefAutoBackupEnabled(): Boolean = prefs.getProperty("auto_backup_enabled", "true").toBoolean()
+    fun prefTrashAutoPurge(): Boolean = prefs.getProperty("trash_auto_purge", "true").toBoolean()
+
+    fun runTrashAutoPurgeIfEnabled(): TrashAutoPurge.Result {
+        if (!prefTrashAutoPurge()) return TrashAutoPurge.Result(0, 0, 0)
+        val res = TrashAutoPurge.purgeExpired(db, System.currentTimeMillis()) { rel ->
+            val f = File(mediaDir, rel)
+            if (f.isFile) f.delete()
+        }
+        if (res.totalPurged > 0) {
+            SwingUtilities.invokeLater { bump() }
+        }
+        return res
+    }
     fun prefAutoBackupKeepCount(): Int = (prefs.getProperty("auto_backup_keep", "10").toIntOrNull() ?: 10)
         .let { if (it in listOf(5, 10, 20)) it else 10 }
     fun prefAutoBackupIntervalHours(): Int = (prefs.getProperty("auto_backup_interval_hours", "24").toIntOrNull() ?: 24)
@@ -594,6 +609,7 @@ object DesktopApp {
         if (today != lastExpandDay) {
             lastExpandDay = today
             Recurrence.expand(db, now)
+            runCatching { runTrashAutoPurgeIfEnabled() }
             SwingUtilities.invokeLater { bump() }
         }
         val rows = db.yiqi.remindersQueries.selectAllReminders().executeAsList()

@@ -43,8 +43,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.wufei.yiqi.core.Reminds
@@ -182,10 +184,13 @@ fun CalendarScreen(dataVersion: Int, onBump: () -> Unit, onEdit: (Long, Long?) -
                         Text(it, fontSize = 12.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.outline)
                     }
                 }
-                // 6 行网格：日期 + 最多三个圆点 + +N
+                // 6 行网格：日期 + 最多三个圆点 + +N（大字号下适当放大圆圈与行高避免数字碰边）
+                val fontScale = LocalDensity.current.fontScale
+                val rowHeight = if (fontScale > 1.2f) 56.dp else 50.dp
+                val dayCircleSize = if (fontScale > 1.2f) 34.dp else 30.dp
                 Column(Modifier.fillMaxWidth()) {
                     for (week in 0 until 6) {
-                        Row(Modifier.fillMaxWidth().height(50.dp)) {
+                        Row(Modifier.fillMaxWidth().height(rowHeight)) {
                             cells.subList(week * 7, week * 7 + 7).forEach { day ->
                                 val inMonth = day.month.number == month
                                 val isSelected = day == selected
@@ -199,7 +204,7 @@ fun CalendarScreen(dataVersion: Int, onBump: () -> Unit, onEdit: (Long, Long?) -
                                         .padding(top = 4.dp),
                                 ) {
                                     Box(
-                                        modifier = Modifier.size(30.dp)
+                                        modifier = Modifier.size(dayCircleSize)
                                             .clip(CircleShape)
                                             .background(
                                                 when {
@@ -213,6 +218,9 @@ fun CalendarScreen(dataVersion: Int, onBump: () -> Unit, onEdit: (Long, Long?) -
                                         Text(
                                             "${day.day}",
                                             fontSize = 14.sp,
+                                            lineHeight = 16.sp,
+                                            maxLines = 1,
+                                            softWrap = false,
                                             fontWeight = if (isToday || isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                             color = when {
                                                 isSelected && isToday -> MaterialTheme.colorScheme.onPrimary
@@ -261,7 +269,14 @@ fun CalendarScreen(dataVersion: Int, onBump: () -> Unit, onEdit: (Long, Long?) -
                     ) {
                         Box(Modifier.size(10.dp).background(dotColor(t), CircleShape))
                         Spacer(Modifier.width(12.dp))
-                        Text(t.title, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        Text(
+                            t.title,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
                         val subProgress = subCountsByTask[t._id]
                         if (subProgress != null && subProgress.second > 0) {
                             Spacer(Modifier.width(6.dp))
@@ -273,7 +288,7 @@ fun CalendarScreen(dataVersion: Int, onBump: () -> Unit, onEdit: (Long, Long?) -
                             ) {
                                 Text(
                                     "${subProgress.first}/${subProgress.second}",
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -288,7 +303,7 @@ fun CalendarScreen(dataVersion: Int, onBump: () -> Unit, onEdit: (Long, Long?) -
                         ) {
                             Text(
                                 Ui.time(t.due!!) + (t.end?.let { " – " + Ui.time(it) } ?: ""),
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                             )

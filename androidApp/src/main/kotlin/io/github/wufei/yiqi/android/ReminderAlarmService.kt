@@ -180,23 +180,42 @@ class ReminderAlarmService : Service() {
     }
 
     private fun startAlarmSound() {
-        val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+        val prefs = applicationContext.app.prefs
+        val mode = prefs.getString(Reminders.PREF_ALARM_SOUND_MODE, Reminders.SOUND_MODE_DEFAULT)
+            ?: Reminders.SOUND_MODE_DEFAULT
+        if (mode == Reminders.SOUND_MODE_VIBRATE_ONLY) return
+
+        val fallbackUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-            ?: return
-        runCatching {
-            player = MediaPlayer().apply {
-                setDataSource(this@ReminderAlarmService, uri)
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ALARM)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build(),
-                )
-                isLooping = true
-                prepare()
-                start()
-            }
+
+        val customUri = if (mode == Reminders.SOUND_MODE_CUSTOM) {
+            prefs.getString(Reminders.PREF_ALARM_RINGTONE_URI, null)
+                ?.takeIf { it.isNotBlank() }
+                ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        } else {
+            null
+        }
+
+        val candidates = listOfNotNull(customUri, fallbackUri).distinct()
+        for (uri in candidates) {
+            val started = runCatching {
+                player = MediaPlayer().apply {
+                    setDataSource(this@ReminderAlarmService, uri)
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ALARM)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build(),
+                    )
+                    isLooping = true
+                    prepare()
+                    start()
+                }
+            }.isSuccess
+            if (started) return
+            runCatching { player?.release() }
+            player = null
         }
     }
 
