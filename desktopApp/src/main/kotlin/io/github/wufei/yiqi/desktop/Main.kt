@@ -455,8 +455,10 @@ fun MainRoot(
             prefillTitle = ideaTitle,
             onSaved = {
                 convertingIdea?.let { idea ->
-                    val now = System.currentTimeMillis()
-                    DesktopApp.db.yiqi.notesQueries.softDeleteNote(now, now, idea._id)
+                    if (IdeaActions.canConvertNoteToTask(DesktopApp.db, idea._id)) {
+                        val now = System.currentTimeMillis()
+                        DesktopApp.db.yiqi.notesQueries.softDeleteNote(now, now, idea._id)
+                    }
                 }
             },
             onClose = {

@@ -103,6 +103,8 @@ private sealed class UnifiedIdeaItem {
     abstract val stableKey: String
     abstract val displayTitle: String
     abstract val displaySubtitle: String
+    /** 仅无附件想法与无日期待办允许转成/操作待办（完成/排期/优先级）；带附件记事须避免转待办导致附件变孤儿。 */
+    abstract val canConvertToTask: Boolean
 
     data class TaskItem(
         val task: Tasks,
@@ -112,6 +114,7 @@ private sealed class UnifiedIdeaItem {
         override val stableKey: String get() = "idea-task-${task._id}"
         override val displayTitle: String get() = task.title
         override val displaySubtitle: String get() = task.note.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
+        override val canConvertToTask: Boolean get() = true
     }
 
     data class NoteItem(
@@ -130,6 +133,7 @@ private sealed class UnifiedIdeaItem {
                 val combined = listOf(note.title, note.body).filter { it.isNotBlank() }.joinToString("\n")
                 return combined.lineSequence().drop(1).firstOrNull { it.isNotBlank() }.orEmpty()
             }
+        override val canConvertToTask: Boolean get() = attachments.isEmpty()
     }
 }
 
@@ -260,26 +264,29 @@ fun IdeasPane(
     }
 
     fun completeItem(item: UnifiedIdeaItem) {
+        if (!item.canConvertToTask) return
         val now = System.currentTimeMillis()
         when (item) {
             is UnifiedIdeaItem.TaskItem -> IdeaActions.completeNoDateTask(db, item.task._id, now)
-            is UnifiedIdeaItem.NoteItem -> IdeaActions.completeIdeaNoteAsTask(db, item.note, now)
+            is UnifiedIdeaItem.NoteItem -> IdeaActions.completeIdeaNoteAsTask(db, item.note, now) ?: return
         }
         statusNotice = "已完成，已移入「待办 → 已完成」"
         DesktopApp.bump()
     }
 
     fun scheduleItem(item: UnifiedIdeaItem, dueMillis: Long, label: String) {
+        if (!item.canConvertToTask) return
         val now = System.currentTimeMillis()
         when (item) {
             is UnifiedIdeaItem.TaskItem -> IdeaActions.scheduleNoDateTask(db, item.task._id, dueMillis, now)
-            is UnifiedIdeaItem.NoteItem -> IdeaActions.scheduleIdeaNoteToTask(db, item.note, dueMillis, now)
+            is UnifiedIdeaItem.NoteItem -> IdeaActions.scheduleIdeaNoteToTask(db, item.note, dueMillis, now) ?: return
         }
         statusNotice = "已排期到$label，移入待办日程"
         DesktopApp.bump()
     }
 
     fun setItemPriority(item: UnifiedIdeaItem, priority: Long) {
+        if (!item.canConvertToTask) return
         val now = System.currentTimeMillis()
         when (item) {
             is UnifiedIdeaItem.TaskItem -> {
@@ -287,7 +294,7 @@ fun IdeasPane(
                 db.yiqi.tasksQueries.updateOneOff(t.title, t.note, priority, t.due, t.end, t.list_id, now, t._id)
             }
             is UnifiedIdeaItem.NoteItem -> {
-                IdeaActions.promoteIdeaNotePriority(db, item.note, priority, now)
+                IdeaActions.promoteIdeaNotePriority(db, item.note, priority, now) ?: return
             }
         }
         DesktopApp.bump()
@@ -550,14 +557,16 @@ fun IdeasPane(
                         minLines = 4,
                         placeholder = { Text("想法内容（Ctrl+Enter 保存）") },
                     )
-                    TextButton(
-                        onClick = {
-                            editingIdeaNote = null
-                            onConvertToTask(idea)
-                        },
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
-                    ) {
-                        Text("在完整待办编辑器中打开（可设重复/子任务/时间）", fontSize = 12.sp)
+                    if (attsByNote[idea._id].isNullOrEmpty()) {
+                        TextButton(
+                            onClick = {
+                                editingIdeaNote = null
+                                onConvertToTask(idea)
+                            },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                        ) {
+                            Text("在完整待办编辑器中打开（可设重复/子任务/时间）", fontSize = 12.sp)
+                        }
                     }
                 }
             },
@@ -591,6 +600,7 @@ private fun UnifiedIdeaRow(
     var contextMenuOpen by remember { mutableStateOf(false) }
     var menuOffset by remember { mutableStateOf(DpOffset.Zero) }
 
+    val allowTaskActions = item.canConvertToTask
     val priority = (item as? UnifiedIdeaItem.TaskItem)?.task?.priority ?: 0L
     val subProgress = (item as? UnifiedIdeaItem.TaskItem)?.subProgress
     val attachments = (item as? UnifiedIdeaItem.NoteItem)?.attachments.orEmpty()
@@ -631,18 +641,27 @@ private fun UnifiedIdeaRow(
                     verticalAlignment = Alignment.Top,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    // 1. 左侧待办同款完成圆圈勾选框
-                    Box(Modifier.padding(top = 2.dp), contentAlignment = Alignment.Center) {
-                        Box(
-                            Modifier.size(19.dp)
-                                .background(Color.Transparent, CircleShape)
-                                .border(
-                                    if (priority == 3L) 2.5.dp else 2.dp,
-                                    Pal.priorityRing(priority, dark),
-                                    CircleShape,
-                                )
-                                .clickable(onClick = onComplete),
-                        )
+                    // 1. 左侧：可转待办条目展示完成圆圈勾选框；带附件记事隐藏勾选框改为只读灵感图标
+                    Box(Modifier.padding(top = 2.dp).size(19.dp), contentAlignment = Alignment.Center) {
+                        if (allowTaskActions) {
+                            Box(
+                                Modifier.size(19.dp)
+                                    .background(Color.Transparent, CircleShape)
+                                    .border(
+                                        if (priority == 3L) 2.5.dp else 2.dp,
+                                        Pal.priorityRing(priority, dark),
+                                        CircleShape,
+                                    )
+                                    .clickable(onClick = onComplete),
+                            )
+                        } else {
+                            Icon(
+                                IcIdea,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.outline,
+                            )
+                        }
                     }
                     Spacer(Modifier.width(10.dp))
 
@@ -716,14 +735,16 @@ private fun UnifiedIdeaRow(
 
                     Spacer(Modifier.width(8.dp))
 
-                    // 3. 右侧一键排期与归入记事操作区
+                    // 3. 右侧一键排期与归入记事操作区（带附件记事隐藏排期入口，保留归入记事与删除）
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        IdeaActionChip("今天", onClick = onScheduleToday)
-                        IdeaActionChip("明天", onClick = onScheduleTomorrow)
-                        IdeaActionChip("选日期", onClick = onPickDate)
+                        if (allowTaskActions) {
+                            IdeaActionChip("今天", onClick = onScheduleToday)
+                            IdeaActionChip("明天", onClick = onScheduleTomorrow)
+                            IdeaActionChip("选日期", onClick = onPickDate)
+                        }
                         Box {
                             IdeaActionChip("归入记事", onClick = { showArchiveMenu = true })
                             DesktopContextMenu(
@@ -763,23 +784,25 @@ private fun UnifiedIdeaRow(
             }
         }
 
-        // 4. 右键菜单：完整覆盖完成/排期/优先级/归入记事清单/编辑/删除
+        // 4. 右键菜单：带附件记事隐藏完成/排期/优先级转待办入口，仅保留归入记事清单/编辑/删除
         DesktopContextMenu(
             expanded = contextMenuOpen,
             offset = menuOffset,
             onDismissRequest = { contextMenuOpen = false },
         ) {
-            DesktopMenuItem("标记为已完成", Icons.Filled.Check) { contextMenuOpen = false; onComplete() }
-            DesktopMenuDivider()
-            DesktopMenuItem("排期到今天", Icons.Filled.DateRange) { contextMenuOpen = false; onScheduleToday() }
-            DesktopMenuItem("排期到明天 09:00", Icons.Filled.DateRange) { contextMenuOpen = false; onScheduleTomorrow() }
-            DesktopMenuItem("选择日期…", Icons.Filled.DateRange) { contextMenuOpen = false; onPickDate() }
-            DesktopMenuDivider()
-            DesktopMenuItem("高优先级", color = Pal.priorityHigh) { contextMenuOpen = false; onSetPriority(3L) }
-            DesktopMenuItem("中优先级", color = Pal.priorityMid) { contextMenuOpen = false; onSetPriority(2L) }
-            DesktopMenuItem("无优先级") { contextMenuOpen = false; onSetPriority(0L) }
-            if (noteLists.isNotEmpty()) {
+            if (allowTaskActions) {
+                DesktopMenuItem("标记为已完成", Icons.Filled.Check) { contextMenuOpen = false; onComplete() }
                 DesktopMenuDivider()
+                DesktopMenuItem("排期到今天", Icons.Filled.DateRange) { contextMenuOpen = false; onScheduleToday() }
+                DesktopMenuItem("排期到明天 09:00", Icons.Filled.DateRange) { contextMenuOpen = false; onScheduleTomorrow() }
+                DesktopMenuItem("选择日期…", Icons.Filled.DateRange) { contextMenuOpen = false; onPickDate() }
+                DesktopMenuDivider()
+                DesktopMenuItem("高优先级", color = Pal.priorityHigh) { contextMenuOpen = false; onSetPriority(3L) }
+                DesktopMenuItem("中优先级", color = Pal.priorityMid) { contextMenuOpen = false; onSetPriority(2L) }
+                DesktopMenuItem("无优先级") { contextMenuOpen = false; onSetPriority(0L) }
+            }
+            if (noteLists.isNotEmpty()) {
+                if (allowTaskActions) DesktopMenuDivider()
                 noteLists.forEach { l ->
                     DesktopMenuItem("归入记事「${l.name}」", icon = listIcon(l.icon)) {
                         contextMenuOpen = false

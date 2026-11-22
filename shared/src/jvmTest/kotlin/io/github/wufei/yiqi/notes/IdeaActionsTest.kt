@@ -52,7 +52,7 @@ class IdeaActionsTest {
             val idea = db.yiqi.notesQueries.selectAllNotes().executeAsList().single()
             assertEquals(1, IdeaActions.countUnifiedIdeas(db))
 
-            val doneTaskId = IdeaActions.completeIdeaNoteAsTask(db, idea, now + 5000, "done-task-1")
+            val doneTaskId = assertNotNull(IdeaActions.completeIdeaNoteAsTask(db, idea, now + 5000, "done-task-1"))
             val doneTask = db.yiqi.tasksQueries.selectTaskById(doneTaskId).executeAsOne()
             assertEquals("买咖啡豆", doneTask.title)
             assertEquals("选浅烘埃塞", doneTask.note)
@@ -79,7 +79,7 @@ class IdeaActionsTest {
             // 遗留 notes 想法一键排期
             db.yiqi.notesQueries.insertNote(null, "预约体检\n记得空腹", "", null, now, now, "legacy-idea-2", now)
             val idea = db.yiqi.notesQueries.selectAllNotes().executeAsList().single()
-            val newTaskId = IdeaActions.scheduleIdeaNoteToTask(db, idea, now + 2 * 86_400_000L, now + 2000, uuid = "sched-idea-2")
+            val newTaskId = assertNotNull(IdeaActions.scheduleIdeaNoteToTask(db, idea, now + 2 * 86_400_000L, now + 2000, uuid = "sched-idea-2"))
             val created = db.yiqi.tasksQueries.selectTaskById(newTaskId).executeAsOne()
             assertEquals("预约体检", created.title)
             assertEquals("记得空腹", created.note)

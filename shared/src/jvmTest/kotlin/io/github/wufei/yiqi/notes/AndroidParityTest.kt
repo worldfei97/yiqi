@@ -180,4 +180,88 @@ class AndroidParityTest {
         assertEquals(9 * 60, resized.startMinute)
         assertEquals(9 * 60 + 15, resized.endMinute)
     }
+
+    @Test
+    fun `带附件的想法拒绝转为待办不产生孤儿附件且无附件想法行为不变`() {
+        val db = memDb()
+        try {
+            // 1. 带音频附件的想法（语音速记）
+            val voiceNoteId = IdeaActions.createQuickIdea(
+                db = db,
+                rawText = "语音速记 14:00",
+                attachments = listOf(Triple("voice-1.m4a", "audio/mp4", 4096L)),
+                nowMillis = now,
+                uuid = "voice-idea-1",
+            )!!
+            val voiceNote = db.yiqi.notesQueries.selectAllNotes().executeAsList().single { it._id == voiceNoteId }
+            assertFalse(IdeaActions.canConvertNoteToTask(db, voiceNoteId))
+
+            assertNull(IdeaActions.completeIdeaNoteAsTask(db, voiceNote, now + 1000, "should-not-create-1"))
+            assertNull(IdeaActions.scheduleIdeaNoteToTask(db, voiceNote, now + 3600_000L, now + 2000, uuid = "should-not-create-2"))
+            assertNull(IdeaActions.promoteIdeaNotePriority(db, voiceNote, 3L, now + 3000, "should-not-create-3"))
+
+            // 确认：无新任务、原记事未被软删、附件仍指向原记事、无残留提醒
+            assertTrue(db.yiqi.tasksQueries.selectAllTasks().executeAsList().isEmpty())
+            val noteAfter = db.yiqi.notesQueries.selectAllNotes().executeAsList().single { it._id == voiceNoteId }
+            assertEquals(0L, noteAfter.deleted)
+            val attsAfter = db.yiqi.attachmentsQueries.selectForNote(voiceNoteId).executeAsList()
+            assertEquals(1, attsAfter.size)
+            assertEquals(voiceNoteId, attsAfter.single().note)
+            assertEquals(1, IdeaActions.countUnifiedIdeas(db))
+
+            // 2. 无附件的遗留记事想法：三个转换函数仍正常工作
+            db.yiqi.notesQueries.insertNote(null, "纯文字遗留想法1", "", null, now, now, "plain-idea-1", now)
+            db.yiqi.notesQueries.insertNote(null, "纯文字遗留想法2", "", null, now, now, "plain-idea-2", now)
+            db.yiqi.notesQueries.insertNote(null, "纯文字遗留想法3", "", null, now, now, "plain-idea-3", now)
+            val allNotes = db.yiqi.notesQueries.selectAllNotes().executeAsList()
+            val n1 = allNotes.single { it.uuid == "plain-idea-1" }
+            val n2 = allNotes.single { it.uuid == "plain-idea-2" }
+            val n3 = allNotes.single { it.uuid == "plain-idea-3" }
+            assertTrue(IdeaActions.canConvertNoteToTask(db, n1._id))
+
+            val doneTaskId = IdeaActions.completeIdeaNoteAsTask(db, n1, now + 4000, "ok-done")
+            val schedTaskId = IdeaActions.scheduleIdeaNoteToTask(db, n2, now + 7200_000L, now + 5000, uuid = "ok-sched")
+            val prioTaskId = IdeaActions.promoteIdeaNotePriority(db, n3, 2L, now + 6000, "ok-prio")
+            assertTrue(doneTaskId != null && schedTaskId != null && prioTaskId != null)
+            assertEquals(1L, db.yiqi.tasksQueries.selectTaskById(doneTaskId).executeAsOne().done)
+            assertEquals(now + 7200_000L, db.yiqi.tasksQueries.selectTaskById(schedTaskId).executeAsOne().due)
+            assertEquals(listOf(0), Reminds.load(db, schedTaskId))
+            assertEquals(2L, db.yiqi.tasksQueries.selectTaskById(prioTaskId).executeAsOne().priority)
+        } finally {
+            db.driver.close()
+        }
+    }
+
+    @Test
+    fun `带附件的想法归入记事清单保留原ID与全部附件`() {
+        val db = memDb()
+        try {
+            db.yiqi.listsQueries.insertList("灵感归档", 0xFF4778E8.toInt().toLong(), 0L, 2L, "list-archive", now)
+            val targetListId = db.yiqi.listsQueries.selectListIdByUuid("list-archive").executeAsOne()
+
+            val voiceNoteId = IdeaActions.createQuickIdea(
+                db = db,
+                rawText = "开会录音要点\n后续整理",
+                attachments = listOf(Triple("meeting.m4a", "audio/mp4", 8192L)),
+                nowMillis = now,
+                uuid = "voice-archive-1",
+            )!!
+            val voiceNote = db.yiqi.notesQueries.selectAllNotes().executeAsList().single { it._id == voiceNoteId }
+
+            IdeaActions.archiveIdeaNoteToNote(db, voiceNote, targetListId, now + 2000)
+
+            val archived = db.yiqi.notesQueries.selectAllNotes().executeAsList().single { it._id == voiceNoteId }
+            assertEquals(targetListId, archived.list_id)
+            assertEquals(0L, archived.deleted)
+            assertEquals(Markdown.FORMAT, archived.body_format)
+            assertEquals("开会录音要点", archived.title)
+            assertEquals("后续整理", archived.body)
+            val atts = db.yiqi.attachmentsQueries.selectForNote(voiceNoteId).executeAsList()
+            assertEquals(1, atts.size)
+            assertEquals("meeting.m4a", atts.single().path)
+            assertEquals(0, IdeaActions.countUnifiedIdeas(db))
+        } finally {
+            db.driver.close()
+        }
+    }
 }

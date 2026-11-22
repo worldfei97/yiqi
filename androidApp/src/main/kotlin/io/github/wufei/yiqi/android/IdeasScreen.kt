@@ -106,6 +106,8 @@ private sealed class UnifiedIdeaItem {
     abstract val stableKey: String
     abstract val displayTitle: String
     abstract val displaySubtitle: String
+    /** 仅无附件想法与无日期待办允许转成/操作待办（完成/排期/优先级）；带附件记事须避免转待办导致附件变孤儿。 */
+    abstract val canConvertToTask: Boolean
 
     data class TaskItem(
         val task: Tasks,
@@ -115,6 +117,7 @@ private sealed class UnifiedIdeaItem {
         override val stableKey: String get() = "idea-task-${task._id}"
         override val displayTitle: String get() = task.title
         override val displaySubtitle: String get() = task.note.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
+        override val canConvertToTask: Boolean get() = true
     }
 
     data class NoteItem(
@@ -133,6 +136,7 @@ private sealed class UnifiedIdeaItem {
                 val combined = listOf(note.title, note.body).filter { it.isNotBlank() }.joinToString("\n")
                 return combined.lineSequence().drop(1).firstOrNull { it.isNotBlank() }.orEmpty()
             }
+        override val canConvertToTask: Boolean get() = attachments.isEmpty()
     }
 }
 
@@ -216,11 +220,12 @@ fun IdeasScreen(
     }
 
     fun completeItem(item: UnifiedIdeaItem) {
+        if (!item.canConvertToTask) return
         playback.stop()
         val now = System.currentTimeMillis()
         when (item) {
             is UnifiedIdeaItem.TaskItem -> IdeaActions.completeNoDateTask(app.db, item.task._id, now)
-            is UnifiedIdeaItem.NoteItem -> IdeaActions.completeIdeaNoteAsTask(app.db, item.note, now)
+            is UnifiedIdeaItem.NoteItem -> IdeaActions.completeIdeaNoteAsTask(app.db, item.note, now) ?: return
         }
         Reminders.rescheduleAll(app)
         Toast.makeText(context, "已完成，已移入「待办 → 已完成」", Toast.LENGTH_SHORT).show()
@@ -228,11 +233,12 @@ fun IdeasScreen(
     }
 
     fun scheduleItem(item: UnifiedIdeaItem, dueMillis: Long, label: String) {
+        if (!item.canConvertToTask) return
         playback.stop()
         val now = System.currentTimeMillis()
         when (item) {
             is UnifiedIdeaItem.TaskItem -> IdeaActions.scheduleNoDateTask(app.db, item.task._id, dueMillis, now)
-            is UnifiedIdeaItem.NoteItem -> IdeaActions.scheduleIdeaNoteToTask(app.db, item.note, dueMillis, now)
+            is UnifiedIdeaItem.NoteItem -> IdeaActions.scheduleIdeaNoteToTask(app.db, item.note, dueMillis, now) ?: return
         }
         Reminders.rescheduleAll(app)
         Toast.makeText(context, "已排期到$label，并设置准时提醒", Toast.LENGTH_SHORT).show()
@@ -240,6 +246,7 @@ fun IdeasScreen(
     }
 
     fun setItemPriority(item: UnifiedIdeaItem, priority: Long) {
+        if (!item.canConvertToTask) return
         val now = System.currentTimeMillis()
         when (item) {
             is UnifiedIdeaItem.TaskItem -> {
@@ -247,9 +254,7 @@ fun IdeasScreen(
                 app.db.yiqi.tasksQueries.updateOneOff(t.title, t.note, priority, t.due, t.end, t.list_id, now, t._id)
             }
             is UnifiedIdeaItem.NoteItem -> {
-                if (item.attachments.isEmpty()) {
-                    IdeaActions.promoteIdeaNotePriority(app.db, item.note, priority, now)
-                }
+                IdeaActions.promoteIdeaNotePriority(app.db, item.note, priority, now) ?: return
             }
         }
         onBump()
@@ -333,9 +338,7 @@ fun IdeasScreen(
                             onScheduleTomorrow = { scheduleItem(item, tomorrowQuickDueMillis(), "明天") },
                             onPickDate = { scheduleDateFor = item },
                             onArchive = { archiveFor = item },
-                            onPickPriority = if (item is UnifiedIdeaItem.TaskItem || (item is UnifiedIdeaItem.NoteItem && item.attachments.isEmpty())) {
-                                { priorityFor = item }
-                            } else null,
+                            onPickPriority = { priorityFor = item },
                             onOpen = {
                                 playback.stop()
                                 when (item) {
@@ -666,7 +669,7 @@ private fun UnifiedIdeaCard(
     onScheduleTomorrow: () -> Unit,
     onPickDate: () -> Unit,
     onArchive: () -> Unit,
-    onPickPriority: (() -> Unit)?,
+    onPickPriority: () -> Unit,
     onOpen: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -676,6 +679,7 @@ private fun UnifiedIdeaCard(
         if (value == SwipeToDismissBoxValue.EndToStart) currentOnDelete()
         false
     })
+    val allowTaskActions = item.canConvertToTask
     val priority = (item as? UnifiedIdeaItem.TaskItem)?.task?.priority ?: 0L
     val subProgress = (item as? UnifiedIdeaItem.TaskItem)?.subProgress
     val attachments = (item as? UnifiedIdeaItem.NoteItem)?.attachments.orEmpty()
@@ -713,17 +717,19 @@ private fun UnifiedIdeaCard(
             ) {
                 Column(Modifier.padding(14.dp)) {
                     Row(verticalAlignment = Alignment.Top, modifier = Modifier.fillMaxWidth()) {
-                        Box(
-                            modifier = Modifier.padding(top = 2.dp)
-                                .size(22.dp)
-                                .border(
-                                    if (priority == 3L) 2.5.dp else 1.8.dp,
-                                    Pal.priorityRing(priority, dark),
-                                    CircleShape,
-                                )
-                                .clickable(onClick = onComplete),
-                        )
-                        Spacer(Modifier.width(12.dp))
+                        if (allowTaskActions) {
+                            Box(
+                                modifier = Modifier.padding(top = 2.dp)
+                                    .size(22.dp)
+                                    .border(
+                                        if (priority == 3L) 2.5.dp else 1.8.dp,
+                                        Pal.priorityRing(priority, dark),
+                                        CircleShape,
+                                    )
+                                    .clickable(onClick = onComplete),
+                            )
+                            Spacer(Modifier.width(12.dp))
+                        }
                         Column(Modifier.weight(1f)) {
                             val showTitle = audio == null || !(item as UnifiedIdeaItem.NoteItem).note.title.startsWith("语音速记")
                             if (showTitle) {
@@ -796,13 +802,15 @@ private fun UnifiedIdeaCard(
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth().padding(start = 34.dp),
+                        modifier = Modifier.fillMaxWidth().padding(start = if (allowTaskActions) 34.dp else 0.dp),
                     ) {
-                        IdeaQuickChip("今天", onClick = onScheduleToday)
-                        IdeaQuickChip("明天", onClick = onScheduleTomorrow)
-                        IdeaQuickChip("选日期", onClick = onPickDate)
+                        if (allowTaskActions) {
+                            IdeaQuickChip("今天", onClick = onScheduleToday)
+                            IdeaQuickChip("明天", onClick = onScheduleTomorrow)
+                            IdeaQuickChip("选日期", onClick = onPickDate)
+                        }
                         IdeaQuickChip("归入记事", onClick = onArchive)
-                        if (onPickPriority != null) {
+                        if (allowTaskActions) {
                             IdeaQuickChip(
                                 label = when (priority) {
                                     3L -> "优先级:高"

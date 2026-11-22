@@ -69,18 +69,29 @@ object IdeaActions {
         }
     }
 
+    /**
+     * 检查记事型想法是否允许转换为待办：`tasks` 表不承载附件，
+     * 只要 `attachments` 表中仍存在关联该记事的记录就必须拒绝转换，防止软删原记事导致附件变孤儿。
+     */
+    fun canConvertNoteToTask(db: Db, noteId: Long): Boolean =
+        db.yiqi.attachmentsQueries.selectForNote(noteId).executeAsList().isEmpty()
+
     /** 勾选完成无日期待办：标记为已完成，移入「待办 → 已完成」。 */
     fun completeNoDateTask(db: Db, taskId: Long, nowMillis: Long) {
         db.yiqi.tasksQueries.markCompleted(nowMillis, nowMillis, taskId)
     }
 
-    /** 勾选完成 `notes(list_id=null)` 想法：在事务内创建已完成待办并软删原想法记录。 */
+    /**
+     * 勾选完成 `notes(list_id=null)` 想法：在事务内创建已完成待办并软删原想法记录。
+     * 若原想法存在任意附件（如语音/图片/文件），拒绝转换并返回 `null`（不新建待办、不软删记事、不改数据）。
+     */
     fun completeIdeaNoteAsTask(
         db: Db,
         idea: Notes,
         nowMillis: Long,
         uuid: String = UUID.randomUUID().toString(),
-    ): Long {
+    ): Long? {
+        if (!canConvertNoteToTask(db, idea._id)) return null
         val (title, noteBody) = MarkdownEditorLogic.splitIdeaToMarkdownNote(idea.title, idea.body)
         val effectiveTitle = title.ifBlank { "（无标题想法）" }
         var taskId = -1L
@@ -103,7 +114,10 @@ object IdeaActions {
         }
     }
 
-    /** 给 `notes(list_id=null)` 想法一键排期：事务内转为带日期与准时提醒的待办，并软删原想法。 */
+    /**
+     * 给 `notes(list_id=null)` 想法一键排期：事务内转为带日期与准时提醒的待办，并软删原想法。
+     * 若原想法存在任意附件，拒绝转换并返回 `null`（不新建待办、不软删记事、不写提醒）。
+     */
     fun scheduleIdeaNoteToTask(
         db: Db,
         idea: Notes,
@@ -111,7 +125,8 @@ object IdeaActions {
         nowMillis: Long,
         priority: Long = 0L,
         uuid: String = UUID.randomUUID().toString(),
-    ): Long {
+    ): Long? {
+        if (!canConvertNoteToTask(db, idea._id)) return null
         val (title, noteBody) = MarkdownEditorLogic.splitIdeaToMarkdownNote(idea.title, idea.body)
         val effectiveTitle = title.ifBlank { "（无标题想法）" }
         var taskId = -1L
@@ -124,14 +139,18 @@ object IdeaActions {
         return taskId
     }
 
-    /** 将 `notes(list_id=null)` 想法转为无日期待办并设置优先级（用于右键设置优先级）。 */
+    /**
+     * 将 `notes(list_id=null)` 想法转为无日期待办并设置优先级。
+     * 若原想法存在任意附件，拒绝转换并返回 `null`（不新建待办、不软删记事）。
+     */
     fun promoteIdeaNotePriority(
         db: Db,
         idea: Notes,
         priority: Long,
         nowMillis: Long,
         uuid: String = UUID.randomUUID().toString(),
-    ): Long {
+    ): Long? {
+        if (!canConvertNoteToTask(db, idea._id)) return null
         val (title, noteBody) = MarkdownEditorLogic.splitIdeaToMarkdownNote(idea.title, idea.body)
         val effectiveTitle = title.ifBlank { "（无标题想法）" }
         var taskId = -1L
