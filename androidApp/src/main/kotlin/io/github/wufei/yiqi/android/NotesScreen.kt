@@ -42,11 +42,14 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DrawerState
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -97,6 +100,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.github.wufei.yiqi.db.Attachments
 import io.github.wufei.yiqi.db.Notes
+import io.github.wufei.yiqi.notes.NoteUtils
 import kotlinx.coroutines.launch
 import kotlinx.datetime.number
 import java.io.File
@@ -113,6 +117,7 @@ fun NotesScreen(
     dataVersion: Int,
     drawerState: DrawerState,
     onBump: () -> Unit,
+    onOpenGlobalSearch: () -> Unit,
     onEdit: (Long) -> Unit,
 ) {
     val app = LocalContext.current.app
@@ -124,23 +129,20 @@ fun NotesScreen(
         playback.stop()
         onEdit(id)
     }
-    var searchOpen by remember(listId) { mutableStateOf(false) }
-    var query by remember(listId) { mutableStateOf("") }
-    // 记事 tab 只呈现已归清单的记事（未归类记事属于想法域，不在这里出现）
-    val allNotes = remember(dataVersion, listId) {
-        app.db.yiqi.notesQueries.selectAllNotes().executeAsList()
+    var sortMode by remember { mutableStateOf(app.prefs.getString("note_sort", NoteUtils.SORT_UPDATED) ?: NoteUtils.SORT_UPDATED) }
+    var showSortMenu by remember { mutableStateOf(false) }
+    // 记事 tab 只呈现已归清单的记事，按置顶优先 + 所选排序规则排列
+    val notes = remember(dataVersion, listId, sortMode) {
+        val raw = app.db.yiqi.notesQueries.selectAllNotes().executeAsList()
             .filter { it.deleted == 0L && it.list_id != null && (listId == null || it.list_id == listId) }
-    }
-    val notes = remember(allNotes, query) {
-        if (query.isBlank()) allNotes
-        else allNotes.filter { it.title.contains(query, true) || it.body.contains(query, true) }
+        NoteUtils.sortNotes(raw, sortMode)
     }
     val atts = remember(dataVersion) {
         app.db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList().groupBy { it.note }
     }
-    val dissolve = LocalDissolveController.current
-    // 左滑删除的确认对象；与想法页同构：滑到底弹确认框，软删进回收站
     var deleteFor by remember { mutableStateOf<Notes?>(null) }
+    var menuFor by remember { mutableStateOf<Notes?>(null) }
+    var exportFor by remember { mutableStateOf<Notes?>(null) }
     var imagePreview by remember(listId) { mutableStateOf<Pair<Long, Int>?>(null) }
     var videoPreview by remember(listId) { mutableStateOf<Pair<Long, File>?>(null) }
     Scaffold(
@@ -160,32 +162,46 @@ fun NotesScreen(
                 navigationIcon = {
                     IconButton(onClick = { scope.launch { drawerState.open() } }) { Icon(Icons.Filled.Menu, "打开导航抽屉") }
                 },
-                title = { Text(if (searchOpen) "搜索" else listName, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = { Text(listName, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 actions = {
-                    IconButton(onClick = { searchOpen = !searchOpen; if (!searchOpen) query = "" }) {
-                        Icon(if (searchOpen) Icons.Filled.Close else Icons.Filled.Search, "搜索")
+                    Box {
+                        val sortShort = when (sortMode) {
+                            NoteUtils.SORT_CREATED -> "创建"
+                            NoteUtils.SORT_TITLE -> "标题"
+                            else -> "更新"
+                        }
+                        TextButton(
+                            onClick = { showSortMenu = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) { Text("排序:$sortShort", fontSize = 13.sp, maxLines = 1, softWrap = false) }
+                        DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                            listOf(
+                                NoteUtils.SORT_UPDATED to "按更新时间",
+                                NoteUtils.SORT_CREATED to "按创建时间",
+                                NoteUtils.SORT_TITLE to "按标题",
+                            ).forEach { (k, label) ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (sortMode == k) "✓ $label" else label,
+                                            fontWeight = if (sortMode == k) FontWeight.SemiBold else FontWeight.Normal,
+                                        )
+                                    },
+                                    onClick = {
+                                        sortMode = k
+                                        app.prefs.edit().putString("note_sort", k).apply()
+                                        showSortMenu = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    IconButton(onClick = onOpenGlobalSearch) {
+                        Icon(Icons.Filled.Search, "全局搜索")
                     }
                 },
             )
-            if (searchOpen) {
-                OutlinedTextField(
-                    value = query, onValueChange = { query = it },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(24.dp),
-                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.surface,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                    ),
-                    placeholder = { Text("输入关键词开始搜索") }, singleLine = true,
-                    trailingIcon = {
-                        if (query.isNotEmpty()) {
-                            IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "清空搜索") }
-                        }
-                    },
-                )
-            }
             if (notes.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -220,19 +236,70 @@ fun NotesScreen(
                         onOpenImage = { imagePreview = n._id to it },
                         onOpen = { openNote(n._id) },
                         onDelete = { deleteFor = n },
-                        onLongDelete = {
-                            playback.stop()
-                            val commit = {
-                                app.db.yiqi.notesQueries.softDeleteNote(System.currentTimeMillis(), System.currentTimeMillis(), n._id)
-                                onBump()
-                            }
-                            if (dissolve != null) dissolve.trigger("note-${n._id}", DissolvePreset.SHATTER, commit) else commit()
-                        },
+                        onLongMenu = { menuFor = n },
                     )
                 }
             }
             }
         }
+    }
+
+    menuFor?.let { n ->
+        val pinned = n.pin != 0L
+        AlertDialog(
+            onDismissRequest = { menuFor = null },
+            title = { Text(n.title.ifBlank { "记事操作" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                menuFor = null
+                                val nextPin = if (pinned) 0L else 1L
+                                app.db.yiqi.notesQueries.setNotePin(nextPin, System.currentTimeMillis(), n._id)
+                                onBump()
+                            }
+                            .padding(horizontal = 8.dp, vertical = 12.dp),
+                    ) {
+                        Icon(IcPushPin, null, Modifier.size(20.dp), tint = if (pinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.width(12.dp))
+                        Text(if (pinned) "取消置顶" else "置顶记事", fontSize = 15.sp)
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                menuFor = null
+                                exportFor = n
+                            }
+                            .padding(horizontal = 8.dp, vertical = 12.dp),
+                    ) {
+                        Icon(Icons.Filled.Share, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.width(12.dp))
+                        Text("导出为 .md 文件", fontSize = 15.sp)
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                menuFor = null
+                                deleteFor = n
+                            }
+                            .padding(horizontal = 8.dp, vertical = 12.dp),
+                    ) {
+                        Icon(Icons.Filled.Delete, null, Modifier.size(20.dp), tint = Pal.danger)
+                        Spacer(Modifier.width(12.dp))
+                        Text("删除记事", fontSize = 15.sp, color = Pal.danger)
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { menuFor = null }) { Text("取消") } },
+        )
+    }
+    exportFor?.let { n ->
+        NoteExportDialog(title = n.title, body = n.body, onDismiss = { exportFor = null })
     }
 
     deleteFor?.let { DeleteNoteDialog(it, onBump = { playback.stop(); onBump() }, onDismiss = { deleteFor = null }) }
@@ -311,8 +378,9 @@ private fun NoteCard(
     onOpenImage: (Int) -> Unit,
     onOpen: () -> Unit,
     onDelete: () -> Unit,
-    onLongDelete: () -> Unit,
+    onLongMenu: () -> Unit,
 ) {
+    val isPinned = n.pin != 0L
     // SwipeToDismissBox 的 confirmValueChange 只在创建时捕获一次，读最新回调防数据刷新后拿到陈旧条目
     val currentOnDelete by rememberUpdatedState(onDelete)
     @Suppress("DEPRECATION")
@@ -339,12 +407,25 @@ private fun NoteCard(
             modifier = Modifier.fillMaxWidth()
                 .dissolvable("note-${n._id}")
                 .clip(RoundedCornerShape(20.dp))
-                .combinedClickable(onClick = onOpen, onLongClick = onLongDelete),
+                .combinedClickable(onClick = onOpen, onLongClick = onLongMenu),
             shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = Pal.softCardBorder(MaterialTheme.colorScheme),
+            border = if (isPinned) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)) else Pal.softCardBorder(MaterialTheme.colorScheme),
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                if (isPinned) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(bottom = 6.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Icon(IcPushPin, "已置顶", modifier = Modifier.size(11.dp), tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(3.dp))
+                        Text("置顶", fontSize = 10.5.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
                 if (n.title.isNotBlank()) Text(
                     n.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium,
                 )

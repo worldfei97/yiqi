@@ -47,6 +47,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.wufei.yiqi.core.Reminds
+import io.github.wufei.yiqi.core.TimelineDragMath
 import io.github.wufei.yiqi.db.Tasks
 import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.LocalDate
@@ -68,8 +70,36 @@ fun CalendarScreen(dataVersion: Int, onBump: () -> Unit, onEdit: (Long, Long?) -
     var mode by remember { mutableIntStateOf(0) } // 0 月 1 周 2 日
 
     val tasks = remember(dataVersion) { app.db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L } }
+    val subCountsByTask = remember(dataVersion) {
+        app.db.yiqi.subsQueries.selectAllSubs().executeAsList()
+            .groupBy { it.task }
+            .mapValues { (_, list) -> list.count { it.done != 0L } to list.size }
+    }
     val byDay = remember(tasks) {
         tasks.filter { it.due != null }.groupBy { Ui.local(it.due!!).date }
+    }
+
+    fun commitTimelineReschedule(task: Tasks, day: LocalDate, newStartMin: Int, newEndMin: Int?) {
+        val clampedStart = newStartMin.coerceIn(0, TimelineDragMath.MAX_START_MINUTE)
+        val newDue = day.atTime(clampedStart / 60, clampedStart % 60).toInstant(Ui.zone).toEpochMilliseconds()
+        val newEnd = newEndMin?.let { endMin ->
+            val clampedEnd = endMin.coerceIn(clampedStart + TimelineDragMath.STEP_MINUTES, TimelineDragMath.DAY_MINUTES)
+            if (clampedEnd >= TimelineDragMath.DAY_MINUTES) {
+                day.plus(DatePeriod(days = 1)).atStartOfDayIn(Ui.zone).toEpochMilliseconds()
+            } else {
+                day.atTime(clampedEnd / 60, clampedEnd % 60).toInstant(Ui.zone).toEpochMilliseconds()
+            }
+        }
+        if (newDue == task.due && newEnd == task.end) return
+        val now = System.currentTimeMillis()
+        app.db.yiqi.transaction {
+            app.db.yiqi.tasksQueries.setTaskDue(newDue, newEnd, now, task._id)
+            if (Reminds.load(app.db, task._id).isEmpty()) {
+                Reminds.replace(app.db, task._id, listOf(0))
+            }
+        }
+        Reminders.rescheduleAll(app)
+        onBump()
     }
 
     fun dotColor(t: Tasks) = if (t.done != 0L) Pal.priorityNone else Pal.priority(t.priority)
@@ -232,6 +262,23 @@ fun CalendarScreen(dataVersion: Int, onBump: () -> Unit, onEdit: (Long, Long?) -
                         Box(Modifier.size(10.dp).background(dotColor(t), CircleShape))
                         Spacer(Modifier.width(12.dp))
                         Text(t.title, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        val subProgress = subCountsByTask[t._id]
+                        if (subProgress != null && subProgress.second > 0) {
+                            Spacer(Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    "${subProgress.first}/${subProgress.second}",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                         Spacer(Modifier.width(8.dp))
                         Box(
                             modifier = Modifier
@@ -265,12 +312,22 @@ fun CalendarScreen(dataVersion: Int, onBump: () -> Unit, onEdit: (Long, Long?) -
         }
         if (mode == 1) {
             WeekView(
-                selected.minus(DatePeriod(days = selected.dayOfWeek.ordinal)), byDay,
+                weekStart = selected.minus(DatePeriod(days = selected.dayOfWeek.ordinal)),
+                tasksByDay = byDay,
+                subCountsByTask = subCountsByTask,
                 onSelectDay = { selected = it; mode = 2 },
-            ) { onEdit(it, null) }
+                onReschedule = ::commitTimelineReschedule,
+                onEdit = { onEdit(it, null) },
+            )
         }
         if (mode == 2) {
-            DayView(byDay[selected].orEmpty()) { onEdit(it, null) }
+            DayView(
+                day = selected,
+                dayTasks = byDay[selected].orEmpty(),
+                subCountsByTask = subCountsByTask,
+                onReschedule = ::commitTimelineReschedule,
+                onEdit = { onEdit(it, null) },
+            )
         }
     }
 }

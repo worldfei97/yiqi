@@ -85,6 +85,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import io.github.wufei.yiqi.core.Recurrence
 import io.github.wufei.yiqi.core.TaskGrouper
+import io.github.wufei.yiqi.notes.IdeaActions
 import java.util.UUID
 
 /** 三个标签页共用抽屉。清单区可滚动，新建清单和设置固定在底部。 */
@@ -181,11 +182,15 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
     var editorPrefillDue by remember { mutableStateOf<Long?>(null) }
     var noteId by remember { mutableStateOf<Long?>(null) } // -1 = 新建
     var notePrefillListId by remember { mutableStateOf<Long?>(null) }
+    var openIdeaNoteId by remember { mutableStateOf<Long?>(null) }
+    var showGlobalSearch by remember { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showTrash by rememberSaveable { mutableStateOf(false) }
     var showNewList by remember { mutableStateOf(false) }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+
+    if (listKey == "nodate") listKey = "today"
 
     LaunchedEffect(openTasksSignal) {
         if (openTasksSignal > 0) {
@@ -200,15 +205,16 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
             noteListId = key.removePrefix("note:").toLongOrNull()
             tab = 2
         } else {
-            listKey = key
+            listKey = if (key == "nodate") "today" else key
             tab = 1
         }
         showSettings = false
         showTrash = false
     }
 
-    BackHandler(enabled = editorTaskId != null || noteId != null || showTrash || showSettings || drawerState.isOpen) {
+    BackHandler(enabled = showGlobalSearch || editorTaskId != null || noteId != null || showTrash || showSettings || drawerState.isOpen) {
         when {
+            showGlobalSearch -> showGlobalSearch = false
             editorTaskId != null || noteId != null -> {
                 editorTaskId = null
                 noteId = null
@@ -228,9 +234,9 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
     val noteSorted = lists.filter { it.default_kind == 2L && it.uuid != UNFILED_LIST_UUID }
         .sortedWith(compareByDescending<io.github.wufei.yiqi.db.Lists> { it.pin }.thenBy { it.sort })
     val unfiledId = remember(dataVersion) { app.unfiledListId() }
-    // 想法角标：未消化的想法数（未归类记事）
+    // 想法角标：与桌面端一致，统一统计未完成无日期待办 + 未归类记事
     val ideaCount = remember(dataVersion) {
-        app.db.yiqi.notesQueries.selectAllNotes().executeAsList().count { it.deleted == 0L && it.list_id == null }
+        IdeaActions.countUnifiedIdeas(app.db)
     }
     var menuList by remember { mutableStateOf<io.github.wufei.yiqi.db.Lists?>(null) }
     var reorderingNoteLists by remember { mutableStateOf(false) }
@@ -284,7 +290,6 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
                         Triple("today", "今天", IcToday),
                         Triple("week", "最近7天", IcWeek7),
                         Triple("plan", "计划", IcPlan),
-                        Triple("nodate", "无日期", IcInbox),
                         Triple("done", "已完成", IcDone),
                     ).forEach { (key, name, ic) ->
                         val active = listKey == key && !showSettings && !showTrash && tab == 1
@@ -404,13 +409,24 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
                         "settings" -> SettingsScreen(dark, dataVersion, onBump = bump, onOpenTrash = { showSettings = false; showTrash = true }, onClose = { showSettings = false })
                         "trash" -> TrashScreen(dataVersion, onBump = bump, onClose = { showTrash = false; showSettings = true })
                         "tab:0" -> IdeasScreen(
-                            dataVersion, drawerState, focusSignal,
+                            dark = dark,
+                            dataVersion = dataVersion,
+                            drawerState = drawerState,
+                            focusSignal = focusSignal,
+                            openIdeaNoteId = openIdeaNoteId,
+                            onConsumedOpenIdeaNote = { openIdeaNoteId = null },
+                            onOpenTask = { id -> editorTaskId = id; editorPrefillDue = null },
+                            onOpenGlobalSearch = { showGlobalSearch = true },
                             onBump = bump,
                         )
                         "tab:1" -> TasksScreen(
-                            dark, listKey, dataVersion, drawerState,
+                            dark = dark,
+                            listKey = listKey,
+                            dataVersion = dataVersion,
+                            drawerState = drawerState,
                             onBump = bump,
                             onOpenList = { open(it) },
+                            onOpenGlobalSearch = { showGlobalSearch = true },
                             onEdit = { id, prefill, plist -> editorTaskId = id; editorPrefillDue = prefill },
                         )
                         else -> {
@@ -421,6 +437,7 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
                                 dataVersion = dataVersion,
                                 drawerState = drawerState,
                                 onBump = bump,
+                                onOpenGlobalSearch = { showGlobalSearch = true },
                                 onEdit = { id ->
                                     notePrefillListId = noteListId
                                     noteId = id
@@ -445,6 +462,39 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
     }
     if (noteId != null) {
         NoteEditorSheet(noteId!!.takeIf { it > 0 }, notePrefillListId, dark, dataVersion, bump) { noteId = null }
+    }
+    if (showGlobalSearch) {
+        GlobalSearchDialog(
+            dataVersion = dataVersion,
+            onOpenIdeaTask = { id ->
+                showSettings = false
+                showTrash = false
+                tab = 0
+                editorTaskId = id
+                editorPrefillDue = null
+            },
+            onOpenIdeaNote = { id ->
+                showSettings = false
+                showTrash = false
+                tab = 0
+                openIdeaNoteId = id
+            },
+            onOpenTask = { id ->
+                showSettings = false
+                showTrash = false
+                tab = 1
+                editorTaskId = id
+                editorPrefillDue = null
+            },
+            onOpenNote = { id ->
+                showSettings = false
+                showTrash = false
+                tab = 2
+                notePrefillListId = noteListId
+                noteId = id
+            },
+            onClose = { showGlobalSearch = false },
+        )
     }
     if (showNewList) {
         NewListDialog(dark, onCreated = { id ->

@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -120,13 +121,16 @@ fun NoteEditorSheet(
     val existing = remember(noteId, dataVersion) {
         noteId?.let { app.db.yiqi.notesQueries.selectAllNotes().executeAsList().firstOrNull { n -> n._id == it } }
     }
-    var title by remember(existing) { mutableStateOf(existing?.title ?: "") }
-    var body by remember(existing) { mutableStateOf(existing?.body ?: "") }
-    var reading by remember(noteId) { mutableStateOf(existing?.body_format == Markdown.FORMAT) }
+    var title by remember(existing?._id) { mutableStateOf(existing?.title ?: "") }
+    var body by remember(existing?._id) { mutableStateOf(existing?.body ?: "") }
+    var bodyFormat by remember(existing?._id) { mutableStateOf(existing?.body_format ?: Markdown.FORMAT) }
+    var reading by remember(noteId) { mutableStateOf(existing != null && existing.body_format == Markdown.FORMAT) }
+    var pinned by remember(existing?._id, dataVersion) { mutableStateOf((existing?.pin ?: 0L) != 0L) }
     // 清单归属：新建默认未分类（记事域入口）；想法转记事时同样落到这里，保存即离开想法域
-    var listId: Long by remember(existing) { mutableStateOf(existing?.list_id ?: prefillListId ?: app.unfiledListId()) }
+    var listId: Long by remember(existing?._id) { mutableStateOf(existing?.list_id ?: prefillListId ?: app.unfiledListId()) }
     var showListPick by remember { mutableStateOf(false) }
     var showNewList by remember { mutableStateOf(false) }
+    var showExportDialog by remember { mutableStateOf(false) }
     var recordHint by remember(noteId) { mutableStateOf("") }
     val titleFocus = remember { FocusRequester() }
     val bodyFocus = remember { FocusRequester() }
@@ -193,12 +197,16 @@ fun NoteEditorSheet(
         app.db.yiqi.transaction {
             if (existing != null) {
                 app.db.yiqi.notesQueries.updateNote(title.trim(), body, now, now, existing._id)
+                if (bodyFormat != existing.body_format) {
+                    app.db.yiqi.notesQueries.setNoteFormat(bodyFormat, now, existing._id)
+                }
                 if (listId != existing.list_id) {
                     app.db.yiqi.notesQueries.setNoteList(listId, now, existing._id)
                 }
             } else {
                 app.db.yiqi.notesQueries.insertNote(listId, title.trim(), body, null, now, now, newNoteUuid, now)
                 val newId = app.db.yiqi.notesQueries.selectNoteIdByUuid(newNoteUuid).executeAsOne()
+                app.db.yiqi.notesQueries.setNoteFormat(bodyFormat, now, newId)
                 staged.forEachIndexed { i, attachment ->
                     val file = File(app.mediaDir, attachment.name)
                     app.db.yiqi.attachmentsQueries.insertAttachment(newId, attachment.name, attachment.mime, file.length(), attachment.duration, i.toLong())
@@ -326,8 +334,9 @@ fun NoteEditorSheet(
     var recordingPage by remember(noteId) { mutableStateOf(0) }
     val displayedRecordingPage = recordingPage.coerceAtMost(lastRecordingPage)
     var recordingToDelete by remember(noteId) { mutableStateOf<Int?>(null) }
-    val canSave = title.isNotBlank() || body.isNotBlank() || attachments.isNotEmpty() || staged.isNotEmpty() || recording
+    val canSave = title.isNotBlank() || body.isNotBlank() || attachments.isEmpty().not() || staged.isNotEmpty() || recording
     val hasDraft = title != existing?.title.orEmpty() || body != existing?.body.orEmpty() ||
+        bodyFormat != (existing?.body_format ?: Markdown.FORMAT) ||
         (existing != null && listId != existing.list_id) || staged.isNotEmpty() || recording
     val currentHasDraft by rememberUpdatedState(hasDraft)
     var confirmExit by remember(noteId) { mutableStateOf(false) }
@@ -366,6 +375,69 @@ fun NoteEditorSheet(
         }
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
             EditorHeading(if (existing == null) "新建记事" else "编辑记事")
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            ) {
+                if (bodyFormat == Markdown.FORMAT) {
+                    TextButton(
+                        onClick = { reading = false },
+                        enabled = reading,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) { Text("编辑", fontSize = 13.sp) }
+                    TextButton(
+                        onClick = { reading = true },
+                        enabled = !reading,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) { Text("阅读", fontSize = 13.sp) }
+                }
+                TextButton(
+                    onClick = {
+                        if (bodyFormat == Markdown.FORMAT) {
+                            bodyFormat = Markdown.PLAIN_FORMAT
+                            reading = false
+                        } else {
+                            bodyFormat = Markdown.FORMAT
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        if (bodyFormat == Markdown.FORMAT) "Markdown · 切纯文本" else "纯文本 · 转 Markdown",
+                        fontSize = 12.5.sp,
+                    )
+                }
+                if (existing != null) {
+                    TextButton(
+                        onClick = {
+                            val nextPin = if (pinned) 0L else 1L
+                            app.db.yiqi.notesQueries.setNotePin(nextPin, System.currentTimeMillis(), existing._id)
+                            pinned = !pinned
+                            onBump()
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Icon(
+                            IcPushPin,
+                            null,
+                            Modifier.size(14.dp),
+                            tint = if (pinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(if (pinned) "已置顶" else "置顶", fontSize = 12.5.sp)
+                    }
+                }
+                TextButton(
+                    enabled = title.isNotBlank() || body.isNotBlank(),
+                    onClick = { showExportDialog = true },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Icon(Icons.Filled.Share, null, Modifier.size(14.dp))
+                    Spacer(Modifier.width(3.dp))
+                    Text("导出 .md", fontSize = 12.5.sp)
+                }
+            }
             Column(
                 Modifier.weight(1f, fill = false)
                     .nestedScroll(consumeSheetScroll)
@@ -381,14 +453,22 @@ fun NoteEditorSheet(
                     keyboardActions = KeyboardActions(onNext = { bodyFocus.requestFocus() }),
                 )
                 Spacer(Modifier.height(12.dp))
-                if (existing?.body_format == Markdown.FORMAT) {
-                    Row {
-                        TextButton(onClick = { reading = false }, enabled = reading) { Text("编辑源码") }
-                        TextButton(onClick = { reading = true }, enabled = !reading) { Text("阅读") }
-                    }
-                }
-                if (reading) {
-                    MarkdownBody(body) { path ->
+                if (reading && bodyFormat == Markdown.FORMAT) {
+                    MarkdownBody(
+                        source = body,
+                        onToggleChecklist = { lineIdx ->
+                            val nextBody = Markdown.toggleChecklistLine(body, lineIdx)
+                            if (nextBody != body) {
+                                val hadDraftBefore = hasDraft
+                                body = nextBody
+                                if (existing != null && !hadDraftBefore) {
+                                    val now = System.currentTimeMillis()
+                                    app.db.yiqi.notesQueries.updateNote(existing.title, nextBody, now, now, existing._id)
+                                    onBump()
+                                }
+                            }
+                        },
+                    ) { path ->
                         val index = savedImages.indexOfFirst { it.path == path }
                         if (index >= 0) {
                             NoteImageThumbnails(
@@ -401,7 +481,7 @@ fun NoteEditorSheet(
                     body, { body = it },
                     modifier = Modifier.fillMaxWidth().focusRequester(bodyFocus),
                     shape = RoundedCornerShape(12.dp),
-                    label = { Text("正文") },
+                    label = { Text(if (bodyFormat == Markdown.FORMAT) "正文 (Markdown)" else "正文") },
                     minLines = 4,
                 )
                 Spacer(Modifier.height(4.dp))
@@ -677,11 +757,25 @@ fun NoteEditorSheet(
             onDelete = {
                 if (imageFiles.size == 1) imagePreview = null
                 if (it < savedImages.size) {
-                    app.deleteNoteAttachment(savedImages[it])
+                    val target = savedImages[it]
+                    if (bodyFormat == Markdown.FORMAT) {
+                        val cleaned = Markdown.removeAttachmentReferences(body, target.path)
+                        if (cleaned != body) {
+                            body = cleaned
+                            if (existing != null) {
+                                val now = System.currentTimeMillis()
+                                app.db.yiqi.notesQueries.updateNote(title.trim(), cleaned, now, now, existing._id)
+                            }
+                        }
+                    }
+                    app.deleteNoteAttachment(target)
                     refreshAttachments()
                     onBump()
                 } else {
                     val image = stagedImages[it - savedImages.size]
+                    if (bodyFormat == Markdown.FORMAT) {
+                        body = Markdown.removeAttachmentReferences(body, image.name)
+                    }
                     File(app.mediaDir, image.name).delete()
                     staged = staged - image
                 }
@@ -733,6 +827,9 @@ fun NoteEditorSheet(
             },
             onDismiss = { showNewList = false },
         )
+    }
+    if (showExportDialog) {
+        NoteExportDialog(title = title, body = body, onDismiss = { showExportDialog = false })
     }
 }
 

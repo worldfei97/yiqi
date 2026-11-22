@@ -16,11 +16,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -30,10 +37,12 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimeInput
@@ -53,29 +62,32 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.wufei.yiqi.core.QuickAdd
+import io.github.wufei.yiqi.core.Recurrence
 import io.github.wufei.yiqi.core.Reminds
 import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.LocalDate
-import kotlinx.datetime.LocalTime
-import kotlinx.datetime.TimeZone
-import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.atTime
 import kotlinx.datetime.plus
 import kotlinx.datetime.toInstant
-import kotlinx.datetime.toLocalDateTime
 import java.util.UUID
 
+private data class SubDraft(
+    val uid: String = UUID.randomUUID().toString(),
+    val title: String,
+    val done: Boolean = false,
+)
+
 /**
- * 共用任务详情：新增、修改、日期时间、结束时间、优先级、提醒、重复。
- * 待办不再有清单维度（想法/待办/记事三域模型）。
- * 单实例的修改不动整组规则；「停止重复」移除整组未完成实例并墓碑化规则（旧版语义）。
+ * 共用任务详情：新增、修改、备注、子任务、日期时间、结束时间、优先级、提醒、重复。
+ * - 「清除时间」清掉 due/end 并同步删除残留提醒，未完成任务回流「想法」域；
+ * - 一次性待办转为重复规则时复用 `Recurrence.convertOneOffToSeries` 保留备注与子任务模板（`subs_json`）。
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -91,15 +103,25 @@ fun EditorSheet(
     val existing = remember(taskId, dataVersion) {
         taskId?.let { app.db.yiqi.tasksQueries.selectTaskById(it).executeAsOneOrNull() }
     }
-    var title by remember(existing) { mutableStateOf(existing?.title ?: "") }
-    var due by remember(existing) { mutableStateOf(existing?.due ?: prefillDue) }
-    var end by remember(existing) { mutableStateOf(existing?.end) }
-    var priority by remember(existing) { mutableStateOf(existing?.priority ?: 0L) }
-    var listId by remember(existing) { mutableStateOf(existing?.list_id) } // 遗留字段：仅原样保留，不再提供选择
-    var reminders by remember(existing) {
+    var title by remember(existing?._id) { mutableStateOf(existing?.title ?: "") }
+    var note by remember(existing?._id) { mutableStateOf(existing?.note ?: "") }
+    var due by remember(existing?._id) { mutableStateOf(existing?.due ?: prefillDue) }
+    var end by remember(existing?._id) { mutableStateOf(existing?.end) }
+    var priority by remember(existing?._id) { mutableStateOf(existing?.priority ?: 0L) }
+    var listId by remember(existing?._id) { mutableStateOf(existing?.list_id) } // 遗留字段：原样保留
+    var reminders by remember(existing?._id) {
         mutableStateOf(existing?.let { Reminds.load(app.db, it._id) } ?: emptyList())
     }
-    var repeatFreq by remember { mutableIntStateOf(0) } // 0 无 1 天 2 周 3 月（间隔固定 1，与旧版 v11 一致）
+    var subs by remember(existing?._id) {
+        mutableStateOf<List<SubDraft>>(
+            existing?.let {
+                app.db.yiqi.subsQueries.selectForTask(it._id).executeAsList()
+                    .map { s -> SubDraft(title = s.title, done = s.done != 0L) }
+            } ?: emptyList(),
+        )
+    }
+    var newSubTitle by remember(existing?._id) { mutableStateOf("") }
+    var repeatFreq by remember(existing?._id) { mutableIntStateOf(0) } // 0 无 1 天 2 周 3 月
     val isInstance = existing?.series != null
 
     var showDatePick by remember { mutableStateOf(false) }
@@ -117,6 +139,14 @@ fun EditorSheet(
 
     fun reschedule() = Reminders.rescheduleAll(app)
 
+    fun addSubDraft() {
+        val clean = newSubTitle.trim()
+        if (clean.isNotEmpty()) {
+            subs = subs + SubDraft(title = clean, done = false)
+            newSubTitle = ""
+        }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onClose,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -128,8 +158,10 @@ fun EditorSheet(
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 OutlinedTextField(
                     value = title, onValueChange = { title = it },
-                    modifier = Modifier.fillMaxWidth().focusRequester(titleFocus), shape = RoundedCornerShape(16.dp),
-                    label = { Text("待办标题") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth().focusRequester(titleFocus),
+                    shape = RoundedCornerShape(16.dp),
+                    label = { Text("待办标题") },
+                    singleLine = true,
                 )
                 val parsed = remember(title, existing) {
                     if (existing == null && title.isNotBlank()) QuickAdd.parse(title, System.currentTimeMillis(), Ui.zone) else null
@@ -162,6 +194,18 @@ fun EditorSheet(
                         )
                     }
                 }
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    label = { Text("备注") },
+                    placeholder = { Text("补充说明或细节…") },
+                    minLines = 2,
+                    maxLines = 5,
+                )
+
                 fun applyQuickDay(daysOffset: Int) {
                     val now = Ui.local(System.currentTimeMillis())
                     val target = now.date.plus(DatePeriod(days = daysOffset))
@@ -181,11 +225,15 @@ fun EditorSheet(
                     FilterChip(selected = dueDate == today.plus(DatePeriod(days = 1)), onClick = { applyQuickDay(1) }, label = { Text("明天") })
                     FilterChip(selected = dueDate == today.plus(DatePeriod(days = 7)), onClick = { applyQuickDay(7) }, label = { Text("下周") })
                     if (due != null) {
-                        FilterChip(selected = false, onClick = { due = null; end = null }, label = { Text("清除时间") })
+                        FilterChip(
+                            selected = false,
+                            onClick = { due = null; end = null; reminders = emptyList() },
+                            label = { Text("清除时间") },
+                        )
                     }
                 }
                 Spacer(Modifier.height(6.dp))
-                androidx.compose.material3.Surface(
+                Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     border = Pal.softCardBorder(MaterialTheme.colorScheme),
@@ -216,6 +264,116 @@ fun EditorSheet(
                         }
                     }
                 }
+
+                // 子任务编辑区（增删改、勾选、调整顺序）
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = Pal.softCardBorder(MaterialTheme.colorScheme),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                "子任务",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (subs.isNotEmpty()) {
+                                Text(
+                                    "${subs.count { it.done }}/${subs.size}",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+                        subs.forEachIndexed { idx, sub ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Checkbox(
+                                    checked = sub.done,
+                                    onCheckedChange = { checked ->
+                                        subs = subs.toMutableList().apply { this[idx] = sub.copy(done = checked) }
+                                    },
+                                )
+                                OutlinedTextField(
+                                    value = sub.title,
+                                    onValueChange = { v ->
+                                        subs = subs.toMutableList().apply { this[idx] = sub.copy(title = v) }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    singleLine = true,
+                                    placeholder = { Text("子任务内容", fontSize = 13.sp) },
+                                )
+                                if (subs.size > 1) {
+                                    Column {
+                                        IconButton(
+                                            onClick = {
+                                                if (idx > 0) {
+                                                    subs = subs.toMutableList().apply {
+                                                        val tmp = this[idx - 1]
+                                                        this[idx - 1] = this[idx]
+                                                        this[idx] = tmp
+                                                    }
+                                                }
+                                            },
+                                            enabled = idx > 0,
+                                            modifier = Modifier.size(24.dp),
+                                        ) { Icon(Icons.Filled.KeyboardArrowUp, "上移", Modifier.size(16.dp)) }
+                                        IconButton(
+                                            onClick = {
+                                                if (idx < subs.lastIndex) {
+                                                    subs = subs.toMutableList().apply {
+                                                        val tmp = this[idx + 1]
+                                                        this[idx + 1] = this[idx]
+                                                        this[idx] = tmp
+                                                    }
+                                                }
+                                            },
+                                            enabled = idx < subs.lastIndex,
+                                            modifier = Modifier.size(24.dp),
+                                        ) { Icon(Icons.Filled.KeyboardArrowDown, "下移", Modifier.size(16.dp)) }
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { subs = subs.toMutableList().apply { removeAt(idx) } },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(Icons.Filled.Close, "删除子任务", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            OutlinedTextField(
+                                value = newSubTitle,
+                                onValueChange = { newSubTitle = it },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                                singleLine = true,
+                                placeholder = { Text("添加子任务…", fontSize = 13.sp) },
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions(onDone = { addSubDraft() }),
+                            )
+                            IconButton(onClick = ::addSubDraft, enabled = newSubTitle.isNotBlank()) {
+                                Icon(Icons.Filled.Add, "添加子任务", tint = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
             }
             HorizontalDivider(Modifier.padding(top = 4.dp, bottom = 8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -237,8 +395,29 @@ fun EditorSheet(
                     enabled = title.isNotBlank(),
                     shape = RoundedCornerShape(50),
                     onClick = {
+                        // 若输入框里还有未按 + 的子任务，保存时一并纳入
+                        val finalSubs = buildList {
+                            subs.forEach { s ->
+                                val t = s.title.trim()
+                                if (t.isNotEmpty()) add(t to s.done)
+                            }
+                            val pending = newSubTitle.trim()
+                            if (pending.isNotEmpty()) add(pending to false)
+                        }
                         val effectiveReminders = if (due != null) reminders.ifEmpty { listOf(0) } else emptyList()
-                        saveTask(app, existing, title.trim(), priority, due, end, listId, effectiveReminders, repeatFreq)
+                        saveTask(
+                            app = app,
+                            existing = existing,
+                            title = title.trim(),
+                            note = note.trim(),
+                            priority = priority,
+                            due = due,
+                            end = end,
+                            listId = listId,
+                            reminders = effectiveReminders,
+                            subs = finalSubs,
+                            repeatFreq = repeatFreq,
+                        )
                         reschedule()
                         onBump()
                         onClose()
@@ -257,7 +436,6 @@ fun EditorSheet(
                 TextButton(onClick = {
                     val picked = state.selectedDateMillis
                     if (picked != null) {
-                        // DatePicker 给的是 UTC 零点，保留已有时分或默认 09:00
                         val ld = java.time.Instant.ofEpochMilli(picked).atZone(java.time.ZoneOffset.UTC).toLocalDate()
                         val d = LocalDate(ld.year, ld.monthValue, ld.dayOfMonth)
                         val base = due?.let { Ui.local(it) }
@@ -271,7 +449,7 @@ fun EditorSheet(
             dismissButton = {
                 Row {
                     if (due != null) {
-                        TextButton(onClick = { due = null; end = null; showDatePick = false }) { Text("清除") }
+                        TextButton(onClick = { due = null; end = null; reminders = emptyList(); showDatePick = false }) { Text("清除") }
                     }
                     TextButton(onClick = { showDatePick = false }) { Text("取消") }
                 }
@@ -348,7 +526,7 @@ fun EditorSheet(
                                 .padding(vertical = 10.dp),
                         ) {
                             RadioButton(v == priority, onClick = { priority = v; showPriority = false })
-                            Box(Modifier.size(12.dp).background(Pal.priority(v), androidx.compose.foundation.shape.CircleShape))
+                            Box(Modifier.size(12.dp).background(Pal.priority(v), CircleShape))
                             Spacer(Modifier.width(8.dp))
                             Text(name)
                         }
@@ -384,51 +562,81 @@ private fun saveTask(
     app: App,
     existing: io.github.wufei.yiqi.db.Tasks?,
     title: String,
+    note: String,
     priority: Long,
     due: Long?,
     end: Long?,
     listId: Long?,
     reminders: List<Int>,
+    subs: List<Pair<String, Boolean>>,
     repeatFreq: Int,
 ) {
     val now = System.currentTimeMillis()
     val zone = Ui.zone
+    val defaultSeriesStart = due ?: Ui.local(now).date.atTime(9, 0).toInstant(zone).toEpochMilliseconds()
     when {
-        // 单实例 / 一次性：就地更新（实例的修改不动整组规则）
+        // 单实例 / 一次性：就地更新备注、子任务与排期（清除时间时同步删提醒）
         existing != null && (existing.series != null || repeatFreq == 0) -> {
-            app.db.yiqi.tasksQueries.updateOneOff(title, existing.note, priority, due, end, listId, now, existing._id)
-            if (existing.series == null) Reminds.replace(app.db, existing._id, reminders)
+            app.db.yiqi.transaction {
+                app.db.yiqi.tasksQueries.updateOneOff(title, note, priority, due, end, listId, now, existing._id)
+                app.db.yiqi.subsQueries.deleteForTask(existing._id)
+                subs.forEachIndexed { idx, (subTitle, done) ->
+                    app.db.yiqi.subsQueries.insertSub(existing._id, subTitle, if (done) 1L else 0L, idx.toLong())
+                }
+                if (due == null) {
+                    app.db.yiqi.remindersQueries.deleteForTask(existing._id)
+                } else if (existing.series == null) {
+                    Reminds.replace(app.db, existing._id, reminders)
+                }
+            }
         }
-        // 已有一件任务转成规则：旧版走物理替换，这里软删原件再展开（原件进回收站）
+        // 一次性待办转为重复规则：保留备注与子任务模板（subs_json），清理旧件提醒
         existing != null && repeatFreq > 0 -> {
-            app.db.yiqi.tasksQueries.softDeleteTask(now, now, existing._id)
-            insertSeriesAndExpand(app, title, priority, due, listId, reminders, repeatFreq)
+            app.db.yiqi.remindersQueries.deleteForTask(existing._id)
+            Recurrence.convertOneOffToSeries(
+                db = app.db,
+                existingTaskId = existing._id,
+                title = title,
+                note = note,
+                priority = priority,
+                start = defaultSeriesStart,
+                frequency = repeatFreq,
+                zone = zone.id,
+                listId = listId,
+                reminders = reminders,
+                subs = subs,
+                nowMillis = now,
+            )
         }
+        // 新建一次性待办
         existing == null && repeatFreq == 0 -> {
-            app.db.yiqi.tasksQueries.insertOneOff(title, "", priority, 0, now, due, end, listId, UUID.randomUUID().toString(), now)
-            val id = app.db.yiqi.tasksQueries.selectAllTasks().executeAsList().last()._id
-            if (reminders.isNotEmpty()) Reminds.replace(app.db, id, reminders)
+            val uuid = UUID.randomUUID().toString()
+            app.db.yiqi.transaction {
+                app.db.yiqi.tasksQueries.insertOneOff(title, note, priority, 0, now, due, end, listId, uuid, now)
+                val id = app.db.yiqi.tasksQueries.selectTaskIdByUuid(uuid).executeAsOne()
+                subs.forEachIndexed { idx, (subTitle, done) ->
+                    app.db.yiqi.subsQueries.insertSub(id, subTitle, if (done) 1L else 0L, idx.toLong())
+                }
+                if (due != null && reminders.isNotEmpty()) Reminds.replace(app.db, id, reminders)
+            }
         }
-        else -> insertSeriesAndExpand(app, title, priority, due, listId, reminders, repeatFreq)
+        // 新建重复待办
+        else -> {
+            Recurrence.createSeriesWithSubs(
+                db = app.db,
+                title = title,
+                note = note,
+                priority = priority,
+                start = defaultSeriesStart,
+                frequency = repeatFreq,
+                zone = zone.id,
+                listId = listId,
+                reminders = reminders,
+                subs = subs,
+                nowMillis = now,
+            )
+        }
     }
-}
-
-private fun insertSeriesAndExpand(
-    app: App,
-    title: String,
-    priority: Long,
-    due: Long?,
-    listId: Long?,
-    reminders: List<Int>,
-    repeatFreq: Int,
-) {
-    val now = System.currentTimeMillis()
-    val zone = Ui.zone
-    val start = due ?: LocalDate(2026, 1, 1).atStartOfDayIn(zone).toEpochMilliseconds()
-    app.db.yiqi.seriesQueries.insertSeries(
-        title, "", priority, 0, start, repeatFreq.toLong(), 1, null, zone.id, 0, 0, listId, Reminds.join(reminders),
-    )
-    io.github.wufei.yiqi.core.Recurrence.expand(app.db, now)
 }
 
 @Composable

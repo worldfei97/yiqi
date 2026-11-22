@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.wufei.yiqi.db.Notes
 import io.github.wufei.yiqi.db.Tasks
+import io.github.wufei.yiqi.notes.NoteUtils
 
 @Composable
 internal fun SettingsSectionTitle(title: String) {
@@ -247,16 +248,19 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
             confirmButton = {
                 TextButton(onClick = {
                     confirmEmpty = false
-                    val deletedNoteIds = app.db.yiqi.notesQueries.selectAllNotes().executeAsList().filter { it.deleted != 0L }.map { it._id }
-                    app.db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
+                    val deletedNoteIds = app.db.yiqi.notesQueries.selectAllNotes().executeAsList().filter { it.deleted != 0L }.map { it._id }.toSet()
+                    val candidatePaths = app.db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
                         .filter { it.note in deletedNoteIds }
-                        .forEach { java.io.File(app.mediaDir, it.path).delete() }
-                    app.db.yiqi.tasksQueries.deleteOrphanReminders()
-                    app.db.yiqi.tasksQueries.deleteOrphanSubs()
-                    app.db.yiqi.tasksQueries.deleteOrphanTags()
-                    app.db.yiqi.tasksQueries.purgeDeletedTasks()
-                    app.db.yiqi.notesQueries.deleteOrphanAttachments()
-                    app.db.yiqi.notesQueries.purgeDeletedNotes()
+                        .map { it.path }
+                    app.db.yiqi.transaction {
+                        app.db.yiqi.tasksQueries.deleteOrphanReminders()
+                        app.db.yiqi.tasksQueries.deleteOrphanSubs()
+                        app.db.yiqi.tasksQueries.deleteOrphanTags()
+                        app.db.yiqi.tasksQueries.purgeDeletedTasks()
+                        app.db.yiqi.notesQueries.deleteOrphanAttachments()
+                        app.db.yiqi.notesQueries.purgeDeletedNotes()
+                    }
+                    NoteUtils.deleteUnusedMediaFiles(app.db, app.mediaDir, candidatePaths)
                     onBump()
                 }) { Text("清空", color = Pal.danger) }
             },
@@ -293,8 +297,12 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                 TextButton(onClick = {
                     purgeNote = null
                     val commit = {
-                        app.db.yiqi.attachmentsQueries.deleteForNote(n._id)
-                        app.db.yiqi.notesQueries.deleteNoteHard(n._id)
+                        val candidatePaths = app.db.yiqi.attachmentsQueries.selectForNote(n._id).executeAsList().map { it.path }
+                        app.db.yiqi.transaction {
+                            app.db.yiqi.attachmentsQueries.deleteForNote(n._id)
+                            app.db.yiqi.notesQueries.deleteNoteHard(n._id)
+                        }
+                        NoteUtils.deleteUnusedMediaFiles(app.db, app.mediaDir, candidatePaths)
                         onBump()
                     }
                     if (dissolve != null) dissolve.trigger("trash-n-${n._id}", DissolvePreset.SHATTER, commit) else commit()

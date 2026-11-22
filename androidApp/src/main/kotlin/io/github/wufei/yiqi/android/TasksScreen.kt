@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -84,14 +85,18 @@ fun TasksScreen(
     drawerState: DrawerState,
     onBump: () -> Unit,
     onOpenList: (String) -> Unit,
+    onOpenGlobalSearch: () -> Unit,
     onEdit: (Long, Long?, Long?) -> Unit,
 ) {
     val app = LocalContext.current.app
     val scope = rememberCoroutineScope()
     val all = remember(dataVersion) { app.db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L } }
+    val subCountsByTask = remember(dataVersion) {
+        app.db.yiqi.subsQueries.selectAllSubs().executeAsList()
+            .groupBy { it.task }
+            .mapValues { (_, list) -> list.count { it.done != 0L } to list.size }
+    }
 
-    var searchOpen by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf(setOf<Long>()) }
     var manualCollapsed by remember { mutableStateOf(mapOf<String, Boolean>()) }
     var showReschedule by remember { mutableStateOf(false) }
@@ -102,13 +107,11 @@ fun TasksScreen(
     LaunchedEffect(listKey) { calendarMode = false }
 
     val selecting = selected.isNotEmpty()
-    val title = when {
-        searchOpen -> "搜索"
-        listKey == "today" -> "今天"
-        listKey == "week" -> "最近7天"
-        listKey == "plan" -> "计划"
-        listKey == "nodate" -> "无日期"
-        listKey == "done" -> "已完成"
+    val title = when (listKey) {
+        "today" -> "今天"
+        "week" -> "最近7天"
+        "plan" -> "计划"
+        "done" -> "已完成"
         else -> "待办"
     }
 
@@ -163,8 +166,8 @@ fun TasksScreen(
                 title = { Text(if (calendarMode) "日历" else title, fontWeight = FontWeight.SemiBold) },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 actions = {
-                    IconButton(onClick = { searchOpen = !searchOpen; if (!searchOpen) query = ""; selected = setOf() }) {
-                        Icon(if (searchOpen) Icons.Filled.Close else Icons.Filled.Search, "搜索")
+                    IconButton(onClick = { selected = setOf(); onOpenGlobalSearch() }) {
+                        Icon(Icons.Filled.Search, "全局搜索")
                     }
                     IconButton(onClick = { calendarMode = !calendarMode; selected = setOf() }) {
                         Icon(if (calendarMode) Icons.AutoMirrored.Filled.List else Icons.Filled.DateRange, if (calendarMode) "列表视图" else "日历视图")
@@ -173,36 +176,12 @@ fun TasksScreen(
             )
 
             if (calendarMode) {
-                // 日历是待办的时间维度视图：看与点选，捕获仍走列表态的快速添加
+                // 日历是待办的时间维度视图：看、点选与周/日时间轴拖拽改时
                 CalendarScreen(dataVersion, onBump = onBump, onEdit = { id, prefill -> onEdit(id, prefill, null) })
             } else {
-            if (searchOpen) {
-                OutlinedTextField(
-                    value = query, onValueChange = { query = it },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(24.dp),
-                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.surface,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                    ),
-                    placeholder = { Text("输入关键词开始搜索") }, singleLine = true,
-                    trailingIcon = {
-                        if (query.isNotEmpty()) {
-                            IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "清空搜索") }
-                        }
-                    },
-                )
-            }
-
             val groups = remember(all, listKey, dataVersion) { TaskGrouper.group(all, listKey, Ui.zone, System.currentTimeMillis()) }
-            val searchResults = remember(all, query) {
-                if (query.isBlank()) emptyList()
-                else all.filter { it.title.contains(query, ignoreCase = true) }
-                    .sortedWith(compareBy<Tasks> { it.done != 0L }.thenBy { it.due == null }.thenByDescending { it.due ?: 0L })
-            }
 
-            if (!searchOpen && groups.isEmpty()) {
+            if (groups.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         YiqiMascot(mood = MascotMood.HAPPY, size = 88.dp)
@@ -214,37 +193,39 @@ fun TasksScreen(
                 }
             } else {
             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 84.dp)) {
-                if (searchOpen) {
-                    item { Text("匹配 ${searchResults.size} 项", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) }
-                    items(searchResults.size, key = { "s-${searchResults[it]._id}" }) { i ->
-                        TaskRow(dark, searchResults[i], selecting, searchResults[i]._id in selected, { toggleSelect(searchResults[i]._id) }, { toggleDone(searchResults[i]) }, { deleteFor = searchResults[i] }, onBump, onEdit)
-                    }
-                    if (query.isNotBlank() && searchResults.isEmpty()) item { Text("没有匹配的任务", color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(24.dp)) }
-                } else {
-                    groups.forEach { (name, rows) ->
-                        val key = "$listKey|$name"
-                        val collapsed = manualCollapsed[key] ?: (name == "逾期" && rows.size >= 5)
-                        item(key = "head-$name") {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth().clickable { manualCollapsed = manualCollapsed + (key to !collapsed) }
-                                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
-                            ) {
-                                // 数量紧跟分组名（逾期 3 / 今天 5），行尾只留折叠箭头
-                                Text(name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = if (name == "逾期") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                                Spacer(Modifier.width(6.dp))
-                                Text("${rows.size}", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = if (name == "逾期") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                                Spacer(Modifier.weight(1f))
-                                Text(if (collapsed) "▸" else "▾", fontSize = 14.sp, color = MaterialTheme.colorScheme.outline)
-                            }
+                groups.forEach { (name, rows) ->
+                    val key = "$listKey|$name"
+                    val collapsed = manualCollapsed[key] ?: (name == "逾期" && rows.size >= 5)
+                    item(key = "head-$name") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().clickable { manualCollapsed = manualCollapsed + (key to !collapsed) }
+                                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
+                        ) {
+                            Text(name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = if (name == "逾期") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.width(6.dp))
+                            Text("${rows.size}", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = if (name == "逾期") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.weight(1f))
+                            Text(if (collapsed) "▸" else "▾", fontSize = 14.sp, color = MaterialTheme.colorScheme.outline)
                         }
-                        if (!collapsed) {
-                            items(rows.size, key = { "task-${rows[it]._id}" }) { i ->
-                                TaskRow(dark, rows[i], selecting, rows[i]._id in selected, { toggleSelect(rows[i]._id) }, { toggleDone(rows[i]) }, { deleteFor = rows[i] }, onBump, onEdit)
-                            }
-                        }
-                        item(key = "foot-$name") { Spacer(Modifier.height(4.dp)) }
                     }
+                    if (!collapsed) {
+                        items(rows.size, key = { "task-${rows[it]._id}" }) { i ->
+                            TaskRow(
+                                dark = dark,
+                                t = rows[i],
+                                subProgress = subCountsByTask[rows[i]._id],
+                                selecting = selecting,
+                                isSelected = rows[i]._id in selected,
+                                onToggle = { toggleSelect(rows[i]._id) },
+                                onToggleDone = { toggleDone(rows[i]) },
+                                onDelete = { deleteFor = rows[i] },
+                                onBump = onBump,
+                                onEdit = onEdit,
+                            )
+                        }
+                    }
+                    item(key = "foot-$name") { Spacer(Modifier.height(4.dp)) }
                 }
             }
             }
@@ -254,7 +235,7 @@ fun TasksScreen(
                     Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(onClick = { selected = if (searchOpen) searchResults.map { it._id }.toSet() else groups.flatMap { it.second }.map { it._id }.toSet() }) { Text("全选") }
+                    TextButton(onClick = { selected = groups.flatMap { it.second }.map { it._id }.toSet() }) { Text("全选") }
                     TextButton(onClick = { showReschedule = true }) { Text("改期") }
                     TextButton(onClick = { batchComplete() }) { Text("完成") }
                     TextButton(onClick = { batchDelete() }) { Text("删除", color = Pal.danger) }
@@ -301,6 +282,7 @@ fun TasksScreen(
 private fun TaskRow(
     dark: Boolean,
     t: Tasks,
+    subProgress: Pair<Int, Int>?,
     selecting: Boolean,
     isSelected: Boolean,
     onToggle: () -> Unit,
@@ -373,24 +355,49 @@ private fun TaskRow(
                         textDecoration = if (done) TextDecoration.LineThrough else null,
                         color = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                     )
-                    if (t.due != null && !done) {
-                        val overdue = t.due!! < System.currentTimeMillis()
-                        val pillBg = if (overdue) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
-                        else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                        val pillFg = if (overdue) MaterialTheme.colorScheme.onErrorContainer
-                        else MaterialTheme.colorScheme.onPrimaryContainer
-                        Box(
-                            modifier = Modifier.padding(top = 6.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(pillBg)
-                                .padding(horizontal = 10.dp, vertical = 3.dp),
+                    val hasDuePill = t.due != null && !done
+                    val hasSubPill = subProgress != null && subProgress.second > 0
+                    if (hasDuePill || hasSubPill) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(top = 6.dp),
                         ) {
-                            Text(
-                                Ui.dueTag(t.due!!) + if (t.end != null) " – " + Ui.time(t.end!!) else "",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = pillFg,
-                            )
+                            if (hasDuePill) {
+                                val overdue = t.due!! < System.currentTimeMillis()
+                                val pillBg = if (overdue) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                                else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                val pillFg = if (overdue) MaterialTheme.colorScheme.onErrorContainer
+                                else MaterialTheme.colorScheme.onPrimaryContainer
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(pillBg)
+                                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                                ) {
+                                    Text(
+                                        Ui.dueTag(t.due!!) + if (t.end != null) " – " + Ui.time(t.end!!) else "",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = pillFg,
+                                    )
+                                }
+                            }
+                            if (subProgress != null && subProgress.second > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f))
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                ) {
+                                    Text(
+                                        "子任务 ${subProgress.first}/${subProgress.second}",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
