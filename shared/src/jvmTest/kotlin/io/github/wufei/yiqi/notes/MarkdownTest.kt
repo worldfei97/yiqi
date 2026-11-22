@@ -234,4 +234,13 @@ class MarkdownTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun checklistStatsAndSnippet() {
+        val md = "# 标题\n- [ ] 待做1\n- [x] 已完成1\n  - [X] 已完成2\n```md\n- [ ] 代码块里不算\n```\n- 普通列表"
+        assertEquals(2 to 3, Markdown.checklistStats(md))
+        assertEquals(0 to 0, Markdown.checklistStats("纯文字段落"))
+        assertEquals("- [ ] ", Markdown.appendLineSnippet("", "- [ ] "))
+        assertEquals("第一行\n- [ ] ", Markdown.appendLineSnippet("第一行", "- [ ] "))
+        assertEquals("第一行\n- [ ] ", Markdown.appendLineSnippet("第一行\n", "- [ ] "))
+    }
 }

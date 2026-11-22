@@ -43,8 +43,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.wufei.yiqi.backup.AutoBackup
+import io.github.wufei.yiqi.backup.Backup
+import io.github.wufei.yiqi.core.Recurrence
 import io.github.wufei.yiqi.db.Notes
 import io.github.wufei.yiqi.db.Tasks
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import java.io.File
 import io.github.wufei.yiqi.notes.NoteUtils
 
 @Composable
@@ -157,6 +164,102 @@ internal fun AlarmDurationDialog(
         confirmButton = {},
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
+}
+
+/** 自动本地备份管理弹窗：查看保留副本、立即备份、一键恢复（恢复前自动写安全副本）。 */
+@Composable
+internal fun AutoBackupManagerDialog(
+    onRestored: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val app = context.app
+    var refreshTick by remember { mutableStateOf(0) }
+    val files = remember(refreshTick) { AutoBackup.list(app.autoBackupDir) }
+    var confirmRestore by remember { mutableStateOf<File?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("本地自动备份（最近 ${AutoBackup.DEFAULT_MAX_KEEP} 份）") },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                if (notice != null) {
+                    Text(notice!!, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.height(8.dp))
+                }
+                if (files.isEmpty()) {
+                    Text(
+                        "暂无自动备份。点击下方「立即备份」可马上生成一份本地副本。",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    files.forEach { f ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(f.name.removePrefix(AutoBackup.PREFIX).removeSuffix(AutoBackup.SUFFIX), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "${(f.length() / 1024L).coerceAtLeast(1L)} KB",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.outline,
+                                )
+                            }
+                            TextButton(onClick = { confirmRestore = f }) { Text("恢复") }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                runCatching { app.runAutoBackupNow() }
+                    .onSuccess {
+                        notice = "已生成：${it.name}"
+                        refreshTick++
+                    }
+                    .onFailure { notice = "备份失败：${it.message}" }
+            }) { Text("立即备份") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+    )
+
+    confirmRestore?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmRestore = null },
+            title = { Text("恢复此自动备份？") },
+            text = { Text("将从 ${target.name} 恢复全部任务与记事，恢复前会自动保存当前数据的安全副本。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRestore = null
+                    runCatching {
+                        val safetyFile = File(app.getExternalFilesDir(null) ?: app.filesDir, "pre-restore-" + Backup.fileName(System.currentTimeMillis()))
+                        safetyFile.outputStream().use { out ->
+                            Backup.exportTo(out, app.db, app.collectStylePrefs()) { name -> app.mediaDir.resolve(name).takeIf { it.isFile }?.readBytes() }
+                        }
+                        val result = Backup.importFrom(target.readBytes(), app.db, app.mediaDir, safetyFile.absolutePath)
+                        result.settings?.jsonObject?.forEach { (k, v) ->
+                            if (k.startsWith("list_color:") || k.startsWith("list_icon:")) {
+                                app.prefs.edit().putInt(k, (v as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0).apply()
+                            }
+                        }
+                        Recurrence.expand(app.db, System.currentTimeMillis())
+                        app.ensureUnfiledList()
+                        Reminders.rescheduleAll(context)
+                        result
+                    }.onSuccess { result ->
+                        onRestored("已从自动备份恢复 ${result.tasks} 条任务、${result.notes} 条记事")
+                    }.onFailure { e ->
+                        notice = "恢复失败：${e.message}"
+                    }
+                }) { Text("确认恢复", color = Pal.danger) }
+            },
+            dismissButton = { TextButton(onClick = { confirmRestore = null }) { Text("取消") } },
+        )
+    }
 }
 
 /** 回收站：任务与记事的软删行，恢复或永久删除；「清空」连附件媒体一起清——清空与永久删除都先弹确认。 */

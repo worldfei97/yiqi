@@ -380,4 +380,24 @@ object Markdown {
             .trimEnd('\n')
         return if (useCrLf) joined.replace("\n", "\r\n") else joined
     }
+
+    /** 统计 Markdown 正文中的待办清单进度（已完成数 to 总数），代码块内的伪清单自动忽略。 */
+    fun checklistStats(source: String): Pair<Int, Int> {
+        if (source.isBlank()) return 0 to 0
+        var done = 0
+        var total = 0
+        for (block in blocks(source)) {
+            if (block.kind == "list" && block.checked != null) {
+                total++
+                if (block.checked) done++
+            }
+        }
+        return done to total
+    }
+
+    /** 在正文末尾（自动处理换行）追加一行轻量 Markdown 语法模板，供移动端快捷工具栏使用。 */
+    fun appendLineSnippet(source: String, snippet: String): String {
+        if (source.isEmpty()) return snippet
+        return if (source.endsWith("\n")) source + snippet else "$source\n$snippet"
+    }
 }

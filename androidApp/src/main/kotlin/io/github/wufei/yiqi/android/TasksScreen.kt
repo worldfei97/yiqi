@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -277,7 +279,7 @@ fun TasksScreen(
     deleteFor?.let { DeleteTaskDialog(it, onBump = onBump, onDismiss = { deleteFor = null }) }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun TaskRow(
     dark: Boolean,
@@ -358,8 +360,8 @@ private fun TaskRow(
                     val hasDuePill = t.due != null && !done
                     val hasSubPill = subProgress != null && subProgress.second > 0
                     if (hasDuePill || hasSubPill) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
+                        FlowRow(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.padding(top = 6.dp),
                         ) {
@@ -377,7 +379,7 @@ private fun TaskRow(
                                 ) {
                                     Text(
                                         Ui.dueTag(t.due!!) + if (t.end != null) " – " + Ui.time(t.end!!) else "",
-                                        fontSize = 11.sp,
+                                        fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = pillFg,
                                     )
@@ -392,7 +394,7 @@ private fun TaskRow(
                                 ) {
                                     Text(
                                         "子任务 ${subProgress.first}/${subProgress.second}",
-                                        fontSize = 11.sp,
+                                        fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )

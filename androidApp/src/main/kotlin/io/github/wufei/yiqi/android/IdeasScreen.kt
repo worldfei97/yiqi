@@ -552,7 +552,7 @@ private fun UnifiedIdeaCard(
                                         ) {
                                             Text(
                                                 if (priority == 3L) "高" else "中",
-                                                fontSize = 11.sp,
+                                                fontSize = 12.sp,
                                                 fontWeight = FontWeight.Medium,
                                                 color = pColor,
                                             )
@@ -569,7 +569,7 @@ private fun UnifiedIdeaCard(
                                     if (subProgress != null && subProgress.second > 0) {
                                         Text(
                                             "子任务 ${subProgress.first}/${subProgress.second}",
-                                            fontSize = 11.5.sp,
+                                            fontSize = 12.sp,
                                             color = MaterialTheme.colorScheme.primary,
                                             fontWeight = FontWeight.Medium,
                                         )

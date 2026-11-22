@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaRecorder
 import android.provider.OpenableColumns
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -67,6 +68,10 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.saveable.rememberSaveable
+import org.json.JSONArray
+import org.json.JSONObject
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -121,13 +126,17 @@ fun NoteEditorSheet(
     val existing = remember(noteId, dataVersion) {
         noteId?.let { app.db.yiqi.notesQueries.selectAllNotes().executeAsList().firstOrNull { n -> n._id == it } }
     }
-    var title by remember(existing?._id) { mutableStateOf(existing?.title ?: "") }
-    var body by remember(existing?._id) { mutableStateOf(existing?.body ?: "") }
-    var bodyFormat by remember(existing?._id) { mutableStateOf(existing?.body_format ?: Markdown.FORMAT) }
-    var reading by remember(noteId) { mutableStateOf(existing != null && existing.body_format == Markdown.FORMAT) }
+    val draft = remember(noteId) { EditorDraft(app, "note:" + (noteId ?: "new")) }
+    val restored = draft.restored
+    var title by remember(noteId) { mutableStateOf(restored?.optString("title") ?: existing?.title.orEmpty()) }
+    var body by remember(noteId) { mutableStateOf(restored?.optString("body") ?: existing?.body.orEmpty()) }
+    var bodyFormat by remember(noteId) { mutableStateOf(restored?.optString("bodyFormat") ?: existing?.body_format ?: Markdown.FORMAT) }
+    var reading by rememberSaveable(noteId) { mutableStateOf(existing != null && existing.body_format == Markdown.FORMAT) }
     var pinned by remember(existing?._id, dataVersion) { mutableStateOf((existing?.pin ?: 0L) != 0L) }
-    // 清单归属：新建默认未分类（记事域入口）；想法转记事时同样落到这里，保存即离开想法域
-    var listId: Long by remember(existing?._id) { mutableStateOf(existing?.list_id ?: prefillListId ?: app.unfiledListId()) }
+    var listId: Long by remember(noteId) {
+        mutableStateOf(restored?.optLong("listId") ?: existing?.list_id ?: prefillListId ?: app.unfiledListId())
+    }
+    var toolsExpanded by rememberSaveable(noteId) { mutableStateOf(false) }
     var showListPick by remember { mutableStateOf(false) }
     var showNewList by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
@@ -148,9 +157,22 @@ fun NoteEditorSheet(
     var recordFile by remember { mutableStateOf<File?>(null) }
     var recordStart by remember { mutableStateOf(0L) }
 
-    // 新建模式下附件先落盘暂存（不入库），保存时随笔记一起提交；取消则清理暂存文件
-    var staged by remember(noteId) { mutableStateOf(listOf<StagedFile>()) }
-    var newNoteUuid by remember(noteId) { mutableStateOf(UUID.randomUUID().toString()) }
+    // 新建附件随草稿保留，保存时入库，明确放弃时清理暂存文件。
+    var staged by remember(noteId) {
+        mutableStateOf(
+            restored?.optJSONArray("staged")?.let { values ->
+                List(values.length()) {
+                    val attachment = values.getJSONObject(it)
+                    StagedFile(
+                        attachment.getString("name"),
+                        attachment.getString("mime"),
+                        attachment.getLong("duration"),
+                    )
+                }.filter { File(app.mediaDir, it.name).isFile }
+            } ?: emptyList(),
+        )
+    }
+    val newNoteUuid = remember(noteId) { restored?.optString("uuid") ?: UUID.randomUUID().toString() }
     val playback = rememberAudioPlayback()
 
     fun refreshAttachments() {
@@ -214,6 +236,7 @@ fun NoteEditorSheet(
             }
         }
         staged = emptyList()
+        draft.clear()
         onBump()
         onClose()
     }
@@ -223,7 +246,19 @@ fun NoteEditorSheet(
         staged.forEach { File(app.mediaDir, it.name).delete() }
         staged = emptyList()
     }
-    DisposableEffect(noteId) { onDispose { abandonStaged() } }
+    fun draftPayload() = JSONObject().put("title", title).put("body", body)
+        .put("bodyFormat", bodyFormat).put("listId", listId).put("uuid", newNoteUuid)
+        .put("staged", JSONArray().apply { staged.forEach {
+            put(JSONObject().put("name", it.name).put("mime", it.mime).put("duration", it.duration))
+        } })
+    // 旋转或离开 Activity 时保留暂存附件，并将正在录制的片段收尾。
+    val retainDraftOnDispose by rememberUpdatedState {
+        if (recording) {
+            stopRecording()
+            draft.write(draftPayload())
+        }
+    }
+    DisposableEffect(noteId) { onDispose { retainDraftOnDispose() } }
 
     /** 任意外部内容 → 复制进 mediaDir → 已有笔记直接入库，新建则进暂存。 */
     fun importUri(uri: android.net.Uri, mimeHint: String?) {
@@ -268,10 +303,10 @@ fun NoteEditorSheet(
     }
 
     // 拍照：先给相机一个 FileProvider 目标 Uri，成功后文件即为成片；取消则删空文件
-    var cameraFile by remember(noteId) { mutableStateOf<File?>(null) }
+    var cameraPath by rememberSaveable(noteId) { mutableStateOf<String?>(null) }
     val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        val f = cameraFile
-        cameraFile = null
+        val f = cameraPath?.let(::File)
+        cameraPath = null
         if (f != null) {
             if (ok && f.length() > 0) {
                 if (existing != null) {
@@ -288,7 +323,7 @@ fun NoteEditorSheet(
 
     fun takePhoto() {
         val f = File(app.mediaDir, UUID.randomUUID().toString() + ".jpg")
-        cameraFile = f
+        cameraPath = f.absolutePath
         takePicture.launch(FileProvider.getUriForFile(context, "io.github.wufei.yiqi.fileprovider", f))
     }
 
@@ -337,7 +372,9 @@ fun NoteEditorSheet(
     val canSave = title.isNotBlank() || body.isNotBlank() || attachments.isEmpty().not() || staged.isNotEmpty() || recording
     val hasDraft = title != existing?.title.orEmpty() || body != existing?.body.orEmpty() ||
         bodyFormat != (existing?.body_format ?: Markdown.FORMAT) ||
-        (existing != null && listId != existing.list_id) || staged.isNotEmpty() || recording
+        (listId != (existing?.list_id ?: prefillListId ?: app.unfiledListId())) || staged.isNotEmpty() || recording
+    val draftValue = draftPayload()
+    SideEffect { draft.write(if (hasDraft) draftValue else null) }
     val currentHasDraft by rememberUpdatedState(hasDraft)
     var confirmExit by remember(noteId) { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { target ->
@@ -348,7 +385,7 @@ fun NoteEditorSheet(
     })
     ModalBottomSheet(
         onDismissRequest = {
-            if (hasDraft) confirmExit = true else onClose()
+            if (currentHasDraft) confirmExit = true else onClose()
         },
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
@@ -374,70 +411,15 @@ fun NoteEditorSheet(
             prevAttachmentCount = total
         }
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-            EditorHeading(if (existing == null) "新建记事" else "编辑记事")
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-            ) {
-                if (bodyFormat == Markdown.FORMAT) {
-                    TextButton(
-                        onClick = { reading = false },
-                        enabled = reading,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    ) { Text("编辑", fontSize = 13.sp) }
-                    TextButton(
-                        onClick = { reading = true },
-                        enabled = !reading,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    ) { Text("阅读", fontSize = 13.sp) }
-                }
-                TextButton(
-                    onClick = {
-                        if (bodyFormat == Markdown.FORMAT) {
-                            bodyFormat = Markdown.PLAIN_FORMAT
-                            reading = false
-                        } else {
-                            bodyFormat = Markdown.FORMAT
-                        }
-                    },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        if (bodyFormat == Markdown.FORMAT) "Markdown · 切纯文本" else "纯文本 · 转 Markdown",
-                        fontSize = 12.5.sp,
-                    )
-                }
-                if (existing != null) {
-                    TextButton(
-                        onClick = {
-                            val nextPin = if (pinned) 0L else 1L
-                            app.db.yiqi.notesQueries.setNotePin(nextPin, System.currentTimeMillis(), existing._id)
-                            pinned = !pinned
-                            onBump()
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    ) {
-                        Icon(
-                            IcPushPin,
-                            null,
-                            Modifier.size(14.dp),
-                            tint = if (pinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.width(3.dp))
-                        Text(if (pinned) "已置顶" else "置顶", fontSize = 12.5.sp)
-                    }
-                }
-                TextButton(
-                    enabled = title.isNotBlank() || body.isNotBlank(),
-                    onClick = { showExportDialog = true },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                ) {
-                    Icon(Icons.Filled.Share, null, Modifier.size(14.dp))
-                    Spacer(Modifier.width(3.dp))
-                    Text("导出 .md", fontSize = 12.5.sp)
-                }
+            BackHandler {
+                if (currentHasDraft) confirmExit = true else onClose()
             }
+            EditorHeading(if (existing == null) "新建记事" else "编辑记事")
+            if (restored != null) Text(
+                "已恢复上次草稿", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
             Column(
                 Modifier.weight(1f, fill = false)
                     .nestedScroll(consumeSheetScroll)
@@ -482,8 +464,83 @@ fun NoteEditorSheet(
                     modifier = Modifier.fillMaxWidth().focusRequester(bodyFocus),
                     shape = RoundedCornerShape(12.dp),
                     label = { Text(if (bodyFormat == Markdown.FORMAT) "正文 (Markdown)" else "正文") },
-                    minLines = 4,
+                    minLines = 6,
+                    maxLines = 8,
                 )
+                EditorSection("格式与更多操作", toolsExpanded) { toolsExpanded = !toolsExpanded }
+                if (toolsExpanded) {
+                    if (bodyFormat == Markdown.FORMAT) MarkdownQuickBar(
+                        reading = reading,
+                        onSetReading = { reading = it },
+                        onInsertSnippet = { snippet ->
+                            body += snippet
+                            reading = false
+                        },
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    ) {
+                        if (bodyFormat == Markdown.FORMAT) {
+                            TextButton(
+                                onClick = { reading = false },
+                                enabled = reading,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) { Text("编辑", fontSize = 13.sp) }
+                            TextButton(
+                                onClick = { reading = true },
+                                enabled = !reading,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) { Text("阅读", fontSize = 13.sp) }
+                        }
+                        TextButton(
+                            onClick = {
+                                if (bodyFormat == Markdown.FORMAT) {
+                                    bodyFormat = Markdown.PLAIN_FORMAT
+                                    reading = false
+                                } else {
+                                    bodyFormat = Markdown.FORMAT
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                if (bodyFormat == Markdown.FORMAT) "Markdown · 切纯文本" else "纯文本 · 转 Markdown",
+                                fontSize = 13.sp,
+                            )
+                        }
+                        if (existing != null) {
+                            TextButton(
+                                onClick = {
+                                    val nextPin = if (pinned) 0L else 1L
+                                    app.db.yiqi.notesQueries.setNotePin(nextPin, System.currentTimeMillis(), existing._id)
+                                    pinned = !pinned
+                                    onBump()
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Icon(
+                                    IcPushPin,
+                                    null,
+                                    Modifier.size(14.dp),
+                                    tint = if (pinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Spacer(Modifier.width(3.dp))
+                                Text(if (pinned) "已置顶" else "置顶", fontSize = 13.sp)
+                            }
+                        }
+                        TextButton(
+                            enabled = title.isNotBlank() || body.isNotBlank(),
+                            onClick = { showExportDialog = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Icon(Icons.Filled.Share, null, Modifier.size(14.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text("导出 .md", fontSize = 13.sp)
+                        }
+                    }
+                }
                 Spacer(Modifier.height(4.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -531,144 +588,37 @@ fun NoteEditorSheet(
                         modifier = Modifier.padding(top = 6.dp, start = 4.dp),
                     )
                 }
-                if (recording) {
-                    var elapsedSec by remember { mutableStateOf(0L) }
-                    LaunchedEffect(recordStart) {
-                        while (recording) {
-                            elapsedSec = ((System.currentTimeMillis() - recordStart) / 1000).coerceAtLeast(0L)
-                            kotlinx.coroutines.delay(250)
-                        }
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(top = 10.dp).fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f))
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                    ) {
-                        Box(Modifier.size(8.dp).background(MaterialTheme.colorScheme.error, androidx.compose.foundation.shape.CircleShape))
-                        Text(
-                            "正在录音  %d:%02d".format(elapsedSec / 60, elapsedSec % 60),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text("点击「停止录音」保存", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f))
-                    }
-                }
-                NoteImageThumbnails(imageFiles, onOpen = { imagePreview = it }, modifier = Modifier.padding(top = 8.dp))
-                savedVideos.forEach { a ->
-                    val file = File(app.mediaDir, a.path)
-                    NoteVideoPoster(
-                        file, 1,
-                        onPlay = {
-                            playback.stop()
-                            videoPreview = file
-                        },
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                }
-                stagedVideos.forEach { s ->
-                    val file = File(app.mediaDir, s.name)
-                    NoteVideoPoster(
-                        file, 1,
-                        onPlay = {
-                            playback.stop()
-                            videoPreview = file
-                        },
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                }
-                if (recordings.isNotEmpty()) {
-                    Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val first = displayedRecordingPage * RECORDINGS_PER_PAGE
-                        recordings.drop(first).take(RECORDINGS_PER_PAGE).forEachIndexed { offset, (file, duration) ->
-                            AudioPlaybackRow(file, duration, playback) {
-                                IconButton(
-                                    onClick = { recordingToDelete = first + offset },
-                                    modifier = Modifier.size(34.dp),
-                                ) {
-                                    Icon(Icons.Filled.Delete, "删除录音", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                        }
-                        if (lastRecordingPage > 0) {
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                TextButton(onClick = {
-                                    playback.stop()
-                                    recordingPage = displayedRecordingPage - 1
-                                }, enabled = displayedRecordingPage > 0) { Text("上一组") }
-                                Text(
-                                    "${displayedRecordingPage + 1} / ${lastRecordingPage + 1}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                )
-                                TextButton(onClick = {
-                                    playback.stop()
-                                    recordingPage = displayedRecordingPage + 1
-                                }, enabled = displayedRecordingPage < lastRecordingPage) { Text("下一组") }
-                            }
-                        }
-                    }
-                }
-                attachments.filterNot { it.mime.startsWith("image/") || it.mime.startsWith("audio/") || it.mime.startsWith("video/") }.forEach { a ->
-                    Row(
-                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                        modifier = Modifier.padding(top = 6.dp).fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-                            .padding(start = 12.dp, end = 4.dp),
-                    ) {
-                        Icon(
-                            if (a.mime.startsWith("video/")) Icons.Filled.PlayArrow else IcFile,
-                            null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(a.path, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-                        TextButton(onClick = {
-                            if (a.mime.startsWith("video/")) {
-                                playback.stop()
-                                videoPreview = File(app.mediaDir, a.path)
-                            } else {
-                                openAttachment(a)
-                            }
-                        }) { Text("查看") }
-                        TextButton(onClick = {
-                            app.deleteNoteAttachment(a)
-                            refreshAttachments(); onBump()
-                        }) { Text("删除", color = MaterialTheme.colorScheme.error) }
-                    }
-                }
-                staged.filterNot { it.mime.startsWith("image/") || it.mime.startsWith("audio/") || it.mime.startsWith("video/") }.forEach { s ->
-                    Row(
-                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                        modifier = Modifier.padding(top = 6.dp).fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-                            .padding(start = 12.dp, end = 4.dp),
-                    ) {
-                        Icon(
-                            if (s.mime.startsWith("video/")) Icons.Filled.PlayArrow else IcFile,
-                            null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(s.name, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-                        if (s.mime.startsWith("video/")) {
-                            TextButton(onClick = {
-                                playback.stop()
-                                videoPreview = File(app.mediaDir, s.name)
-                            }) { Text("查看") }
-                        }
-                        TextButton(onClick = {
-                            File(app.mediaDir, s.name).delete()
-                            staged = staged - s
-                        }) { Text("删除", color = MaterialTheme.colorScheme.error) }
-                    }
-                }
+                if (recording) NoteRecordingBanner(recording, recordStart)
+                NoteAttachmentsSection(
+                    mediaDir = app.mediaDir,
+                    imageFiles = imageFiles,
+                    savedVideos = savedVideos,
+                    stagedVideos = stagedVideos,
+                    recordings = recordings,
+                    displayedRecordingPage = displayedRecordingPage,
+                    lastRecordingPage = lastRecordingPage,
+                    otherSaved = attachments.filterNot {
+                        it.mime.startsWith("image/") || it.mime.startsWith("audio/") || it.mime.startsWith("video/")
+                    },
+                    otherStaged = staged.filterNot {
+                        it.mime.startsWith("image/") || it.mime.startsWith("audio/") || it.mime.startsWith("video/")
+                    },
+                    playback = playback,
+                    onOpenImage = { imagePreview = it },
+                    onOpenVideo = { playback.stop(); videoPreview = it },
+                    onRequestDeleteRecording = { recordingToDelete = it },
+                    onChangeRecordingPage = { playback.stop(); recordingPage = it },
+                    onOpenSavedAttachment = ::openAttachment,
+                    onDeleteSavedAttachment = {
+                        app.deleteNoteAttachment(it)
+                        refreshAttachments()
+                        onBump()
+                    },
+                    onDeleteStagedAttachment = {
+                        File(app.mediaDir, it.name).delete()
+                        staged = staged - it
+                    },
+                )
             }
             HorizontalDivider(Modifier.padding(top = 12.dp, bottom = 8.dp))
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -676,7 +626,7 @@ fun NoteEditorSheet(
                     TextButton(onClick = {
                         if (recording) stopRecording()
                         app.db.yiqi.notesQueries.softDeleteNote(System.currentTimeMillis(), System.currentTimeMillis(), existing._id)
-                        abandonStaged(); onBump(); onClose()
+                        abandonStaged(); draft.clear(); onBump(); onClose()
                     }) {
                         Icon(Icons.Filled.Delete, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
                         Spacer(Modifier.width(6.dp))
@@ -690,18 +640,14 @@ fun NoteEditorSheet(
         }
     }
 
-    if (confirmExit) AlertDialog(
-        onDismissRequest = { confirmExit = false },
-        title = { Text("保存这次编辑？") },
-        confirmButton = {
-            TextButton(enabled = canSave, onClick = { confirmExit = false; saveNote() }) { Text("保存") }
+    if (confirmExit) DraftExitDialog(
+        onKeep = {
+            if (recording) stopRecording()
+            draft.write(draftPayload())
+            onClose()
         },
-        dismissButton = {
-            Row {
-                TextButton(onClick = { confirmExit = false }) { Text("继续编辑") }
-                TextButton(onClick = { abandonStaged(); onClose() }) { Text("放弃", color = MaterialTheme.colorScheme.error) }
-            }
-        },
+        onDiscard = { abandonStaged(); draft.clear(); onClose() },
+        onContinue = { confirmExit = false },
     )
 
     videoPreview?.let { file ->
@@ -786,35 +732,16 @@ fun NoteEditorSheet(
 
     if (showListPick) {
         val noteLists = remember(dataVersion) {
-            app.db.yiqi.listsQueries.selectAllLists().executeAsList().filter { it.deleted == 0L && it.default_kind == 2L }
+            app.db.yiqi.listsQueries.selectAllLists().executeAsList()
+                .filter { it.deleted == 0L && it.default_kind == 2L }
         }
-        AlertDialog(
-            onDismissRequest = { showListPick = false },
-            title = { Text("清单") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    noteLists.forEach { l ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                                .clickable { listId = l._id; showListPick = false }
-                                .padding(vertical = 8.dp, horizontal = 4.dp),
-                        ) {
-                            RadioButton(listId == l._id, onClick = { listId = l._id; showListPick = false })
-                            Spacer(Modifier.width(4.dp))
-                            Icon(listIcon(l.icon), null, Modifier.size(18.dp), tint = Pal.paint(Color(l.color.toInt()), dark))
-                            Spacer(Modifier.width(10.dp))
-                            Text(l.name, fontSize = 15.sp)
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showListPick = false; showNewList = true }) { Text("+ 新建清单") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showListPick = false }) { Text("取消") }
-            },
+        NoteListPickerDialog(
+            noteLists = noteLists,
+            selectedId = listId,
+            dark = dark,
+            onSelect = { listId = it; showListPick = false },
+            onCreateNew = { showListPick = false; showNewList = true },
+            onDismiss = { showListPick = false },
         )
     }
     if (showNewList) {
@@ -833,15 +760,3 @@ fun NoteEditorSheet(
     }
 }
 
-private fun uniqueMediaName(dir: File, name: String): String {
-    if (!File(dir, name).exists()) return name
-    val dot = name.lastIndexOf('.')
-    val base = if (dot > 0) name.substring(0, dot) else name
-    val ext = if (dot > 0) name.substring(dot) else ""
-    var i = 1
-    while (true) {
-        val candidate = "$base ($i)$ext"
-        if (!File(dir, candidate).exists()) return candidate
-        i++
-    }
-}

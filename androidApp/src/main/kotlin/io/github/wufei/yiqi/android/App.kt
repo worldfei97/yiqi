@@ -11,9 +11,13 @@ import android.content.Intent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import app.cash.sqldelight.driver.android.AndroidSqliteDriver
+import io.github.wufei.yiqi.backup.AutoBackup
 import io.github.wufei.yiqi.core.Recurrence
 import io.github.wufei.yiqi.db.Db
 import io.github.wufei.yiqi.db.YiqiDatabase
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.io.File
 
 /** 应用级单例：驱动 + 偏好 + 提醒渠道。打开应用即补实例、重挂闹钟（与旧版一致）。 */
@@ -22,6 +26,44 @@ class App : Application() {
     lateinit var db: Db
     val prefs by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
     val mediaDir: File by lazy { File(getExternalFilesDir(null) ?: filesDir, "media").apply { mkdirs() } }
+    val autoBackupDir: File by lazy { File(getExternalFilesDir(null) ?: filesDir, "auto-backups").apply { mkdirs() } }
+    private val autoBackupLock = Any()
+
+    fun collectStylePrefs(): JsonObject = buildJsonObject {
+        prefs.all.filterKeys { it.startsWith("list_color:") || it.startsWith("list_icon:") }
+            .forEach { (k, v) -> (v as? Int)?.let { put(k, it) } }
+    }
+
+    fun isAutoBackupEnabled(): Boolean = prefs.getBoolean(PREF_AUTO_BACKUP, true)
+
+    fun runAutoBackupIfDue(): File? = synchronized(autoBackupLock) {
+        if (!isAutoBackupEnabled()) return null
+        val now = System.currentTimeMillis()
+        val last = prefs.getLong(PREF_LAST_AUTO_BACKUP, 0L)
+        val created = AutoBackup.runIfDue(
+            backupDir = autoBackupDir,
+            db = db,
+            nowMillis = now,
+            lastBackupMillis = last,
+            settings = collectStylePrefs(),
+        ) { name -> mediaDir.resolve(name).takeIf { it.isFile }?.readBytes() }
+        if (created != null) {
+            prefs.edit().putLong(PREF_LAST_AUTO_BACKUP, now).apply()
+        }
+        created
+    }
+
+    fun runAutoBackupNow(): File = synchronized(autoBackupLock) {
+        val now = System.currentTimeMillis()
+        val created = AutoBackup.runNow(
+            backupDir = autoBackupDir,
+            db = db,
+            nowMillis = now,
+            settings = collectStylePrefs(),
+        ) { name -> mediaDir.resolve(name).takeIf { it.isFile }?.readBytes() }
+        prefs.edit().putLong(PREF_LAST_AUTO_BACKUP, now).apply()
+        created
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -54,6 +96,7 @@ class App : Application() {
         Recurrence.expand(db, System.currentTimeMillis())
         Reminders.rescheduleAll(this)
         ReminderMaintenanceJob.schedule(this)
+        Thread { runCatching { runAutoBackupIfDue() } }.start()
         // 每日维护：补未来实例（旧版 Recurrence 自闹钟的等价物）
         val am = getSystemService(AlarmManager::class.java)
         val pi = PendingIntent.getBroadcast(
@@ -68,6 +111,8 @@ class App : Application() {
         const val CHANNEL_ALARM = "alarm_strong"
         const val CHANNEL_GUARD = "keep_alive_guard"
         const val ACTION_DAILY_MAINTENANCE = "io.github.wufei.yiqi.DAILY_MAINTENANCE"
+        const val PREF_AUTO_BACKUP = "auto_backup_enabled"
+        const val PREF_LAST_AUTO_BACKUP = "auto_backup_last_ms"
     }
 }
 

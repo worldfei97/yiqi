@@ -21,12 +21,13 @@ dependencies {
     implementation("org.jetbrains.compose.foundation:foundation:1.9.0")
 }
 
-val yiqiPackageVersion = "0.2.0"
+val yiqiVersion = providers.gradleProperty("yiqi.version").get()
+val yiqiPackageVersion = providers.gradleProperty("yiqi.packageVersion").get()
 
 tasks.processResources {
-    inputs.property("yiqiPackageVersion", yiqiPackageVersion)
+    inputs.property("yiqiVersion", yiqiVersion)
     filesMatching("yiqi-version.txt") {
-        expand("version" to yiqiPackageVersion)
+        expand("version" to yiqiVersion)
     }
 }
 

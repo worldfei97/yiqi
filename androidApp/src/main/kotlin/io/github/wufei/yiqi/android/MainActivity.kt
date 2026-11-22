@@ -178,10 +178,10 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
     var focusSignal by remember { mutableIntStateOf(if (quickAdd) 1 else 0) }
     var listKey by rememberSaveable { mutableStateOf("today") }
     var noteListId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var editorTaskId by remember { mutableStateOf<Long?>(null) } // -1 = 新建
-    var editorPrefillDue by remember { mutableStateOf<Long?>(null) }
-    var noteId by remember { mutableStateOf<Long?>(null) } // -1 = 新建
-    var notePrefillListId by remember { mutableStateOf<Long?>(null) }
+    var editorTaskId by rememberSaveable { mutableStateOf<Long?>(null) } // -1 = 新建
+    var editorPrefillDue by rememberSaveable { mutableStateOf<Long?>(null) }
+    var noteId by rememberSaveable { mutableStateOf<Long?>(null) } // -1 = 新建
+    var notePrefillListId by rememberSaveable { mutableStateOf<Long?>(null) }
     var openIdeaNoteId by remember { mutableStateOf<Long?>(null) }
     var showGlobalSearch by remember { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
@@ -212,13 +212,9 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
         showTrash = false
     }
 
-    BackHandler(enabled = showGlobalSearch || editorTaskId != null || noteId != null || showTrash || showSettings || drawerState.isOpen) {
+    BackHandler(enabled = showGlobalSearch || showTrash || showSettings || drawerState.isOpen) {
         when {
             showGlobalSearch -> showGlobalSearch = false
-            editorTaskId != null || noteId != null -> {
-                editorTaskId = null
-                noteId = null
-            }
             showTrash -> {
                 showTrash = false
                 showSettings = true
@@ -390,11 +386,9 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
             },
         ) { padding ->
             val keyboardPadding = if (tab == 0 && !showSettings && !showTrash) {
-                // 底栏已经留出了空间，只补足键盘超出这部分的高度。
-                Modifier.consumeWindowInsets(PaddingValues(bottom = padding.calculateBottomPadding()))
-                    .imePadding()
+                Modifier.imePadding()
             } else Modifier
-            Box(Modifier.fillMaxSize().padding(padding).then(keyboardPadding)) {
+            Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).then(keyboardPadding)) {
                 val screenKey = when {
                     showSettings -> "settings"
                     showTrash -> "trash"
@@ -549,7 +543,7 @@ private fun FloatingPillBottomBar(
                         horizontalArrangement = Arrangement.Center,
                         modifier = Modifier
                             .weight(1f)
-                            .height(44.dp)
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(22.dp))
                             .background(if (selected) colors.primaryContainer else Color.Transparent)
                             .clickable { onSelect(idx) }

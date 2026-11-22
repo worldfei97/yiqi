@@ -90,11 +90,13 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
     var showTheme by remember { mutableStateOf(false) }
     var showAccent by remember { mutableStateOf(false) }
     var showAlarmDuration by remember { mutableStateOf(false) }
+    var showAutoBackups by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
     var importResult by remember { mutableStateOf<String?>(null) }
     var resumeTick by remember { mutableIntStateOf(0) }
     var alarmStrong by remember { mutableStateOf(app.prefs.getBoolean(Reminders.PREF_ALARM_STRONG, true)) }
     var alarmDurationSec by remember { mutableIntStateOf(app.prefs.getInt(Reminders.PREF_ALARM_DURATION_SEC, 60)) }
+    var autoBackupEnabled by remember { mutableStateOf(app.isAutoBackupEnabled()) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val windowFocused = LocalWindowInfo.current.isWindowFocused
 
@@ -415,6 +417,42 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                     Text("$trashCount 项", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 HorizontalDivider(color = divColor)
+                val autoBackupFiles = remember(dataVersion, showAutoBackups, resumeTick) {
+                    io.github.wufei.yiqi.backup.AutoBackup.list(app.autoBackupDir)
+                }
+                val lastAutoMs = app.prefs.getLong(App.PREF_LAST_AUTO_BACKUP, 0L)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("自动本地备份", fontSize = 16.sp)
+                        Spacer(Modifier.height(2.dp))
+                        val desc = if (autoBackupEnabled) {
+                            val tail = if (lastAutoMs > 0L) " · 最近 ${Ui.dateHead(lastAutoMs)} ${Ui.time(lastAutoMs)}" else ""
+                            "每天自动备份并保留最近 7 份（已存 ${autoBackupFiles.size} 份$tail）"
+                        } else {
+                            "关：仅在手动点击「导出备份」时生成备份文件"
+                        }
+                        Text(desc, fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                    }
+                    Switch(autoBackupEnabled, { checked ->
+                        autoBackupEnabled = checked
+                        app.prefs.edit().putBoolean(App.PREF_AUTO_BACKUP, checked).apply()
+                        if (checked) Thread { runCatching { app.runAutoBackupIfDue() } }.start()
+                        onBump()
+                    })
+                }
+                HorizontalDivider(color = divColor)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().clickable { showAutoBackups = true }.padding(vertical = 15.dp),
+                ) {
+                    Text("管理自动备份", fontSize = 16.sp)
+                    Spacer(Modifier.weight(1f))
+                    Text("${autoBackupFiles.size} 份", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                HorizontalDivider(color = divColor)
                 Text("导出备份", fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable { export.launch(Backup.fileName(System.currentTimeMillis())) }.padding(vertical = 15.dp))
                 HorizontalDivider(color = divColor)
                 Text("导入备份", fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable { import.launch(arrayOf("application/zip")) }.padding(vertical = 15.dp))
@@ -527,6 +565,19 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                 }
             },
             confirmButton = { TextButton(onClick = { showAbout = false }) { Text("关闭") } },
+        )
+    }
+    if (showAutoBackups) {
+        AutoBackupManagerDialog(
+            onRestored = { msg ->
+                showAutoBackups = false
+                onBump()
+                importResult = msg
+            },
+            onDismiss = {
+                showAutoBackups = false
+                onBump()
+            },
         )
     }
     if (showAlarmDuration) {

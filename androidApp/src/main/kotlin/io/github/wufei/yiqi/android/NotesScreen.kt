@@ -423,7 +423,7 @@ private fun NoteCard(
                     ) {
                         Icon(IcPushPin, "已置顶", modifier = Modifier.size(11.dp), tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(3.dp))
-                        Text("置顶", fontSize = 10.5.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
+                        Text("置顶", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
                     }
                 }
                 if (n.title.isNotBlank()) Text(
@@ -435,6 +435,7 @@ private fun NoteCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 3, overflow = TextOverflow.Ellipsis,
                 )
+                NoteChecklistBadge(body = n.body, bodyFormat = n.body_format)
                 if (images.isNotEmpty()) {
                     NoteImageThumbnails(
                         images, onOpenImage,

@@ -15,6 +15,9 @@ val keystoreProps = Properties().apply {
     if (keystorePropsFile.exists()) keystorePropsFile.inputStream().use { load(it) }
 }
 
+val yiqiVersion = providers.gradleProperty("yiqi.version").get()
+val yiqiVersionCode = providers.gradleProperty("yiqi.versionCode").get().toInt()
+
 android {
     namespace = "io.github.wufei.yiqi.android"
     compileSdk = 35
@@ -22,8 +25,8 @@ android {
         applicationId = "io.github.wufei.yiqi"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2"
+        versionCode = yiqiVersionCode
+        versionName = yiqiVersion
         testInstrumentationRunner = "io.github.wufei.yiqi.android.CoreInstrumentation"
     }
     if (keystorePropsFile.exists()) {
@@ -68,4 +71,15 @@ dependencies {
     implementation("app.cash.sqldelight:android-driver:2.4.1")
     implementation("androidx.activity:activity-compose:1.9.3")
     androidTestImplementation("app.cash.sqldelight:android-driver:2.4.1")
+}
+
+// 统一正式包命名：assembleRelease 后自动生成 yiqi-<version>.apk
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+    doLast {
+        val releaseDir = layout.buildDirectory.dir("outputs/apk/release").get().asFile
+        val src = File(releaseDir, "androidApp-release.apk")
+        if (src.isFile) {
+            src.copyTo(File(releaseDir, "yiqi-$yiqiVersion.apk"), overwrite = true)
+        }
+    }
 }
