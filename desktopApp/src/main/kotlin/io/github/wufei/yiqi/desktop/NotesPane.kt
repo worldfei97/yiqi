@@ -456,23 +456,73 @@ fun NotesPane(
         } else {
             // ---------------- 窄屏模式：单列记事列表 + 弹窗编辑 ----------------
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-                Column(Modifier.widthIn(max = 920.dp).fillMaxSize().padding(20.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Text(title, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.width(8.dp))
-                        Text("${notes.size}", fontSize = 14.sp, color = MaterialTheme.colorScheme.outline)
-                        if (exportNotice.isNotBlank()) {
-                            Spacer(Modifier.width(12.dp))
-                            Text(exportNotice, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                Column(Modifier.widthIn(max = 920.dp).fillMaxSize().padding(16.dp)) {
+                    // 第一行：标题 + 计数 + 新建记事按钮（确保窄窗下始终完整可见）
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                title,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "${notes.size}",
+                                fontSize = 13.5.sp,
+                                color = MaterialTheme.colorScheme.outline,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
-                        Spacer(Modifier.weight(1f))
+                        Button(
+                            onClick = { onEdit(-1L) },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.height(34.dp),
+                        ) {
+                            Icon(Icons.Filled.Add, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("新建记事", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+                        }
+                    }
+                    if (exportNotice.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(exportNotice, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    // 第二行：自适应搜索框 + 排序按钮
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        DesktopSearchBox(
+                            value = searchQuery,
+                            onValueChange = onSearchChange,
+                            placeholder = "搜索记事 (Ctrl+F)",
+                            focusRequester = searchFocus,
+                            modifier = Modifier.weight(1f),
+                        )
                         Box {
-                            val sortLabel = when (sortMode) {
-                                "created" -> "排序：创建时间"
-                                "title" -> "排序：标题"
-                                else -> "排序：更新时间"
+                            val sortShort = when (sortMode) {
+                                "created" -> "创建"
+                                "title" -> "标题"
+                                else -> "更新"
                             }
-                            TextButton(onClick = { showSortMenu = true }) { Text(sortLabel, fontSize = 12.5.sp, maxLines = 1, softWrap = false) }
+                            TextButton(
+                                onClick = { showSortMenu = true },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            ) { Text("排序:$sortShort", fontSize = 12.5.sp, maxLines = 1, softWrap = false) }
                             DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
                                 listOf("updated" to "按更新时间", "created" to "按创建时间", "title" to "按标题").forEach { (k, label) ->
                                     DropdownMenuItem(
@@ -491,22 +541,8 @@ fun NotesPane(
                                 }
                             }
                         }
-                        Spacer(Modifier.width(6.dp))
-                        DesktopSearchBox(
-                            value = searchQuery,
-                            onValueChange = onSearchChange,
-                            placeholder = "搜索记事 (Ctrl+F)",
-                            focusRequester = searchFocus,
-                            modifier = Modifier.width(200.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Button(onClick = { onEdit(-1L) }, shape = RoundedCornerShape(12.dp)) {
-                            Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("新建记事", maxLines = 1, softWrap = false)
-                        }
                     }
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(12.dp))
 
                     if (filtered.isEmpty()) {
                         EmptyMascotState(
@@ -817,8 +853,10 @@ fun NoteEditorDialog(noteId: Long?, defaultListId: Long? = null, onClose: () -> 
             contentAlignment = Alignment.Center,
         ) {
             val desiredWidth = if (viewMode == NoteViewMode.SPLIT) 1080.dp else 780.dp
-            val clampedWidth = minOf(desiredWidth, (maxWidth - 40.dp).coerceAtLeast(560.dp))
-            val clampedHeight = minOf(820.dp, (maxHeight - 36.dp).coerceAtLeast(480.dp))
+            val availableWidth = (maxWidth - 40.dp).coerceAtLeast(240.dp)
+            val availableHeight = (maxHeight - 36.dp).coerceAtLeast(240.dp)
+            val clampedWidth = minOf(desiredWidth, availableWidth)
+            val clampedHeight = minOf(820.dp, availableHeight)
 
             Box(
                 modifier = Modifier
@@ -1736,21 +1774,25 @@ internal fun NoteEditorPanel(
                 }
 
                 HorizontalDivider(Modifier.padding(vertical = 10.dp))
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (currentNoteId != null) {
-                        TextButton(onClick = {
-                            val delId = currentNoteId!!
-                            val now = System.currentTimeMillis()
-                            db.yiqi.notesQueries.softDeleteNote(now, now, delId)
-                            discardStagedAddedFiles()
-                            DesktopApp.bump()
-                            onDeleted(delId)
-                            if (!embedded) onClose()
-                        }) {
+                        TextButton(
+                            onClick = {
+                                val delId = currentNoteId!!
+                                val now = System.currentTimeMillis()
+                                db.yiqi.notesQueries.softDeleteNote(now, now, delId)
+                                discardStagedAddedFiles()
+                                DesktopApp.bump()
+                                onDeleted(delId)
+                                if (!embedded) onClose()
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
                             Icon(Icons.Filled.Delete, null, tint = Pal.danger, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("删除", color = Pal.danger, maxLines = 1, softWrap = false)
@@ -1759,24 +1801,42 @@ internal fun NoteEditorPanel(
                     Spacer(Modifier.weight(1f))
                     if (embedded) {
                         if (hasChanges || currentNoteId == null) {
-                            TextButton(onClick = requestClose) {
+                            TextButton(
+                                onClick = requestClose,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
                                 Text(if (currentNoteId == null) "取消新建" else "还原修改", maxLines = 1, softWrap = false)
                             }
                         }
                         if (viewMode != NoteViewMode.READ || hasChanges) {
-                            Button(enabled = canSave, onClick = { commitSave(closeAfter = false) }) {
+                            Button(
+                                enabled = canSave,
+                                onClick = { commitSave(closeAfter = false) },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            ) {
                                 Text("保存 (Ctrl+S)", maxLines = 1, softWrap = false)
                             }
                         }
                     } else {
-                        TextButton(onClick = requestClose) {
+                        TextButton(
+                            onClick = requestClose,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
                             Text(if (viewMode == NoteViewMode.READ && !hasChanges) "关闭" else "取消", maxLines = 1, softWrap = false)
                         }
                         if (viewMode != NoteViewMode.READ || hasChanges) {
-                            OutlinedButton(enabled = canSave, onClick = { commitSave(closeAfter = false) }) {
+                            OutlinedButton(
+                                enabled = canSave,
+                                onClick = { commitSave(closeAfter = false) },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            ) {
                                 Text("暂存 (Ctrl+S)", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
                             }
-                            Button(enabled = canSave, onClick = { commitSave(closeAfter = true) }) {
+                            Button(
+                                enabled = canSave,
+                                onClick = { commitSave(closeAfter = true) },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            ) {
                                 Text("保存", maxLines = 1, softWrap = false)
                             }
                         }
