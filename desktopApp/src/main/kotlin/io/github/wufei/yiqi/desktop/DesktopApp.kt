@@ -155,9 +155,28 @@ object DesktopApp {
     @Volatile private var autoBackupRunning: Boolean = false
     var showWindow: () -> Unit = {}
 
-    /** 全局快捷键触发时 bump：界面切到想法并聚焦快速添加。 */
+    /** 独立轻量速记浮条触发序号（> 0 时展示屏幕居中偏上的速记浮窗，不拉起主窗）。 */
+    val quickCaptureSeq = mutableStateOf(0L)
+
+    /** 全局快捷键触发时 bump（供打开主窗后跳转场景）。 */
     val quickAddSignal = mutableStateOf(0L)
     var onHotkey: () -> Unit = {}
+
+    fun openQuickCapture() {
+        SwingUtilities.invokeLater {
+            Snapshot.withMutableSnapshot {
+                quickCaptureSeq.value = quickCaptureSeq.value + 1L
+            }
+        }
+    }
+
+    fun dismissQuickCapture() {
+        SwingUtilities.invokeLater {
+            Snapshot.withMutableSnapshot {
+                quickCaptureSeq.value = 0L
+            }
+        }
+    }
 
     fun acquireSingleInstance(): Boolean {
         val lockFile = File(dataDir, "yiqi.lock").toPath()

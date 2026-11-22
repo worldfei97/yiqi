@@ -169,7 +169,6 @@ fun TasksPane(
         "today" -> "今天"
         "week" -> "最近7天"
         "plan" -> "计划"
-        "nodate" -> "无日期"
         "done" -> "已完成"
         "inbox" -> "收集箱"
         else -> lists.firstOrNull { it._id == listKey.removePrefix("list:").toLongOrNull() }?.name ?: "待办"
@@ -357,7 +356,6 @@ fun TasksPane(
                                 listKey == "today" -> "今天的待办都清空啦"
                                 listKey == "week" -> "最近 7 天暂无待办"
                                 listKey == "plan" -> "还没有计划中的待办"
-                                listKey == "nodate" -> "没有未排期的待办"
                                 listKey == "done" -> "还没有已完成的待办"
                                 else -> "还没有待办"
                             }

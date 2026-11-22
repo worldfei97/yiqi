@@ -1,6 +1,7 @@
 package io.github.wufei.yiqi.desktop
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
@@ -14,9 +15,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -30,11 +35,13 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -43,7 +50,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -54,9 +64,14 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -72,7 +87,12 @@ import androidx.compose.ui.window.rememberWindowState
 import com.sun.jna.Native
 import com.sun.jna.platform.win32.User32
 import com.sun.jna.platform.win32.WinDef
+import io.github.wufei.yiqi.notes.IdeaActions
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.swing.Swing
+import kotlinx.coroutines.withContext
 import java.awt.GraphicsEnvironment
 import java.awt.Window as AwtWindow
 import java.awt.event.WindowEvent
@@ -300,6 +320,253 @@ fun DesktopToastWindow(
                             } else {
                                 Text("点击右上角或 18 秒后自动收起", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 全局热键（默认 Ctrl+Alt+Y）唤起的独立置顶轻量速记浮条：
+ * 无边框透明圆角，居中偏上浮现，不拉起整个大主窗；
+ * 支持 Enter 秒记到「想法（无日期待办）」自动收起、Shift+Enter 换行、Ctrl+V 粘贴截图/文件、Esc 取消并清理暂存附件。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun DesktopQuickCaptureWindow(
+    seq: Long,
+    dark: Boolean,
+    onOpenMainWindow: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val barWidth = 568
+    val barHeight = 224
+    val pos = remember {
+        runCatching {
+            val bounds = GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds
+            val x = bounds.x + (bounds.width - barWidth) / 2
+            val y = bounds.y + ((bounds.height - barHeight) * 0.26).toInt().coerceAtLeast(36)
+            WindowPosition(x.dp, y.dp)
+        }.getOrDefault(WindowPosition.Aligned(Alignment.TopCenter))
+    }
+
+    var input by remember { mutableStateOf("") }
+    var pendingAttachments by remember { mutableStateOf<List<Triple<String, String, Long>>>(emptyList()) }
+    var pasteHint by remember { mutableStateOf("") }
+    val focusRequester = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
+
+    fun cleanupStaged() {
+        pendingAttachments.forEach { (path, _, _) ->
+            runCatching { DesktopApp.mediaDir.resolve(path).delete() }
+            WindowsMedia.evictMediaCache(path)
+        }
+        pendingAttachments = emptyList()
+        pasteHint = ""
+    }
+
+    fun closeWithCleanup() {
+        cleanupStaged()
+        input = ""
+        onClose()
+    }
+
+    fun pasteMedia() {
+        scope.launch(Dispatchers.Swing) {
+            val imported = withContext(Dispatchers.IO) { WindowsMedia.importClipboardMedia() }
+            if (imported.isNotEmpty()) {
+                pendingAttachments = pendingAttachments + imported
+                pasteHint = "已粘贴 ${pendingAttachments.size} 个附件"
+            }
+        }
+    }
+
+    fun submitAndClose() {
+        val text = input.trim()
+        if (text.isEmpty() && pendingAttachments.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val toSave = pendingAttachments.map { (path, mime, len) ->
+            val size = if (len > 0L) len else DesktopApp.mediaDir.resolve(path).takeIf { it.isFile }?.length() ?: 0L
+            Triple(path, mime, size)
+        }
+        IdeaActions.createQuickIdea(DesktopApp.db, text, toSave, now)
+        pendingAttachments = emptyList()
+        pasteHint = ""
+        input = ""
+        DesktopApp.bump()
+        onClose()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { cleanupStaged() }
+    }
+
+    Window(
+        onCloseRequest = ::closeWithCleanup,
+        title = "意栖 · 快速记想法",
+        undecorated = true,
+        transparent = true,
+        resizable = false,
+        alwaysOnTop = true,
+        state = rememberWindowState(
+            width = barWidth.dp,
+            height = barHeight.dp,
+            position = pos,
+        ),
+        onPreviewKeyEvent = { ev ->
+            if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
+                closeWithCleanup()
+                true
+            } else false
+        },
+    ) {
+        LaunchedEffect(seq, window) {
+            bringToFront(window)
+            delay(40)
+            runCatching { focusRequester.requestFocus() }
+        }
+        MaterialTheme(colorScheme = Pal.colorScheme(dark)) {
+            Surface(
+                modifier = Modifier.fillMaxSize().padding(8.dp),
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                shadowElevation = 12.dp,
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    // 顶部紧凑状态栏
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Box(
+                            Modifier.size(22.dp).clip(RoundedCornerShape(6.dp)).background(BrandTileBrush),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Image(painter = rememberVectorPainter(IcBrandMark), contentDescription = null, modifier = Modifier.size(22.dp))
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "意栖 · 快速记想法",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        TextButton(
+                            onClick = {
+                                cleanupStaged()
+                                onOpenMainWindow()
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(28.dp),
+                        ) {
+                            Text("打开主窗", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                        }
+                        IconButton(onClick = ::closeWithCleanup, modifier = Modifier.size(26.dp)) {
+                            Icon(Icons.Filled.Close, "关闭", modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.outline)
+                        }
+                    }
+
+                    // 多行速记输入框
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        shape = RoundedCornerShape(12.dp),
+                        placeholder = { Text("闪念、待办、截图随手记下来…", fontSize = 13.5.sp) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .focusRequester(focusRequester)
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.type == KeyEventType.KeyDown) {
+                                    when {
+                                        ev.key == Key.Enter && !ev.isShiftPressed && !ev.isCtrlPressed && !ev.isAltPressed -> {
+                                            submitAndClose()
+                                            true
+                                        }
+                                        ev.isCtrlPressed && ev.key == Key.V && WindowsMedia.hasClipboardMedia() -> {
+                                            pasteMedia()
+                                            true
+                                        }
+                                        ev.key == Key.Escape -> {
+                                            closeWithCleanup()
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                } else false
+                            },
+                        maxLines = 3,
+                    )
+
+                    // 粘贴附件胶囊行（有附件时展示）
+                    if (pendingAttachments.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                pasteHint.ifBlank { "已粘贴 ${pendingAttachments.size} 个附件" },
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.align(Alignment.CenterVertically),
+                            )
+                            pendingAttachments.forEach { (path, _, _) ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.clip(RoundedCornerShape(7.dp))
+                                        .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f))
+                                        .padding(start = 7.dp, end = 3.dp, top = 2.dp, bottom = 2.dp),
+                                ) {
+                                    Text(
+                                        path,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 140.dp),
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            runCatching { DesktopApp.mediaDir.resolve(path).delete() }
+                                            WindowsMedia.evictMediaCache(path)
+                                            pendingAttachments = pendingAttachments.filterNot { it.first == path }
+                                            pasteHint = if (pendingAttachments.isEmpty()) "" else "已粘贴 ${pendingAttachments.size} 个附件"
+                                        },
+                                        modifier = Modifier.size(16.dp),
+                                    ) {
+                                        Icon(Icons.Filled.Close, "移除附件", modifier = Modifier.size(11.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 底部快捷键提示 + 记录按钮
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            "Enter 记录 · Shift+Enter 换行 · Ctrl+V 贴图 · Esc 关闭",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.outline,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            enabled = input.isNotBlank() || pendingAttachments.isNotEmpty(),
+                            onClick = ::submitAndClose,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                            modifier = Modifier.height(32.dp),
+                        ) {
+                            Text("记录", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
                         }
                     }
                 }

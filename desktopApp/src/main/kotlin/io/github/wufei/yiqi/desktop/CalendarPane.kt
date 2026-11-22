@@ -5,6 +5,7 @@ package io.github.wufei.yiqi.desktop
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -42,6 +43,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +53,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -59,6 +64,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import io.github.wufei.yiqi.core.Reminds
+import io.github.wufei.yiqi.core.TimelineDragMath
 import io.github.wufei.yiqi.db.Tasks
 import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.LocalDate
@@ -68,16 +76,18 @@ import kotlinx.datetime.minus
 import kotlinx.datetime.number
 import kotlinx.datetime.plus
 import kotlinx.datetime.toInstant
+import java.awt.Cursor
 import kotlin.time.ExperimentalTime
 
-/** 日历页：支持 月（宽屏左右分栏）/ 周（7列时间轴）/ 日（单日时间轴）三态切换。 */
+/** 日历页：支持 月（宽屏左右分栏）/ 周（7列时间轴）/ 日（单日时间轴）三态切换，周/日时间轴支持鼠标上下拖拽改时间与缩放时长。 */
 @Composable
 fun CalendarPane(dark: Boolean, version: Long, onEdit: (Long, Long?) -> Unit) {
+    val db = DesktopApp.db
     val today = remember(version) { local(System.currentTimeMillis()).date }
     var mode by remember { mutableIntStateOf(0) } // 0 月 1 周 2 日
     var selected by remember { mutableStateOf(today) }
     val tasks = remember(version) {
-        DesktopApp.db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L }
+        db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L }
     }
     val byDayActive = remember(tasks) {
         tasks.filter { it.done == 0L && it.due != null }.groupBy { local(it.due!!).date }
@@ -88,6 +98,28 @@ fun CalendarPane(dark: Boolean, version: Long, onEdit: (Long, Long?) -> Unit) {
 
     val weekStart = remember(selected) {
         selected.minus(DatePeriod(days = selected.dayOfWeek.ordinal))
+    }
+
+    fun commitTimelineReschedule(task: Tasks, day: LocalDate, newStartMin: Int, newEndMin: Int?) {
+        val clampedStart = newStartMin.coerceIn(0, TimelineDragMath.MAX_START_MINUTE)
+        val newDue = day.atTime(clampedStart / 60, clampedStart % 60).toInstant(desktopZone).toEpochMilliseconds()
+        val newEnd = newEndMin?.let { endMin ->
+            val clampedEnd = endMin.coerceIn(clampedStart + TimelineDragMath.STEP_MINUTES, TimelineDragMath.DAY_MINUTES)
+            if (clampedEnd >= TimelineDragMath.DAY_MINUTES) {
+                day.plus(DatePeriod(days = 1)).atStartOfDayIn(desktopZone).toEpochMilliseconds()
+            } else {
+                day.atTime(clampedEnd / 60, clampedEnd % 60).toInstant(desktopZone).toEpochMilliseconds()
+            }
+        }
+        if (newDue == task.due && newEnd == task.end) return
+        val now = System.currentTimeMillis()
+        db.yiqi.transaction {
+            db.yiqi.tasksQueries.setTaskDue(newDue, newEnd, now, task._id)
+            if (Reminds.load(db, task._id).isEmpty()) {
+                Reminds.replace(db, task._id, listOf(0))
+            }
+        }
+        DesktopApp.bump()
     }
 
     Column(Modifier.fillMaxSize().padding(20.dp)) {
@@ -102,8 +134,18 @@ fun CalendarPane(dark: Boolean, version: Long, onEdit: (Long, Long?) -> Unit) {
                         onClick = { mode = idx },
                         icon = {},
                         shape = SegmentedButtonDefaults.itemShape(idx, 3),
-                    ) { Text(label, fontSize = 12.sp) }
+                    ) { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
                 }
+            }
+            if (mode != 0) {
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    "拖拽卡片移动时间 · 拖拽底边调时长（15分钟对齐）",
+                    fontSize = 11.5.sp,
+                    color = MaterialTheme.colorScheme.outline,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             Spacer(Modifier.weight(1f))
             TextButton(onClick = {
@@ -129,13 +171,13 @@ fun CalendarPane(dark: Boolean, version: Long, onEdit: (Long, Long?) -> Unit) {
                     else -> selected.plus(DatePeriod(days = 1))
                 }
             }) { Text("›") }
-            TextButton(onClick = { selected = today }) { Text("今天") }
+            TextButton(onClick = { selected = today }) { Text("今天", maxLines = 1, softWrap = false) }
             TextButton(onClick = {
                 onEdit(-1L, selected.atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds())
             }) {
                 Icon(Icons.Filled.Add, null, Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("新建")
+                Text("新建", maxLines = 1, softWrap = false)
             }
         }
         Spacer(Modifier.height(12.dp))
@@ -156,11 +198,13 @@ fun CalendarPane(dark: Boolean, version: Long, onEdit: (Long, Long?) -> Unit) {
                 tasksByDay = byDayAll,
                 onSelectDay = { selected = it; mode = 2 },
                 onEdit = { onEdit(it, null) },
+                onReschedule = ::commitTimelineReschedule,
             )
             else -> DayTimelineView(
                 day = selected,
                 tasks = byDayAll[selected].orEmpty(),
                 onEdit = { onEdit(it, null) },
+                onReschedule = ::commitTimelineReschedule,
             )
         }
     }
@@ -289,11 +333,18 @@ private fun MonthSplitView(
     }
 }
 
-/* ---------------- 周 / 日时间轴（平移自 Android CalendarTimeline.kt） ---------------- */
+/* ---------------- 周 / 日时间轴（支持鼠标拖拽整体平移与底边调时长） ---------------- */
 
-private data class DesktopTBlock(val task: Tasks, val start: Int, val end: Int, val lane: Int, val lanes: Int)
+private data class DesktopTBlock(
+    val task: Tasks,
+    val start: Int,
+    val actualEnd: Int?,
+    val visualEnd: Int,
+    val lane: Int,
+    val lanes: Int,
+)
 
-private const val DAY_MINUTES = 24 * 60
+private const val DAY_MINUTES = TimelineDragMath.DAY_MINUTES
 private const val MIN_BLOCK_MINUTES = 36
 private val timelineHourHeight = 58.dp
 private val timeGutter = 50.dp
@@ -304,34 +355,38 @@ private fun minOfDay(millis: Long): Int {
 }
 
 private fun layoutBlocks(tasks: List<Tasks>): List<DesktopTBlock> {
+    data class RawItem(val task: Tasks, val start: Int, val actualEnd: Int?, val visualEnd: Int)
+
     val items = tasks.mapNotNull { task ->
         val due = task.due ?: return@mapNotNull null
         val l = local(due)
         val minute = l.hour * 60 + l.minute
         val nextDay = l.date.plus(DatePeriod(days = 1)).atStartOfDayIn(desktopZone).toEpochMilliseconds()
         val endMinute = task.end?.let { if (it >= nextDay) DAY_MINUTES else minOfDay(it) }
-        val end = maxOf(endMinute ?: minute, minute + MIN_BLOCK_MINUTES)
-        Triple(task, minute, end)
-    }.sortedBy { it.second }
+        val visualEnd = maxOf(endMinute ?: minute, minute + MIN_BLOCK_MINUTES)
+        RawItem(task, minute, endMinute, visualEnd)
+    }.sortedBy { it.start }
     val out = mutableListOf<DesktopTBlock>()
     var i = 0
     while (i < items.size) {
         var j = i
-        var clusterEnd = items[i].third
-        while (j + 1 < items.size && items[j + 1].second < clusterEnd) {
+        var clusterEnd = items[i].visualEnd
+        while (j + 1 < items.size && items[j + 1].start < clusterEnd) {
             j++
-            clusterEnd = maxOf(clusterEnd, items[j].third)
+            clusterEnd = maxOf(clusterEnd, items[j].visualEnd)
         }
         val cluster = items.subList(i, j + 1)
         val laneEnds = mutableListOf<Int>()
         val assigned = mutableListOf<Int>()
-        for ((_, s, e) in cluster) {
-            var lane = laneEnds.indexOfFirst { it <= s }
-            if (lane == -1) { lane = laneEnds.size; laneEnds.add(e) } else laneEnds[lane] = e
+        for (item in cluster) {
+            var lane = laneEnds.indexOfFirst { it <= item.start }
+            if (lane == -1) { lane = laneEnds.size; laneEnds.add(item.visualEnd) } else laneEnds[lane] = item.visualEnd
             assigned.add(lane)
         }
         val lanes = laneEnds.size
-        cluster.forEachIndexed { k, (t, s, e) -> out.add(DesktopTBlock(t, s, e, assigned[k], lanes)) }
+        cluster.forEachIndexed { k, item ->
+            out.add(DesktopTBlock(item.task, item.start, item.actualEnd, item.visualEnd, assigned[k], lanes))
+        }
         i = j + 1
     }
     return out
@@ -345,6 +400,7 @@ private fun WeekTimelineView(
     tasksByDay: Map<LocalDate, List<Tasks>>,
     onSelectDay: (LocalDate) -> Unit,
     onEdit: (Long) -> Unit,
+    onReschedule: (Tasks, LocalDate, Int, Int?) -> Unit,
 ) {
     val days = remember(weekStart) { (0..6).map { weekStart.plus(DatePeriod(days = it)) } }
     Surface(
@@ -354,7 +410,7 @@ private fun WeekTimelineView(
         border = Pal.softCardBorder(MaterialTheme.colorScheme),
     ) {
         Column(Modifier.fillMaxSize().padding(10.dp)) {
-            Row(Modifier.fillMaxWidth().padding(start = timeGutter, end = 4.dp, bottom = 6.dp)) {
+            Row(Modifier.fillMaxWidth().padding(start = timeGutter, end = 12.dp, bottom = 6.dp)) {
                 days.forEach { d ->
                     val scheme = MaterialTheme.colorScheme
                     val isToday = d == today
@@ -384,7 +440,7 @@ private fun WeekTimelineView(
                 }
             }
             val tasks = remember(days, tasksByDay) { days.map { tasksByDay[it].orEmpty() } }
-            TimelineGrid(tasks, Modifier.weight(1f), onEdit)
+            TimelineGrid(days, tasks, Modifier.weight(1f), onEdit, onReschedule)
         }
     }
 }
@@ -394,6 +450,7 @@ private fun DayTimelineView(
     day: LocalDate,
     tasks: List<Tasks>,
     onEdit: (Long) -> Unit,
+    onReschedule: (Tasks, LocalDate, Int, Int?) -> Unit,
 ) {
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -408,20 +465,25 @@ private fun DayTimelineView(
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(bottom = 8.dp),
             )
-            TimelineGrid(listOf(tasks), Modifier.weight(1f), onEdit)
+            TimelineGrid(listOf(day), listOf(tasks), Modifier.weight(1f), onEdit, onReschedule)
         }
     }
 }
 
 @Composable
-private fun TimelineGrid(tasksByDate: List<List<Tasks>>, modifier: Modifier, onEdit: (Long) -> Unit) {
+private fun TimelineGrid(
+    days: List<LocalDate>,
+    tasksByDate: List<List<Tasks>>,
+    modifier: Modifier,
+    onEdit: (Long) -> Unit,
+    onReschedule: (Tasks, LocalDate, Int, Int?) -> Unit,
+) {
     val scroll = rememberScrollState()
     val pxPerMin = with(LocalDensity.current) { timelineHourHeight.toPx() } / 60f
     val earliest = tasksByDate.minOfOrNull { tasks -> tasks.minOfOrNull { minOfDay(it.due!!) } ?: DAY_MINUTES }
         ?.takeIf { it < DAY_MINUTES }
-    LaunchedEffect(tasksByDate, pxPerMin) {
+    LaunchedEffect(days, pxPerMin) {
         val first = earliest ?: 8 * 60
-        // 向下对齐到整点（如 07:00），避免开场顶部小时标签被裁剪一半
         val startHour = ((first / 60) - 1).coerceAtLeast(0)
         scroll.scrollTo((startHour * 60 * pxPerMin).toInt())
     }
@@ -429,58 +491,144 @@ private fun TimelineGrid(tasksByDate: List<List<Tasks>>, modifier: Modifier, onE
     val scheme = MaterialTheme.colorScheme
     val grid = scheme.outlineVariant.copy(alpha = 0.85f)
     val hourTextColor = scheme.onSurface.copy(alpha = 0.72f)
-    Box(modifier.fillMaxWidth().verticalScroll(scroll)) {
-        Column(Modifier.fillMaxWidth()) {
-            repeat(24) { hour ->
-                Row(Modifier.fillMaxWidth().height(timelineHourHeight)) {
-                    Text(
-                        "%02d:00".format(hour),
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = hourTextColor,
-                        modifier = Modifier.width(timeGutter).padding(start = 4.dp, top = 2.dp),
-                    )
-                    HorizontalDivider(color = grid)
+    Box(modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxSize().verticalScroll(scroll).padding(end = 10.dp)) {
+            Column(Modifier.fillMaxWidth()) {
+                repeat(24) { hour ->
+                    Row(Modifier.fillMaxWidth().height(timelineHourHeight)) {
+                        Text(
+                            "%02d:00".format(hour),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = hourTextColor,
+                            modifier = Modifier.width(timeGutter).padding(start = 4.dp, top = 2.dp),
+                        )
+                        HorizontalDivider(color = grid)
+                    }
                 }
             }
-        }
-        val gridHeight = timelineHourHeight * (24 + MIN_BLOCK_MINUTES / 60f)
-        Row(Modifier.fillMaxWidth().height(gridHeight).padding(start = timeGutter, end = 4.dp)) {
-            tasksByDate.forEach { tasks ->
-                BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
-                    Box(Modifier.width(1.dp).fillMaxHeight().background(grid))
-                    val blocks = remember(tasks) { layoutBlocks(tasks) }
-                    val laneWidth = maxWidth
-                    blocks.forEach { block ->
-                        TimelineCard(block, laneWidth / block.lanes, singleDay, onEdit)
+            val gridHeight = timelineHourHeight * (24 + MIN_BLOCK_MINUTES / 60f)
+            Row(Modifier.fillMaxWidth().height(gridHeight).padding(start = timeGutter, end = 4.dp)) {
+                tasksByDate.forEachIndexed { colIdx, tasks ->
+                    val day = days[colIdx]
+                    BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
+                        Box(Modifier.width(1.dp).fillMaxHeight().background(grid))
+                        val blocks = remember(tasks) { layoutBlocks(tasks) }
+                        val laneWidth = maxWidth
+                        blocks.forEach { block ->
+                            TimelineCard(
+                                block = block,
+                                day = day,
+                                width = laneWidth / block.lanes,
+                                pxPerMin = pxPerMin,
+                                singleDay = singleDay,
+                                onEdit = onEdit,
+                                onReschedule = onReschedule,
+                            )
+                        }
                     }
                 }
             }
         }
+        DesktopVerticalScrollbar(scroll)
     }
 }
 
 @Composable
-private fun TimelineCard(block: DesktopTBlock, width: Dp, singleDay: Boolean, onEdit: (Long) -> Unit) {
+private fun TimelineCard(
+    block: DesktopTBlock,
+    day: LocalDate,
+    width: Dp,
+    pxPerMin: Float,
+    singleDay: Boolean,
+    onEdit: (Long) -> Unit,
+    onReschedule: (Tasks, LocalDate, Int, Int?) -> Unit,
+) {
     val task = block.task
     val scheme = MaterialTheme.colorScheme
     val priorityColor = Pal.priority(task.priority)
-    val fill = priorityColor.copy(alpha = if (task.done != 0L) 0.14f else if (singleDay) 0.25f else 0.34f)
-        .compositeOver(scheme.surface)
-    val edge = priorityColor.copy(alpha = if (task.done != 0L) 0.5f else 1f)
     val shape = RoundedCornerShape(8.dp)
     val large = singleDay && width >= 120.dp
-    val time = timeOf(task.due!!) + (task.end?.let { " – ${timeOf(it)}" } ?: "")
+
+    // 0 = 空闲，1 = 整体上下平移，2 = 底部边缘调整时长
+    var dragMode by remember(task._id, task.due, task.end) { mutableIntStateOf(0) }
+    var dragDeltaPx by remember(task._id, task.due, task.end) { mutableFloatStateOf(0f) }
+
+    val previewRange = when (dragMode) {
+        1 -> TimelineDragMath.moveRange(block.start, block.actualEnd, dragDeltaPx, pxPerMin)
+        2 -> TimelineDragMath.resizeEnd(block.start, block.actualEnd, defaultDurationMinutes = 45, deltaPx = dragDeltaPx, pxPerMin = pxPerMin)
+        else -> TimelineDragMath.RangeMinutes(block.start, block.actualEnd)
+    }
+    val isDragging = dragMode != 0
+
+    val displayStartMin = previewRange.startMinute
+    val displayVisualEndMin = if (dragMode == 2 && previewRange.endMinute != null) {
+        maxOf(previewRange.endMinute!!, displayStartMin + 24)
+    } else {
+        maxOf(previewRange.endMinute ?: displayStartMin, displayStartMin + MIN_BLOCK_MINUTES)
+    }
+
+    val fill = priorityColor.copy(
+        alpha = when {
+            isDragging -> 0.42f
+            task.done != 0L -> 0.14f
+            singleDay -> 0.25f
+            else -> 0.34f
+        },
+    ).compositeOver(scheme.surface)
+    val edge = priorityColor.copy(alpha = if (task.done != 0L) 0.5f else 1f)
+    val borderColor = if (isDragging) scheme.primary else edge.copy(alpha = edge.alpha * 0.65f)
+
+    val timeLabel = TimelineDragMath.formatMinutes(previewRange.startMinute) +
+        (previewRange.endMinute?.let { " – ${TimelineDragMath.formatMinutes(it)}" } ?: "")
+
+    val moveCursor = remember { PointerIcon(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)) }
+    val resizeCursor = remember { PointerIcon(Cursor.getPredefinedCursor(Cursor.N_RESIZE_CURSOR)) }
+
     Box(
-        Modifier.offset(x = width * block.lane, y = timelineHourHeight * (block.start / 60f))
-            .width(width).height(timelineHourHeight * ((block.end - block.start) / 60f))
+        Modifier
+            .zIndex(if (isDragging) 10f else 0f)
+            .offset(x = width * block.lane, y = timelineHourHeight * (displayStartMin / 60f))
+            .width(width)
+            .height(timelineHourHeight * ((displayVisualEndMin - displayStartMin) / 60f))
             .padding(horizontal = if (singleDay) 3.dp else 2.dp, vertical = 1.dp)
-            .clip(shape).background(fill).border(1.dp, edge.copy(alpha = edge.alpha * 0.65f), shape)
-            .clickable { onEdit(task._id) },
+            .clip(shape)
+            .background(fill)
+            .border(if (isDragging) 2.dp else 1.dp, borderColor, shape)
+            .pointerHoverIcon(moveCursor)
+            .pointerInput(task._id, block.start, block.actualEnd, pxPerMin) {
+                detectVerticalDragGestures(
+                    onDragStart = {
+                        dragMode = 1
+                        dragDeltaPx = 0f
+                    },
+                    onDragCancel = {
+                        dragMode = 0
+                        dragDeltaPx = 0f
+                    },
+                    onDragEnd = {
+                        val result = TimelineDragMath.moveRange(block.start, block.actualEnd, dragDeltaPx, pxPerMin)
+                        dragMode = 0
+                        dragDeltaPx = 0f
+                        if (result.startMinute != block.start || result.endMinute != block.actualEnd) {
+                            onReschedule(task, day, result.startMinute, result.endMinute)
+                        }
+                    },
+                    onVerticalDrag = { change, dragAmount ->
+                        change.consume()
+                        dragDeltaPx += dragAmount
+                    },
+                )
+            }
+            .clickable {
+                if (!isDragging) onEdit(task._id)
+            },
     ) {
         Box(Modifier.width(3.dp).fillMaxHeight().background(edge))
         Column(
-            modifier = Modifier.align(Alignment.TopStart).padding(start = if (large) 10.dp else 6.dp, end = 4.dp, top = 3.dp),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(start = if (large) 10.dp else 6.dp, end = 4.dp, top = 3.dp, bottom = 7.dp),
             verticalArrangement = Arrangement.spacedBy(1.dp),
         ) {
             Text(
@@ -489,12 +637,70 @@ private fun TimelineCard(block: DesktopTBlock, width: Dp, singleDay: Boolean, on
                 fontWeight = FontWeight.SemiBold,
                 color = if (task.done != 0L) scheme.onSurfaceVariant else scheme.onSurface,
                 textDecoration = if (task.done != 0L) TextDecoration.LineThrough else null,
-                maxLines = if (large) 1 else 2,
+                maxLines = if (large || isDragging) 1 else 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (large) {
-                Text(time, fontSize = 11.sp, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (large || isDragging) {
+                Text(
+                    timeLabel,
+                    fontSize = if (isDragging) 11.sp else 10.5.sp,
+                    fontWeight = if (isDragging) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (isDragging) scheme.primary else scheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
+        }
+
+        // 底部 8dp 边缘拖拽手柄：独立调整结束时间（时长），保持开始时间不变
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(8.dp)
+                .pointerHoverIcon(resizeCursor)
+                .pointerInput(task._id, block.start, block.actualEnd, pxPerMin) {
+                    detectVerticalDragGestures(
+                        onDragStart = {
+                            dragMode = 2
+                            dragDeltaPx = 0f
+                        },
+                        onDragCancel = {
+                            dragMode = 0
+                            dragDeltaPx = 0f
+                        },
+                        onDragEnd = {
+                            val result = TimelineDragMath.resizeEnd(
+                                origStartMinute = block.start,
+                                origEndMinute = block.actualEnd,
+                                defaultDurationMinutes = 45,
+                                deltaPx = dragDeltaPx,
+                                pxPerMin = pxPerMin,
+                            )
+                            dragMode = 0
+                            dragDeltaPx = 0f
+                            if (result.endMinute != block.actualEnd) {
+                                onReschedule(task, day, result.startMinute, result.endMinute)
+                            }
+                        },
+                        onVerticalDrag = { change, dragAmount ->
+                            change.consume()
+                            dragDeltaPx += dragAmount
+                        },
+                    )
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier
+                    .width(24.dp)
+                    .height(2.5.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(
+                        if (dragMode == 2) scheme.primary
+                        else edge.copy(alpha = 0.45f),
+                    ),
+            )
         }
     }
 }

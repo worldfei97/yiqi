@@ -321,7 +321,7 @@ fun SettingsPane() {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("键盘快捷键", fontSize = 14.sp, fontWeight = FontWeight.Medium)
                             listOf(
-                                "快速记想法（全局可用）" to hotkeyStatus.spec.label(),
+                                "快速记想法浮条（全局可用）" to hotkeyStatus.spec.label(),
                                 "跨三域全局搜索（主窗）" to "Ctrl + K",
                                 "当前页搜索（主窗）" to "Ctrl + F",
                                 "记事/想法粘贴截图或文件" to "Ctrl + V",

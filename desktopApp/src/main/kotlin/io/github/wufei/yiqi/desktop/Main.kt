@@ -119,7 +119,7 @@ fun dateHead(millis: Long): String {
     return "${d.month.number}月${d.day}日 $week"
 }
 
-private fun bringToFront(w: AwtWindow) {
+internal fun bringToFront(w: AwtWindow) {
     val frame = w as? Frame
     val wasIconified = frame != null && (frame.extendedState and Frame.ICONIFIED) != 0
     if (frame != null && wasIconified) {
@@ -163,6 +163,7 @@ fun main() {
         var showRequestSeq by remember { mutableStateOf(0L) }
         var showGlobalSearch by remember { mutableStateOf(false) }
         var hasActiveModal by remember { mutableStateOf(false) }
+        var noteBodyFocused by remember { mutableStateOf(false) }
         val windowIcon = remember { loadWindowIcon() }
         val searchFocus = remember { FocusRequester() }
         val saved = remember { DesktopApp.prefWindowBounds() }
@@ -207,8 +208,11 @@ fun main() {
                 if (!hasActiveModal && ev.type == KeyEventType.KeyDown && ev.isCtrlPressed) {
                     when (ev.key) {
                         Key.K -> {
-                            showGlobalSearch = !showGlobalSearch
-                            true
+                            if (noteBodyFocused) false
+                            else {
+                                showGlobalSearch = !showGlobalSearch
+                                true
+                            }
                         }
                         Key.F -> {
                             runCatching { searchFocus.requestFocus() }
@@ -229,10 +233,7 @@ fun main() {
             }
             DesktopApp.showWindow = ::reopenWindow
             DesktopApp.onHotkey = {
-                reopenWindow()
-                Snapshot.withMutableSnapshot {
-                    DesktopApp.quickAddSignal.value = DesktopApp.quickAddSignal.value + 1
-                }
+                DesktopApp.openQuickCapture()
             }
             LaunchedEffect(showRequestSeq) {
                 if (showRequestSeq > 0L) {
@@ -248,9 +249,24 @@ fun main() {
                         onOpenGlobalSearch = { showGlobalSearch = true },
                         onCloseGlobalSearch = { showGlobalSearch = false },
                         onModalStateChange = { hasActiveModal = it },
+                        onNoteBodyFocusChange = { noteBodyFocused = it },
                     )
                 }
             }
+        }
+
+        // 全局热键唤起的独立轻量速记浮条（主窗隐藏在托盘时保持隐藏，不拉起大主窗）
+        val captureSeq = DesktopApp.quickCaptureSeq.value
+        if (captureSeq > 0L) {
+            DesktopQuickCaptureWindow(
+                seq = captureSeq,
+                dark = dark,
+                onOpenMainWindow = {
+                    DesktopApp.dismissQuickCapture()
+                    DesktopApp.showWindow()
+                },
+                onClose = { DesktopApp.dismissQuickCapture() },
+            )
         }
 
         // 桌面强提醒独立置顶小窗：主窗口隐藏在托盘时也能直接弹到最前
@@ -293,6 +309,7 @@ fun MainRoot(
     onOpenGlobalSearch: () -> Unit,
     onCloseGlobalSearch: () -> Unit,
     onModalStateChange: (Boolean) -> Unit = {},
+    onNoteBodyFocusChange: (Boolean) -> Unit = {},
 ) {
     val version = DesktopApp.dataVersion.value
     var pane by remember { mutableStateOf("tasks") } // ideas / tasks / notes / calendar / settings / trash
@@ -309,6 +326,9 @@ fun MainRoot(
 
     val modalOpen = editing != null || noteEditing != null || showNewList || styleList != null || renameList != null || deleteList != null
     LaunchedEffect(modalOpen) { onModalStateChange(modalOpen) }
+    LaunchedEffect(pane) {
+        if (pane != "notes") onNoteBodyFocusChange(false)
+    }
 
     val quickAddFocus = remember { FocusRequester() }
     val focusSignal = DesktopApp.quickAddSignal.value
@@ -379,6 +399,7 @@ fun MainRoot(
                         onSearchChange = { searchQuery = it },
                         searchFocus = searchFocus,
                         onEdit = { noteEditing = it },
+                        onEditorBodyFocusChange = onNoteBodyFocusChange,
                     )
                     "calendar" -> CalendarPane(dark, version) { id, pre ->
                         editing = id
