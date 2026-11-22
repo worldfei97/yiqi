@@ -166,17 +166,17 @@ fun TasksScreen(
                 title = { Text(if (calendarMode) "日历" else title, fontWeight = FontWeight.SemiBold) },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 actions = {
-                    IconButton(onClick = { selected = setOf(); onOpenGlobalSearch() }) {
-                        Icon(Icons.Filled.Search, "全局搜索")
-                    }
                     IconButton(onClick = { calendarMode = !calendarMode; selected = setOf() }) {
                         Icon(if (calendarMode) Icons.AutoMirrored.Filled.List else Icons.Filled.DateRange, if (calendarMode) "列表视图" else "日历视图")
+                    }
+                    IconButton(onClick = { selected = setOf(); onOpenGlobalSearch() }) {
+                        Icon(Icons.Filled.Search, "全局搜索")
                     }
                 },
             )
 
             if (calendarMode) {
-                // 日历是待办的时间维度视图：看、点选与周/日时间轴拖拽改时
+                // 日历是待办的时间维度视图：看、点选与日时间轴拖拽改时
                 CalendarScreen(dataVersion, onBump = onBump, onEdit = { id, prefill -> onEdit(id, prefill, null) })
             } else {
             val groups = remember(all, listKey, dataVersion) { TaskGrouper.group(all, listKey, Ui.zone, System.currentTimeMillis()) }

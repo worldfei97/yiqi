@@ -1,17 +1,12 @@
 package io.github.wufei.yiqi.android
 
-import android.widget.Toast
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,10 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
@@ -39,8 +31,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
@@ -48,7 +38,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
@@ -57,7 +46,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -85,19 +73,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.wufei.yiqi.db.Attachments
-import io.github.wufei.yiqi.db.Lists
 import io.github.wufei.yiqi.db.Notes
 import io.github.wufei.yiqi.db.Tasks
 import io.github.wufei.yiqi.notes.IdeaActions
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.datetime.DatePeriod
-import kotlinx.datetime.LocalDate
-import kotlinx.datetime.atTime
 import kotlinx.datetime.minus
 import kotlinx.datetime.number
-import kotlinx.datetime.plus
-import kotlinx.datetime.toInstant
 import java.io.File
 import java.util.UUID
 
@@ -106,8 +89,6 @@ private sealed class UnifiedIdeaItem {
     abstract val stableKey: String
     abstract val displayTitle: String
     abstract val displaySubtitle: String
-    /** 仅无附件想法与无日期待办允许转成/操作待办（完成/排期/优先级）；带附件记事须避免转待办导致附件变孤儿。 */
-    abstract val canConvertToTask: Boolean
 
     data class TaskItem(
         val task: Tasks,
@@ -117,7 +98,6 @@ private sealed class UnifiedIdeaItem {
         override val stableKey: String get() = "idea-task-${task._id}"
         override val displayTitle: String get() = task.title
         override val displaySubtitle: String get() = task.note.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
-        override val canConvertToTask: Boolean get() = true
     }
 
     data class NoteItem(
@@ -136,14 +116,13 @@ private sealed class UnifiedIdeaItem {
                 val combined = listOf(note.title, note.body).filter { it.isNotBlank() }.joinToString("\n")
                 return combined.lineSequence().drop(1).firstOrNull { it.isNotBlank() }.orEmpty()
             }
-        override val canConvertToTask: Boolean get() = attachments.isEmpty()
     }
 }
 
 /**
  * 想法页（方案 A，与桌面端统一口径）：
  * 统一承载未完成的无日期待办 `tasks(due=null, done=0)` 与未归类/语音想法 `notes(list_id=null)`。
- * 支持勾选完成、快捷排期（今天/明天/选日期并自动补准时提醒）、优先级设置、归入记事以及文本/按住说话快记。
+ * 仅提供打开编辑、左滑删除与语音播放；底部支持文本/按住说话快记。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -170,11 +149,6 @@ fun IdeasScreen(
     val attsByNote = remember(dataVersion) {
         app.db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList().groupBy { it.note }
     }
-    val noteLists = remember(dataVersion) {
-        app.db.yiqi.listsQueries.selectAllLists().executeAsList()
-            .filter { it.deleted == 0L && it.default_kind == 2L }
-            .sortedWith(compareByDescending<Lists> { it.pin }.thenBy { it.sort }.thenBy { it._id })
-    }
     val ideas = remember(dataVersion) {
         val noDateTasks = app.db.yiqi.tasksQueries.selectAllTasks().executeAsList()
             .filter { it.deleted == 0L && it.done == 0L && it.due == null }
@@ -192,9 +166,6 @@ fun IdeasScreen(
 
     var deleteFor by remember { mutableStateOf<UnifiedIdeaItem?>(null) }
     var editNoteFor by remember { mutableStateOf<Notes?>(null) }
-    var scheduleDateFor by remember { mutableStateOf<UnifiedIdeaItem?>(null) }
-    var archiveFor by remember { mutableStateOf<UnifiedIdeaItem?>(null) }
-    var priorityFor by remember { mutableStateOf<UnifiedIdeaItem?>(null) }
 
     LaunchedEffect(openIdeaNoteId, dataVersion) {
         if (openIdeaNoteId != null) {
@@ -206,70 +177,6 @@ fun IdeasScreen(
     }
 
     val playback = rememberAudioPlayback()
-
-    fun todayQuickDueMillis(): Long {
-        val now = System.currentTimeMillis()
-        val nowLocal = Ui.local(now)
-        val (h, m) = if (nowLocal.hour < 22) (nowLocal.hour + 1) to 0 else 23 to 30
-        return nowLocal.date.atTime(h, m).toInstant(Ui.zone).toEpochMilliseconds()
-    }
-
-    fun tomorrowQuickDueMillis(): Long {
-        val now = System.currentTimeMillis()
-        return Ui.local(now).date.plus(DatePeriod(days = 1)).atTime(9, 0).toInstant(Ui.zone).toEpochMilliseconds()
-    }
-
-    fun completeItem(item: UnifiedIdeaItem) {
-        if (!item.canConvertToTask) return
-        playback.stop()
-        val now = System.currentTimeMillis()
-        when (item) {
-            is UnifiedIdeaItem.TaskItem -> IdeaActions.completeNoDateTask(app.db, item.task._id, now)
-            is UnifiedIdeaItem.NoteItem -> IdeaActions.completeIdeaNoteAsTask(app.db, item.note, now) ?: return
-        }
-        Reminders.rescheduleAll(app)
-        Toast.makeText(context, "已完成，已移入「待办 → 已完成」", Toast.LENGTH_SHORT).show()
-        onBump()
-    }
-
-    fun scheduleItem(item: UnifiedIdeaItem, dueMillis: Long, label: String) {
-        if (!item.canConvertToTask) return
-        playback.stop()
-        val now = System.currentTimeMillis()
-        when (item) {
-            is UnifiedIdeaItem.TaskItem -> IdeaActions.scheduleNoDateTask(app.db, item.task._id, dueMillis, now)
-            is UnifiedIdeaItem.NoteItem -> IdeaActions.scheduleIdeaNoteToTask(app.db, item.note, dueMillis, now) ?: return
-        }
-        Reminders.rescheduleAll(app)
-        Toast.makeText(context, "已排期到$label，并设置准时提醒", Toast.LENGTH_SHORT).show()
-        onBump()
-    }
-
-    fun setItemPriority(item: UnifiedIdeaItem, priority: Long) {
-        if (!item.canConvertToTask) return
-        val now = System.currentTimeMillis()
-        when (item) {
-            is UnifiedIdeaItem.TaskItem -> {
-                val t = item.task
-                app.db.yiqi.tasksQueries.updateOneOff(t.title, t.note, priority, t.due, t.end, t.list_id, now, t._id)
-            }
-            is UnifiedIdeaItem.NoteItem -> {
-                IdeaActions.promoteIdeaNotePriority(app.db, item.note, priority, now) ?: return
-            }
-        }
-        onBump()
-    }
-
-    fun archiveItemToList(item: UnifiedIdeaItem, targetList: Lists) {
-        playback.stop()
-        val now = System.currentTimeMillis()
-        when (item) {
-            is UnifiedIdeaItem.TaskItem -> IdeaActions.archiveTaskToNote(app.db, item.task, targetList._id, now)
-            is UnifiedIdeaItem.NoteItem -> IdeaActions.archiveIdeaNoteToNote(app.db, item.note, targetList._id, now)
-        }
-        Toast.makeText(context, "已归入记事「${targetList.name}」", Toast.LENGTH_SHORT).show()
-        onBump()
-    }
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -318,7 +225,7 @@ fun IdeasScreen(
                                     )
                                     Spacer(Modifier.height(4.dp))
                                     Text(
-                                        "共有 ${ideas.size} 条未排期想法，可勾选、排期或归入记事",
+                                        "共有 ${ideas.size} 条想法，轻点编辑，左滑删除",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
                                     )
@@ -333,12 +240,6 @@ fun IdeasScreen(
                             dark = dark,
                             item = item,
                             playback = playback,
-                            onComplete = { completeItem(item) },
-                            onScheduleToday = { scheduleItem(item, todayQuickDueMillis(), "今天") },
-                            onScheduleTomorrow = { scheduleItem(item, tomorrowQuickDueMillis(), "明天") },
-                            onPickDate = { scheduleDateFor = item },
-                            onArchive = { archiveFor = item },
-                            onPickPriority = { priorityFor = item },
                             onOpen = {
                                 playback.stop()
                                 when (item) {
@@ -354,87 +255,6 @@ fun IdeasScreen(
             CaptureBar(focusSignal, onStartVoice = { playback.stop() }, onBump = onBump)
             Spacer(Modifier.height(8.dp))
         }
-    }
-
-    scheduleDateFor?.let { target ->
-        val dateState = rememberDatePickerState()
-        DatePickerDialog(
-            onDismissRequest = { scheduleDateFor = null },
-            confirmButton = {
-                TextButton(onClick = {
-                    dateState.selectedDateMillis?.let { picked ->
-                        val ld = java.time.Instant.ofEpochMilli(picked).atZone(java.time.ZoneOffset.UTC).toLocalDate()
-                        val d = LocalDate(ld.year, ld.monthValue, ld.dayOfMonth)
-                        val due = d.atTime(9, 0).toInstant(Ui.zone).toEpochMilliseconds()
-                        scheduleItem(target, due, Ui.dateHead(due))
-                    }
-                    scheduleDateFor = null
-                }) { Text("确定") }
-            },
-            dismissButton = { TextButton(onClick = { scheduleDateFor = null }) { Text("取消") } },
-        ) { DatePicker(dateState) }
-    }
-
-    archiveFor?.let { target ->
-        AlertDialog(
-            onDismissRequest = { archiveFor = null },
-            title = { Text("归入记事清单") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    noteLists.forEach { l ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    archiveFor = null
-                                    archiveItemToList(target, l)
-                                }
-                                .padding(vertical = 10.dp, horizontal = 6.dp),
-                        ) {
-                            Icon(listIcon(l.icon), null, Modifier.size(18.dp), tint = Pal.paint(Color(l.color.toInt()), dark))
-                            Spacer(Modifier.width(10.dp))
-                            Text(l.name, fontSize = 15.sp)
-                        }
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = { archiveFor = null }) { Text("取消") } },
-        )
-    }
-
-    priorityFor?.let { target ->
-        val currentPriority = (target as? UnifiedIdeaItem.TaskItem)?.task?.priority ?: 0L
-        AlertDialog(
-            onDismissRequest = { priorityFor = null },
-            title = { Text("设置优先级") },
-            text = {
-                Column {
-                    listOf(0L to "无", 2L to "中", 3L to "高").forEach { (v, name) ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                                .clickable {
-                                    priorityFor = null
-                                    setItemPriority(target, v)
-                                }
-                                .padding(vertical = 10.dp),
-                        ) {
-                            RadioButton(v == currentPriority, onClick = {
-                                priorityFor = null
-                                setItemPriority(target, v)
-                            })
-                            Box(Modifier.size(12.dp).background(Pal.priority(v), CircleShape))
-                            Spacer(Modifier.width(8.dp))
-                            Text(name)
-                        }
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = { priorityFor = null }) { Text("取消") } },
-        )
     }
 
     deleteFor?.let { target ->
@@ -657,19 +477,12 @@ private fun CaptureBar(focusSignal: Int, onStartVoice: () -> Unit, onBump: () ->
     }
 }
 
-/** 统一想法卡片：左侧完成圆圈 + 内容/语音播放 + 快捷排期（今天/明天/选日期）/归入记事/优先级 + 左滑删除。 */
-@OptIn(ExperimentalLayoutApi::class)
+/** 统一想法卡片：点开编辑、语音播放与左滑删除。 */
 @Composable
 private fun UnifiedIdeaCard(
     dark: Boolean,
     item: UnifiedIdeaItem,
     playback: AudioPlayback,
-    onComplete: () -> Unit,
-    onScheduleToday: () -> Unit,
-    onScheduleTomorrow: () -> Unit,
-    onPickDate: () -> Unit,
-    onArchive: () -> Unit,
-    onPickPriority: () -> Unit,
     onOpen: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -679,7 +492,6 @@ private fun UnifiedIdeaCard(
         if (value == SwipeToDismissBoxValue.EndToStart) currentOnDelete()
         false
     })
-    val allowTaskActions = item.canConvertToTask
     val priority = (item as? UnifiedIdeaItem.TaskItem)?.task?.priority ?: 0L
     val subProgress = (item as? UnifiedIdeaItem.TaskItem)?.subProgress
     val attachments = (item as? UnifiedIdeaItem.NoteItem)?.attachments.orEmpty()
@@ -717,19 +529,6 @@ private fun UnifiedIdeaCard(
             ) {
                 Column(Modifier.padding(14.dp)) {
                     Row(verticalAlignment = Alignment.Top, modifier = Modifier.fillMaxWidth()) {
-                        if (allowTaskActions) {
-                            Box(
-                                modifier = Modifier.padding(top = 2.dp)
-                                    .size(22.dp)
-                                    .border(
-                                        if (priority == 3L) 2.5.dp else 1.8.dp,
-                                        Pal.priorityRing(priority, dark),
-                                        CircleShape,
-                                    )
-                                    .clickable(onClick = onComplete),
-                            )
-                            Spacer(Modifier.width(12.dp))
-                        }
                         Column(Modifier.weight(1f)) {
                             val showTitle = audio == null || !(item as UnifiedIdeaItem.NoteItem).note.title.startsWith("语音速记")
                             if (showTitle) {
@@ -798,57 +597,10 @@ private fun UnifiedIdeaCard(
                         }
                     }
 
-                    Spacer(Modifier.height(10.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth().padding(start = if (allowTaskActions) 34.dp else 0.dp),
-                    ) {
-                        if (allowTaskActions) {
-                            IdeaQuickChip("今天", onClick = onScheduleToday)
-                            IdeaQuickChip("明天", onClick = onScheduleTomorrow)
-                            IdeaQuickChip("选日期", onClick = onPickDate)
-                        }
-                        IdeaQuickChip("归入记事", onClick = onArchive)
-                        if (allowTaskActions) {
-                            IdeaQuickChip(
-                                label = when (priority) {
-                                    3L -> "优先级:高"
-                                    2L -> "优先级:中"
-                                    else -> "优先级"
-                                },
-                                tint = if (priority >= 2L) Pal.priorityRing(priority, dark) else null,
-                                onClick = onPickPriority,
-                            )
-                        }
-                    }
                 }
             }
         }
         Spacer(Modifier.height(6.dp))
-    }
-}
-
-@Composable
-private fun IdeaQuickChip(
-    label: String,
-    tint: Color? = null,
-    onClick: () -> Unit,
-) {
-    val fg = tint ?: MaterialTheme.colorScheme.onSurfaceVariant
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-        border = BorderStroke(0.75.dp, (tint ?: MaterialTheme.colorScheme.outlineVariant).copy(alpha = 0.5f)),
-        modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick),
-    ) {
-        Text(
-            label,
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.Medium,
-            color = fg,
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-        )
     }
 }
 

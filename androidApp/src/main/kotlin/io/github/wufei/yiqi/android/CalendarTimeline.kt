@@ -193,11 +193,11 @@ private fun TimelineCard(
     val haptic = LocalHapticFeedback.current
     val currentOnReschedule by rememberUpdatedState(onReschedule)
 
-    var moveDragging by remember(task._id, task.due, task.end) { mutableStateOf(false) }
-    var resizeDragging by remember(task._id, task.due, task.end) { mutableStateOf(false) }
-    var moveDragPx by remember(task._id, task.due, task.end) { mutableFloatStateOf(0f) }
-    var resizeDragPx by remember(task._id, task.due, task.end) { mutableFloatStateOf(0f) }
-    var lastSnappedMark by remember(task._id, task.due, task.end) { mutableIntStateOf(block.origStart) }
+    var moveDragging by remember(task._id, task.due, task.end, singleDay) { mutableStateOf(false) }
+    var resizeDragging by remember(task._id, task.due, task.end, singleDay) { mutableStateOf(false) }
+    var moveDragPx by remember(task._id, task.due, task.end, singleDay) { mutableFloatStateOf(0f) }
+    var resizeDragPx by remember(task._id, task.due, task.end, singleDay) { mutableFloatStateOf(0f) }
+    var lastSnappedMark by remember(task._id, task.due, task.end, singleDay) { mutableIntStateOf(block.origStart) }
 
     val previewRange = when {
         moveDragging -> TimelineDragMath.moveRange(
@@ -245,7 +245,7 @@ private fun TimelineCard(
                 shape = shape,
             )
             .semantics { contentDescription = "$timeLabel ${task.title}" }
-            .pointerInput(task._id, task.due, task.end, day, pxPerMin) {
+            .then(if (singleDay) Modifier.pointerInput(task._id, task.due, task.end, day, pxPerMin) {
                 detectVerticalDragGestures(
                     onDragStart = {
                         moveDragging = true
@@ -278,7 +278,7 @@ private fun TimelineCard(
                         }
                     },
                 )
-            }
+            } else Modifier)
             .clickable { onEdit(task._id) },
     ) {
         Box(Modifier.width(if (singleDay) 3.dp else 2.dp).fillMaxHeight().background(edge))
@@ -311,58 +311,60 @@ private fun TimelineCard(
             }
         }
 
-        // 底边拖拽手柄：按 15 分钟步进调整结束时间（最短 15 分钟，最晚 24:00）
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(14.dp)
-                .pointerInput(task._id, task.due, task.end, day, pxPerMin) {
-                    detectVerticalDragGestures(
-                        onDragStart = {
-                            resizeDragging = true
-                            resizeDragPx = 0f
-                            lastSnappedMark = block.origEnd ?: (block.origStart + 45)
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        },
-                        onDragCancel = {
-                            resizeDragging = false
-                            resizeDragPx = 0f
-                        },
-                        onDragEnd = {
-                            val finalRange = TimelineDragMath.resizeEnd(
-                                origStartMinute = block.origStart,
-                                origEndMinute = block.origEnd,
-                                defaultDurationMinutes = 45,
-                                deltaPx = resizeDragPx,
-                                pxPerMin = pxPerMin,
-                            )
-                            resizeDragging = false
-                            resizeDragPx = 0f
-                            currentOnReschedule(task, day, finalRange.startMinute, finalRange.endMinute)
-                        },
-                        onVerticalDrag = { change, dragAmount ->
-                            change.consume()
-                            resizeDragPx += dragAmount
-                            val next = TimelineDragMath.resizeEnd(block.origStart, block.origEnd, 45, resizeDragPx, pxPerMin).endMinute
-                                ?: block.origStart
-                            if (next != lastSnappedMark) {
-                                lastSnappedMark = next
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            }
-                        },
+        if (singleDay) {
+            // 仅日视图显示底边拖拽手柄：按 15 分钟步进调整结束时间（最短 15 分钟，最晚 24:00）
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(14.dp)
+                    .pointerInput(task._id, task.due, task.end, day, pxPerMin) {
+                        detectVerticalDragGestures(
+                            onDragStart = {
+                                resizeDragging = true
+                                resizeDragPx = 0f
+                                lastSnappedMark = block.origEnd ?: (block.origStart + 45)
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            },
+                            onDragCancel = {
+                                resizeDragging = false
+                                resizeDragPx = 0f
+                            },
+                            onDragEnd = {
+                                val finalRange = TimelineDragMath.resizeEnd(
+                                    origStartMinute = block.origStart,
+                                    origEndMinute = block.origEnd,
+                                    defaultDurationMinutes = 45,
+                                    deltaPx = resizeDragPx,
+                                    pxPerMin = pxPerMin,
+                                )
+                                resizeDragging = false
+                                resizeDragPx = 0f
+                                currentOnReschedule(task, day, finalRange.startMinute, finalRange.endMinute)
+                            },
+                            onVerticalDrag = { change, dragAmount ->
+                                change.consume()
+                                resizeDragPx += dragAmount
+                                val next = TimelineDragMath.resizeEnd(block.origStart, block.origEnd, 45, resizeDragPx, pxPerMin).endMinute
+                                    ?: block.origStart
+                                if (next != lastSnappedMark) {
+                                    lastSnappedMark = next
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                            },
+                        )
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (displayHeight >= 34.dp) {
+                    Box(
+                        Modifier
+                            .width(if (singleDay) 28.dp else 14.dp)
+                            .height(2.5.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(if (resizeDragging) scheme.primary else edge.copy(alpha = 0.55f)),
                     )
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            if (displayHeight >= 34.dp) {
-                Box(
-                    Modifier
-                        .width(if (singleDay) 28.dp else 14.dp)
-                        .height(2.5.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(if (resizeDragging) scheme.primary else edge.copy(alpha = 0.55f)),
-                )
+                }
             }
         }
     }
