@@ -65,6 +65,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
@@ -571,6 +574,9 @@ fun EditorSheet(
         val base = end?.let { Ui.local(it) } ?: due?.let { Ui.local(it) }
         val state = rememberTimePickerState(initialHour = (base?.hour ?: 10), initialMinute = base?.minute ?: 0, is24Hour = true)
         var useDial by remember { mutableStateOf(false) }
+        val day = due?.let { Ui.local(it).date } ?: Ui.local(System.currentTimeMillis()).date
+        val picked = day.atTime(state.hour, state.minute).toInstant(Ui.zone).toEpochMilliseconds()
+        val validEnd = due != null && picked > due!!
         AlertDialog(
             onDismissRequest = { showEndPick = false },
             title = {
@@ -581,12 +587,20 @@ fun EditorSheet(
                     }
                 }
             },
-            text = { if (useDial) TimePicker(state) else TimeInput(state) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (useDial) TimePicker(state) else TimeInput(state)
+                    if (!validEnd) Text(
+                        "结束时间须晚于开始时间",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+            },
             confirmButton = {
-                TextButton(onClick = {
-                    val day = due?.let { Ui.local(it).date } ?: Ui.local(System.currentTimeMillis()).date
-                    val picked = day.atTime(state.hour, state.minute).toInstant(Ui.zone).toEpochMilliseconds()
-                    if (picked > (due ?: 0L)) end = picked
+                TextButton(enabled = validEnd, onClick = {
+                    end = picked
                     showEndPick = false
                 }) { Text("确定") }
             },

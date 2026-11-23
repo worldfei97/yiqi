@@ -24,6 +24,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -346,15 +350,21 @@ private fun TaskRow(
                 } else {
                     val ring = if (done) MaterialTheme.colorScheme.primary else Pal.priorityRing(t.priority, dark)
                     Box(
-                        Modifier.size(22.dp)
-                            .background(if (done) MaterialTheme.colorScheme.primary else Color.Transparent, CircleShape)
-                            .border(if (t.priority == 3L && !done) 2.5.dp else 1.8.dp, ring, CircleShape)
-                            .clickable { onToggleDone() },
+                        Modifier.size(48.dp)
+                            .semantics { contentDescription = t.title }
+                            .toggleable(value = done, role = Role.Checkbox, onValueChange = { onToggleDone() }),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (done) Icon(Icons.Filled.Check, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onPrimary)
+                        Box(
+                            Modifier.size(22.dp)
+                                .background(if (done) MaterialTheme.colorScheme.primary else Color.Transparent, CircleShape)
+                                .border(if (t.priority == 3L && !done) 2.5.dp else 1.8.dp, ring, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (done) Icon(Icons.Filled.Check, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onPrimary)
+                        }
                     }
-                    Spacer(Modifier.width(14.dp))
+                    Spacer(Modifier.width(2.dp))
                 }
                 Column(Modifier.weight(1f)) {
                     Text(

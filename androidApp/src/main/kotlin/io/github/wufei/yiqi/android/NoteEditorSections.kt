@@ -179,7 +179,7 @@ internal fun NoteAttachmentsSection(
                 AudioPlaybackRow(file, duration, playback) {
                     IconButton(
                         onClick = { onRequestDeleteRecording(first + offset) },
-                        modifier = Modifier.size(34.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(Icons.Filled.Delete, "删除录音", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -276,7 +276,10 @@ internal fun NoteListPickerDialog(
                         Spacer(Modifier.width(4.dp))
                         Icon(listIcon(l.icon), null, Modifier.size(18.dp), tint = Pal.paint(Color(l.color.toInt()), dark))
                         Spacer(Modifier.width(10.dp))
-                        Text(l.name, fontSize = 15.sp)
+                        Text(
+                            l.name, fontSize = 15.sp, maxLines = 2,
+                            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }

@@ -104,6 +104,8 @@ import androidx.core.content.FileProvider
 import io.github.wufei.yiqi.db.Attachments
 import io.github.wufei.yiqi.db.Notes
 import io.github.wufei.yiqi.notes.Markdown
+import io.github.wufei.yiqi.notes.NoteUtils
+import androidx.compose.ui.text.style.TextAlign
 import io.github.wufei.yiqi.notes.MarkdownBody
 import kotlinx.coroutines.launch
 import java.io.File
@@ -132,7 +134,9 @@ fun NoteEditorSheet(
     var body by remember(noteId) { mutableStateOf(restored?.optString("body") ?: existing?.body.orEmpty()) }
     var bodyFormat by remember(noteId) { mutableStateOf(restored?.optString("bodyFormat") ?: existing?.body_format ?: Markdown.FORMAT) }
     var reading by rememberSaveable(noteId) { mutableStateOf(existing != null && existing.body_format == Markdown.FORMAT) }
-    var pinned by remember(existing?._id, dataVersion) { mutableStateOf((existing?.pin ?: 0L) != 0L) }
+    var pinned by remember(noteId) {
+        mutableStateOf(restored?.takeIf { it.has("pinned") }?.optBoolean("pinned") ?: ((existing?.pin ?: 0L) != 0L))
+    }
     var listId: Long by remember(noteId) {
         mutableStateOf(restored?.optLong("listId") ?: existing?.list_id ?: prefillListId ?: app.unfiledListId())
     }
@@ -149,9 +153,16 @@ fun NoteEditorSheet(
             titleFocus.requestFocus()
         }
     }
-    var attachments by remember(existing, dataVersion) {
-        mutableStateOf(existing?.let { app.db.yiqi.attachmentsQueries.selectForNote(it._id).executeAsList() } ?: emptyList())
+    val originalAttachments = remember(noteId, dataVersion) {
+        existing?.let { app.db.yiqi.attachmentsQueries.selectForNote(it._id).executeAsList() } ?: emptyList()
     }
+    var removedIds by remember(noteId) {
+        mutableStateOf(restored?.optJSONArray("removedIds")?.let { values ->
+            List(values.length()) { values.getLong(it) }.toSet()
+        } ?: emptySet())
+    }
+    val attachments = originalAttachments.filterNot { it._id in removedIds }
+    var saveError by remember { mutableStateOf<String?>(null) }
     var recording by remember { mutableStateOf(false) }
     var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var recordFile by remember { mutableStateOf<File?>(null) }
@@ -175,8 +186,17 @@ fun NoteEditorSheet(
     val newNoteUuid = remember(noteId) { restored?.optString("uuid") ?: UUID.randomUUID().toString() }
     val playback = rememberAudioPlayback()
 
-    fun refreshAttachments() {
-        attachments = existing?.let { app.db.yiqi.attachmentsQueries.selectForNote(it._id).executeAsList() } ?: emptyList()
+    fun removeSavedAttachment(attachment: Attachments) {
+        if (playback.file == File(app.mediaDir, attachment.path)) playback.stop()
+        removedIds = removedIds + attachment._id
+        if (bodyFormat == Markdown.FORMAT) body = Markdown.removeAttachmentReferences(body, attachment.path)
+    }
+
+    fun removeStagedAttachment(attachment: StagedFile) {
+        if (playback.file == File(app.mediaDir, attachment.name)) playback.stop()
+        if (bodyFormat == Markdown.FORMAT) body = Markdown.removeAttachmentReferences(body, attachment.name)
+        NoteUtils.deleteUnusedMediaFiles(app.db, app.mediaDir, listOf(attachment.name))
+        staged = staged - attachment
     }
 
     fun startRecording() {
@@ -203,51 +223,63 @@ fun NoteEditorSheet(
             f?.delete()
             return
         }
-        if (existing != null) {
-            app.db.yiqi.attachmentsQueries.insertAttachment(existing._id, f.name, "audio/mp4", f.length(), dur, attachments.size.toLong())
-            refreshAttachments()
-            onBump()
-        } else {
-            staged = staged + StagedFile(f.name, "audio/mp4", dur)
-        }
+        staged = staged + StagedFile(f.name, "audio/mp4", dur)
     }
 
     fun saveNote() {
         if (recording) stopRecording()
-        if (title.isBlank() && body.isBlank() && attachments.isEmpty() && staged.isEmpty()) return
+        if (existing == null && title.isBlank() && body.isBlank() && staged.isEmpty()) return
+        if (staged.any { !File(app.mediaDir, it.name).isFile }) {
+            saveError = "部分附件已不可用，请移除后重新添加。"
+            return
+        }
         val now = System.currentTimeMillis()
-        app.db.yiqi.transaction {
-            if (existing != null) {
-                app.db.yiqi.notesQueries.updateNote(title.trim(), body, now, now, existing._id)
-                if (bodyFormat != existing.body_format) {
-                    app.db.yiqi.notesQueries.setNoteFormat(bodyFormat, now, existing._id)
+        val removedPaths = originalAttachments.filter { it._id in removedIds }.map { it.path }
+        val result = runCatching {
+            app.db.yiqi.transaction {
+                val targetId = existing?._id
+                    ?: app.db.yiqi.notesQueries.selectNoteIdByUuid(newNoteUuid).executeAsOneOrNull()
+                    ?: run {
+                        app.db.yiqi.notesQueries.insertNote(listId, title.trim(), body, null, now, now, newNoteUuid, now)
+                        app.db.yiqi.notesQueries.selectNoteIdByUuid(newNoteUuid).executeAsOne()
+                    }
+                app.db.yiqi.notesQueries.updateNote(title.trim(), body, now, now, targetId)
+                app.db.yiqi.notesQueries.setNoteFormat(bodyFormat, now, targetId)
+                app.db.yiqi.notesQueries.setNoteList(listId, now, targetId)
+                app.db.yiqi.notesQueries.setNotePin(if (pinned) 1L else 0L, now, targetId)
+                val saved = app.db.yiqi.attachmentsQueries.selectForNote(targetId).executeAsList()
+                saved.filter { it._id in removedIds }.forEach {
+                    app.db.yiqi.attachmentsQueries.deleteAttachment(it._id)
                 }
-                if (listId != existing.list_id) {
-                    app.db.yiqi.notesQueries.setNoteList(listId, now, existing._id)
-                }
-            } else {
-                app.db.yiqi.notesQueries.insertNote(listId, title.trim(), body, null, now, now, newNoteUuid, now)
-                val newId = app.db.yiqi.notesQueries.selectNoteIdByUuid(newNoteUuid).executeAsOne()
-                app.db.yiqi.notesQueries.setNoteFormat(bodyFormat, now, newId)
-                staged.forEachIndexed { i, attachment ->
+                val savedPaths = saved.mapTo(HashSet()) { it.path }
+                val nextSort = (saved.maxOfOrNull { it.sort } ?: -1L) + 1L
+                staged.filter { it.name !in savedPaths }.forEachIndexed { index, attachment ->
                     val file = File(app.mediaDir, attachment.name)
-                    app.db.yiqi.attachmentsQueries.insertAttachment(newId, attachment.name, attachment.mime, file.length(), attachment.duration, i.toLong())
+                    app.db.yiqi.attachmentsQueries.insertAttachment(
+                        targetId, attachment.name, attachment.mime, file.length(), attachment.duration, nextSort + index,
+                    )
                 }
             }
         }
+        if (result.isFailure) {
+            saveError = "保存失败，编辑内容已保留，请重试。"
+            return
+        }
         staged = emptyList()
         draft.clear()
+        runCatching { NoteUtils.deleteUnusedMediaFiles(app.db, app.mediaDir, removedPaths) }
         onBump()
         onClose()
     }
 
     fun abandonStaged() {
         if (recording) stopRecording(save = false)
-        staged.forEach { File(app.mediaDir, it.name).delete() }
+        NoteUtils.deleteUnusedMediaFiles(app.db, app.mediaDir, staged.map { it.name })
         staged = emptyList()
     }
     fun draftPayload() = JSONObject().put("title", title).put("body", body)
         .put("bodyFormat", bodyFormat).put("listId", listId).put("uuid", newNoteUuid)
+        .put("pinned", pinned).put("removedIds", JSONArray(removedIds.toList()))
         .put("staged", JSONArray().apply { staged.forEach {
             put(JSONObject().put("name", it.name).put("mime", it.mime).put("duration", it.duration))
         } })
@@ -284,12 +316,7 @@ fun NoteEditorSheet(
         val name = uniqueMediaName(app.mediaDir, candidate)
         val dst = File(app.mediaDir, name)
         context.contentResolver.openInputStream(uri)?.use { ins -> dst.outputStream().use { ins.copyTo(it) } } ?: return
-        if (existing != null) {
-            app.db.yiqi.attachmentsQueries.insertAttachment(existing._id, name, mime, dst.length(), 0, attachments.size.toLong())
-            refreshAttachments(); onBump()
-        } else {
-            staged = staged + StagedFile(name, mime, 0)
-        }
+        staged = staged + StagedFile(name, mime, 0)
     }
 
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -309,12 +336,7 @@ fun NoteEditorSheet(
         cameraPath = null
         if (f != null) {
             if (ok && f.length() > 0) {
-                if (existing != null) {
-                    app.db.yiqi.attachmentsQueries.insertAttachment(existing._id, f.name, "image/jpeg", f.length(), 0, attachments.size.toLong())
-                    refreshAttachments(); onBump()
-                } else {
-                    staged = staged + StagedFile(f.name, "image/jpeg", 0)
-                }
+                staged = staged + StagedFile(f.name, "image/jpeg", 0)
             } else {
                 f.delete()
             }
@@ -369,10 +391,11 @@ fun NoteEditorSheet(
     var recordingPage by remember(noteId) { mutableStateOf(0) }
     val displayedRecordingPage = recordingPage.coerceAtMost(lastRecordingPage)
     var recordingToDelete by remember(noteId) { mutableStateOf<Int?>(null) }
-    val canSave = title.isNotBlank() || body.isNotBlank() || attachments.isEmpty().not() || staged.isNotEmpty() || recording
+    val canSave = existing != null || title.isNotBlank() || body.isNotBlank() || attachments.isEmpty().not() || staged.isNotEmpty() || recording
     val hasDraft = title != existing?.title.orEmpty() || body != existing?.body.orEmpty() ||
         bodyFormat != (existing?.body_format ?: Markdown.FORMAT) ||
-        (listId != (existing?.list_id ?: prefillListId ?: app.unfiledListId())) || staged.isNotEmpty() || recording
+        (listId != (existing?.list_id ?: prefillListId ?: app.unfiledListId())) || staged.isNotEmpty() || recording ||
+        removedIds.isNotEmpty() || pinned != ((existing?.pin ?: 0L) != 0L)
     val draftValue = draftPayload()
     SideEffect { draft.write(if (hasDraft) draftValue else null) }
     val currentHasDraft by rememberUpdatedState(hasDraft)
@@ -440,15 +463,7 @@ fun NoteEditorSheet(
                         source = body,
                         onToggleChecklist = { lineIdx ->
                             val nextBody = Markdown.toggleChecklistLine(body, lineIdx)
-                            if (nextBody != body) {
-                                val hadDraftBefore = hasDraft
-                                body = nextBody
-                                if (existing != null && !hadDraftBefore) {
-                                    val now = System.currentTimeMillis()
-                                    app.db.yiqi.notesQueries.updateNote(existing.title, nextBody, now, now, existing._id)
-                                    onBump()
-                                }
-                            }
+                            body = nextBody
                         },
                     ) { path ->
                         val index = savedImages.indexOfFirst { it.path == path }
@@ -513,10 +528,7 @@ fun NoteEditorSheet(
                         if (existing != null) {
                             TextButton(
                                 onClick = {
-                                    val nextPin = if (pinned) 0L else 1L
-                                    app.db.yiqi.notesQueries.setNotePin(nextPin, System.currentTimeMillis(), existing._id)
                                     pinned = !pinned
-                                    onBump()
                                 },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                             ) {
@@ -549,13 +561,16 @@ fun NoteEditorSheet(
                         .padding(vertical = 12.dp, horizontal = 2.dp),
                 ) {
                     Text("清单", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.weight(1f))
+                    Spacer(Modifier.width(12.dp))
                     Icon(
                         listIcon(selectedList?.icon ?: 0L), null, Modifier.size(16.dp),
                         tint = selectedList?.let { Pal.paint(Color(it.color.toInt()), dark) } ?: MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text(listName, fontSize = 15.sp)
+                    Text(
+                        listName, fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.End, modifier = Modifier.weight(1f),
+                    )
                     Spacer(Modifier.width(4.dp))
                     Text("›", fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -609,15 +624,8 @@ fun NoteEditorSheet(
                     onRequestDeleteRecording = { recordingToDelete = it },
                     onChangeRecordingPage = { playback.stop(); recordingPage = it },
                     onOpenSavedAttachment = ::openAttachment,
-                    onDeleteSavedAttachment = {
-                        app.deleteNoteAttachment(it)
-                        refreshAttachments()
-                        onBump()
-                    },
-                    onDeleteStagedAttachment = {
-                        File(app.mediaDir, it.name).delete()
-                        staged = staged - it
-                    },
+                    onDeleteSavedAttachment = ::removeSavedAttachment,
+                    onDeleteStagedAttachment = ::removeStagedAttachment,
                 )
             }
             HorizontalDivider(Modifier.padding(top = 12.dp, bottom = 8.dp))
@@ -640,6 +648,15 @@ fun NoteEditorSheet(
         }
     }
 
+    saveError?.let { message ->
+        AlertDialog(
+            onDismissRequest = { saveError = null },
+            title = { Text("暂时无法保存") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { saveError = null }) { Text("继续编辑") } },
+        )
+    }
+
     if (confirmExit) DraftExitDialog(
         onKeep = {
             if (recording) stopRecording()
@@ -658,12 +675,9 @@ fun NoteEditorSheet(
             onDelete = if (savedTarget != null || stagedTarget != null) {
                 {
                     if (savedTarget != null) {
-                        app.deleteNoteAttachment(savedTarget)
-                        refreshAttachments()
-                        onBump()
+                        removeSavedAttachment(savedTarget)
                     } else if (stagedTarget != null) {
-                        file.delete()
-                        staged = staged - stagedTarget
+                        removeStagedAttachment(stagedTarget)
                     }
                     videoPreview = null
                 }
@@ -681,12 +695,9 @@ fun NoteEditorSheet(
                     val file = recordings.getOrNull(index)?.first ?: return@TextButton
                     if (playback.file == file) playback.stop()
                     if (index < savedRecordings.size) {
-                        app.deleteNoteAttachment(savedRecordings[index])
-                        refreshAttachments()
-                        onBump()
+                        removeSavedAttachment(savedRecordings[index])
                     } else {
-                        file.delete()
-                        staged = staged - stagedRecordings[index - savedRecordings.size]
+                        removeStagedAttachment(stagedRecordings[index - savedRecordings.size])
                     }
                     val remainingLastPage = (recordings.size - 2).coerceAtLeast(0) / RECORDINGS_PER_PAGE
                     recordingPage = displayedRecordingPage.coerceAtMost(remainingLastPage)
@@ -703,27 +714,9 @@ fun NoteEditorSheet(
             onDelete = {
                 if (imageFiles.size == 1) imagePreview = null
                 if (it < savedImages.size) {
-                    val target = savedImages[it]
-                    if (bodyFormat == Markdown.FORMAT) {
-                        val cleaned = Markdown.removeAttachmentReferences(body, target.path)
-                        if (cleaned != body) {
-                            body = cleaned
-                            if (existing != null) {
-                                val now = System.currentTimeMillis()
-                                app.db.yiqi.notesQueries.updateNote(title.trim(), cleaned, now, now, existing._id)
-                            }
-                        }
-                    }
-                    app.deleteNoteAttachment(target)
-                    refreshAttachments()
-                    onBump()
+                    removeSavedAttachment(savedImages[it])
                 } else {
-                    val image = stagedImages[it - savedImages.size]
-                    if (bodyFormat == Markdown.FORMAT) {
-                        body = Markdown.removeAttachmentReferences(body, image.name)
-                    }
-                    File(app.mediaDir, image.name).delete()
-                    staged = staged - image
+                    removeStagedAttachment(stagedImages[it - savedImages.size])
                 }
             },
             onClose = { imagePreview = null },

@@ -539,9 +539,10 @@ private fun FloatingPillBottomBar(
                 )
                 items.forEach { (idx, label, ic) ->
                     val selected = tab == idx
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
+                    val tint = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -550,9 +551,34 @@ private fun FloatingPillBottomBar(
                             .clickable { onSelect(idx) }
                             .padding(horizontal = 6.dp),
                     ) {
-                        val tint = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant
-                        Icon(ic, null, Modifier.size(19.dp), tint = tint)
-                        Spacer(Modifier.width(5.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(ic, null, Modifier.size(19.dp), tint = tint)
+                            if (idx == 0 && ideaCount > 0) {
+                                Spacer(Modifier.width(6.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .widthIn(min = 18.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(colors.primary)
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        if (ideaCount > 99) "99+" else "$ideaCount",
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.onPrimary,
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(2.dp))
                         Text(
                             label,
                             fontSize = 13.sp,
@@ -561,27 +587,6 @@ private fun FloatingPillBottomBar(
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             color = tint,
                         )
-                        if (idx == 0 && ideaCount > 0) {
-                            Spacer(Modifier.width(4.dp))
-                            Box(
-                                modifier = Modifier
-                                    .widthIn(min = 18.dp)
-                                    .clip(RoundedCornerShape(50))
-                                    .background(colors.primary)
-                                    .padding(horizontal = 5.dp, vertical = 1.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    if (ideaCount > 99) "99+" else "$ideaCount",
-                                    fontSize = 10.sp,
-                                    lineHeight = 12.sp,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.onPrimary,
-                                )
-                            }
-                        }
                     }
                 }
             }

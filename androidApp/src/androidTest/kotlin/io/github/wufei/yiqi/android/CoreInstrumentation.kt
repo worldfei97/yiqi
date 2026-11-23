@@ -22,15 +22,21 @@ import kotlin.time.Instant
  * 与 shared 的 jvmTest 同源；实跑走 `am instrument` + 同密钥重签流程（见 AGENTS 验证纪律）。
  */
 class CoreInstrumentation : Instrumentation() {
+    private var editorUiMode: String? = null
 
     private fun check(ok: Boolean, message: String) { if (!ok) throw AssertionError(message) }
 
     override fun onCreate(args: Bundle?) {
         super.onCreate(args)
+        editorUiMode = args?.getString("editorUiMode")
         start()
     }
 
     override fun onStart() {
+        editorUiMode?.let {
+            EditorUiValidation.run(this, it)
+            return
+        }
         val result = Bundle()
         val context: Context = targetContext
         context.deleteDatabase("core_validation.db")
