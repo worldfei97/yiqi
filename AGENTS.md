@@ -1,36 +1,36 @@
 # 意栖（yiqi）
 
-安卓 + Windows 双平台的个人待办/记事工具。前身是 `F:\01-Program\TickTick` 的安卓单机版（Java，已冻结于 v0.23），本仓库是 Kotlin Multiplatform 重写版。
+安卓 + Windows 双平台的个人效率与记录工具（想法 · 待办 · 习惯 · 记事），支持离线完整备份与自托管账号同步。
 
 ## 产品定位
 
-- 提醒为主：待办、重复规则、精确闹钟是核心链路；记事（Keep 式）负责长期保存的任意内容，可带图片/视频/录音附件。
-- 单机优先：备份文件永远是逃生通道；同步、账号是后置能力（见 docs/roadmap.md 的同步章节）。
-- 显示名一律「意栖」，标语「想法有落脚处」。
+- **四域正交模型**（职责清晰、互不越界）：
+  - **想法（Ideas）**：临时的灵感/想法——零负担快速捕获（文字/语音/贴图），暂存后可一键转化为待办、习惯或归档进记事。
+  - **待办（Tasks）**：准备**固定日期**要做的事情——确定性单次日程（必带日期，支持日历月/周/日时间轴与闹钟级强提醒），不含周期重复。
+  - **习惯（Habits）**：长久的规律的做事——支持每天 / 每周指定星期 / 每周 N 次、单次或计次目标（如喝水 8 杯）、按需定时提醒、连续天数（Streak）与打卡日历/热力图；**隔天翻篇，绝不堆积逾期焦虑**。
+  - **记事（Notes）**：长久保存的任意内容——自定义分类清单、置顶、Markdown 正文，聚焦**图片 / 视频 / 录音**三大多媒体附件双端互通。
+- **离线优先 + 账号同步双轨**：本地 SQLite 永远是一等数据源，未登录即可完整使用；ZIP 离线备份（含媒体文件）与滚动自动备份永远是逃生通道；通过仓库内自建轻量服务端（`server`）提供多端账号登录、增量同步（`server_seq` + LWW）与媒体 SHA-256 去重同步（详见 `docs/roadmap.md`）。
+- 显示名一律「意栖」，标语「意有所栖，行有所归」。
 
-## 技术栈（已定，勿翻案）
+## 技术栈
 
-- Kotlin Multiplatform：`shared` / `androidApp` / `desktopApp` 三模块。
-- UI：Compose Multiplatform（Android 上即 Jetpack Compose）。
-- 数据库：SQLDelight 2.x——SQL 即源码，两平台一份 schema；Android 与桌面各自接驱动。
-- 序列化：kotlinx.serialization——备份格式就是未来的同步协议，必须放在 shared。
-- 业务层只写一份：QuickAdd 中文自然语言解析、Recurrence 月末/夏令时数学、Reminds 提醒偏移，全部进 shared 并配 JVM 单测。
-- 平台差异走 expect/actual：闹钟（AlarmManager vs 托盘常驻 + ScheduledExecutor）、通知、开机自启、偏好存储。
+- Kotlin Multiplatform：`shared` / `androidApp` / `desktopApp` / `server` 四模块。
+- UI：Compose Multiplatform（Android 上即 Jetpack Compose，Windows 上为 Compose Desktop）。
+- 数据库：SQLDelight 2.x——SQL 即源码，客户端两平台一份 schema；Android 与桌面各自接驱动；服务端基于 SQLite（WAL 模式）同构存储。
+- 序列化：kotlinx.serialization——ZIP 离线备份与 HTTP 增量同步共用一套跨端数据契约，全部放在 `shared`。
+- 业务层只写一份：QuickAdd 中文自然语言解析、HabitMath 习惯周期与连续打卡统计、Reminds 提醒偏移、Backup 离线备份、SyncEngine 增量同步引擎，全部进 `shared` 并配 JVM 单测。
+- 平台差异走 expect/actual：闹钟（AlarmManager vs 托盘常驻 + ScheduledExecutor）、通知、录音与音频播放、开机自启、偏好存储。
 - 应用图标：源稿 `design/icon.svg`（1024 设计坐标）；Android 前景矢量按 ×108/1024 手写同坐标，桌面 ico/托盘/窗口 PNG 由 `design/tools/GenIcon.java` 生成——改图标需三处同步，见 `design/README.md`。
 
 ## 命名规范
 
 - 仓库/目录/可执行/URL：全小写，复合词 kebab（`yiqi`、`yiqi-sync`）。
 - 包名/applicationId：`io.github.wufei.yiqi`（待定稿，确定后全文替换）。
-- Gradle 模块名：camelCase（`shared` / `androidApp` / `desktopApp`）。
+- Gradle 模块名：camelCase（`shared` / `androidApp` / `desktopApp` / `server`）。
 - DB 表列：snake_case；类名 PascalCase；环境变量 SCREAMING_SNAKE。
 - 只有给人看的名字才用大写和中文；被 clone、import、脚本引用的名字一律小写。
 
-## 迁移路线
-
-见 `docs/roadmap.md`（四阶段路线、第一步验证批、风险清单、同步与账号规划）。当前状态：**A、B、C、D 四阶段全部完成**（C 第二批同日清零 defer：样式面板/置顶/拖排/批量/折叠/搜索/周日时间轴/记事媒体/强调色/图标/记一笔/备份 SAF 端到端/开机恢复；D-3 清单管理/开机自启/全局热键，MSI 74.3MB）——各批记录见 `docs/phase-a.md` / `phase-b.md` / `phase-c.md` / `phase-d.md`。下一步：同步与账号（roadmap 后置能力），以及后台冻结场景提醒兜底（WorkManager/前台服务）评估，见 `docs/phase-c.md` 已知问题 #1。
-
-## 构建环境（沿用旧工作区，绝对路径引用）
+## 构建环境
 
 - JDK 17：`C:\Program Files\Eclipse Adoptium\jdk-17.0.20.101-hotspot\`
 - Android SDK：`F:\01-Program\TickTick\.android-sdk`（platform-tools / emulator / build-tools 35 齐全；择机可挪到中立位置如 `F:\20_projects\tools`，挪了记得改这里）
@@ -40,17 +40,10 @@
 - 模拟器：AVD「ReminderTest」（Android 15），emulator 在 SDK 目录内
 - 构建命令一律 `--offline`（依赖已在 .gradle-user 缓存）
 
-## 验证纪律（从旧项目继承）
+## 验证纪律
 
 - 改动必须编译 + 测试后再交付；测试失败要如实报告，不许跳过。
 - 业务层测试放 shared 的 JVM 单测（旧项目 QuickAdd 25 用例、Recurrence 月末/DST 用例全部平移过来），毫秒级跑，不依赖模拟器。
 - 仪器测试流程：主包用 `yiqi.keystore` 出 release 覆盖安装保数据（debug 包对 release 机器会 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`）；测试 APK 用同一密钥重签（apksigner）后 `am instrument`。**不要用 AGP 的 connected 任务——它会卸载重装清数据。**
 - adb 脚本一律带 `MSYS_NO_PATHCONV=1`（Git Bash 会改写 /sdcard 路径）；`uiautomator dump` 要等转场动画结束，过渡帧里只有半个界面。
 - 验收截图只在验收当时用，不入仓（`.gitignore` 挡住根目录与 docs 下的 png）；文档里出现的截图文件名仅作记录标识，不是可打开的附件。
-- 完整踩坑记录见 `docs/legacy.md`（历届「已执行的验证」条目里的踩坑段）。
-
-## 与旧仓库的关系
-
-- 旧仓库 `F:\01-Program\TickTick` 已冻结（tag `v0.23-frozen`），不再开发，只做紧急修复参考。
-- 文档遗产已整体复制到 `docs/legacy.md`（旧 README：重复规则语义、备份协议、验证记录、全部踩坑）。
-- 数据迁移：新版本读写同一备份格式（ZIP：`data.json + media/`，`app=yiqi`），旧库 v11 结构作为新 schema 的起点；首次安装可用备份导入迁移，或直接升级安装沿用 DB 文件。

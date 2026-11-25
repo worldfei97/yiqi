@@ -1,99 +1,183 @@
-# yiqi 迁移路线图
+# 意栖（yiqi）产品重定位与架构演进路线图
 
-KMP 重写的完整计划。决策依据与旧项目背景见 `AGENTS.md` 与 `docs/legacy.md`。
+> **意有所栖，行有所归**
+> 跨 Android + Windows 双平台的个人四域（想法 · 待办 · 习惯 · 记事）工具，坚持**离线优先 + 完整本地备份 + 自托管账号同步**。
 
-## 一、现状与目标
+历史单机迁移记录见 `docs/legacy.md` 与 `docs/phase-a.md` ~ `docs/phase-d.md`（v0.1 ~ v0.2 已完成双端基础三域闭环）。本文档定义 **v1.0 产品重定位与完整技术方案**。
 
-- 旧版：`F:\01-Program\TickTick`，纯 Java 安卓单机版 v0.23（DB v11：tasks/lists/series/reminders/subs/tags/notes/attachments，ZIP 备份），已冻结。
-- 目标：KMP 三模块，Android + Windows 双端，业务层一份代码；后续可扩 iOS/Linux，同步与账号按阶段叠加。
-- 数据连续性：备份 ZIP 格式（`app=yiqi`）两代通用，是第一阶段的"同步协议"。
+---
 
-## 二、目标架构
+## 一、产品重定位：四域正交模型
+
+针对 v0.2 中「无日期待办与附件想法双表割裂」「待办混入长期重复导致逾期堆积焦虑」两个核心痛点，产品升级为职责严格正交的**四域模型**：
+
+| 域 | 核心定位 | 时间属性 | 核心交互与能力 | 与其他域的边界与流转 |
+|---|---|---|---|---|
+| **想法（Ideas）** | 临时的灵感 / 想法 | 无排期（按捕获时间倒序） | 随手秒记（文字、按住说话录音、Windows `Ctrl+Alt+Y` 全局速记浮条与 `Ctrl+V` 贴图） | 暂存池；可一键**转待办**（定日期）、**转习惯**（设周期）或**归档进记事**（带走全部附件） |
+| **待办（Tasks）** | 准备**固定日期**要做的事情 | 强日期绑定（`due` 必填，可选 `end` 时段） | 智能分组（今天/最近7天/计划/已完成）、日历月/周/日时间轴、优先级、子任务、**双端闹钟级强提醒** | **移除重复规则**（周期性事项一律归习惯）；不再允许无日期游离态（未定日期退回「想法」） |
+| **习惯（Habits）** | 长久的规律的做事 | 周期循环（每天 / 每周指定星期 / 每周 N 次） | 单次打勾或计次打卡（如喝水 8 杯）、早/中/晚时段分组、未达标按需提醒、连续坚持（Streak）与月历/热力图、暂停归档 | **隔天自动翻篇，绝不生成逾期任务堆积列表**；靠正向连续记录驱动长期自律 |
+| **记事（Notes）** | 长久保存的任意内容 | 长期沉淀（按置顶与更新时间） | Keep 式双列卡片 + Markdown 正文 + 自定义分类清单（色轮+20图标、置顶、排序）+ **图片 / 视频 / 录音**三大多媒体附件 | 知识与素材终点站；双端均支持图片画廊、视频播放、原生录音与应用内波形回放 |
+
+---
+
+## 二、整体系统架构（四模块同仓）
 
 ```
-┌─ shared（KMP，一份代码两端跑）──────────────────┐
-│  QuickAdd     中文解析（25 用例随迁，JVM 单测）   │
-│  Recurrence   occurrence() 月末/夏令时数学        │
-│  Reminds      提醒偏移                            │
-│  Store        SQLDelight：SQL 即源码，schema 一份 │
-│  Backup       ZIP 备份读写（data.json + media/）  │
-│  主题令牌      Pal 语义色表                        │
-└─────────────────────────────────────────────────┘
-   ↓ expect/actual 平台层
-┌─ android ──────────────┐  ┌─ desktop (JVM) ────────────────┐
-│ Compose（即 Jetpack    │  │ Compose Desktop                 │
-│ Compose）              │  │ 闹钟 → 托盘常驻 + Scheduler     │
-│ setAlarmClock / 强提醒 │  │ 通知 → Toast 库                 │
-│ 锁屏全屏 / JobScheduler│  │ 自启 → 注册表 Run 键            │
-│ 开机广播恢复           │  │                                 │
-└────────────────────────┘  └─────────────────────────────────┘
+┌─ shared（KMP 核心层：Android 与 Windows 一份业务代码）───────────────────┐
+│  core/QuickAdd      中文日期/时间/区间/优先级自然语言解析                │
+│  core/HabitMath     习惯周期判定、当日待打卡筛选、连续 Streak 与热力图   │
+│  core/TaskGrouper   固定日期待办分组（逾期/今天/明天/未来7天/计划/完成） │
+│  core/Reminds       提醒触发时刻计算（待办准点/贪睡 + 习惯当日未达标提醒）│
+│  notes/IdeaActions  想法独立存储及向「待办 / 习惯 / 记事」三向事务转化   │
+│  db/YiqiDatabase    SQLDelight 2.x 统一 Schema（全表 UUID + 墓碑 + 时间戳）│
+│  backup/Backup      离线 ZIP 完整导入导出（data.json + media/，向下兼容）│
+│  sync/SyncEngine    增量 Push/Pull 状态机、LWW 裁决、SHA-256 媒体队列    │
+└──────────────────────────────────────────────────────────────────────────┘
+       ↓ 客户端驱动与平台层                          ↕ HTTP JSON + Media Stream
+┌─ androidApp ─────────────┐  ┌─ desktopApp (Windows) ──┐  ┌─ server (yiqi-sync) ──────┐
+│ 底部胶囊四栏：           │  │ 宽屏侧栏四分区：        │  │ Kotlin JVM 17 轻量服务端  │
+│ 想法 / 待办 / 习惯 / 记事│  │ 想法/待办/习惯/记事清单 │  │ SQLite (WAL) 多租户分区   │
+│ AlarmManager 锁屏强提醒  │  │ 托盘常驻 + 置顶强提醒窗 │  │ 邮箱密码鉴权 + 设备配对   │
+│ MediaRecorder 语音与视频 │  │ 全局热键 + 原生录音回放 │  │ server_seq 单调增量游标   │
+│ SAF 备份导出导入         │  │ MSI 品牌安装包          │  │ SHA-256 内容寻址媒体仓    │
+└──────────────────────────┘  └─────────────────────────┘  └───────────────────────────┘
 ```
 
-同步「事实」（任务/清单/规则/记事），不同步「派生状态」（闹钟、通知、series.cursor）——每端各自调度。这是旧版已验证的架构原则，延续。
+**架构铁律（延续并强化）**：
+1. **单机零依赖可用**：不配置服务器、不登录账号时，所有四域功能、强提醒、自动滚动备份与手动 ZIP 导入导出 100% 离线可用，绝不弹窗打扰。
+2. **同步「事实」，不同步「派生状态」**：服务端只同步业务实体与打卡记录；闹钟句柄、系统通知、托盘状态、统计缓存均由各端在落库后本地计算与重排。
+3. **离线构建友好**：客户端 HTTP 与服务端优先复用 JDK 17 标准库（`HttpURLConnection` / `jdk.httpserver`）与已入 `.gradle-user` 缓存的 `kotlinx-serialization-json`、`sqlite-jdbc`，在纯 `--offline` 环境下即可直接编译、单测与打包 Docker 镜像。
 
-## 三、组件选型
+---
 
-| 关注点 | 选型 | 说明 |
-|---|---|---|
-| UI | Compose Multiplatform | 旧版手写 View 的路子与声明式自绘风格一致；日历 Timeline 用 `Canvas {}` 平移 |
-| 数据库 | SQLDelight 2.x | 旧版手写 SQL 无缝迁移；驱动 Android SQLite / JDBC(xerial) 各接各的 |
-| JSON | kotlinx.serialization | 备份 v2 进 shared，两平台一个序列化器 |
-| 偏好 | DataStore 或自封 KeyValueStore 接口 | expect/actual |
-| 测试 | 业务层 JVM 单测 | 旧版模拟器套件里的解析/规则用例平移，毫秒级 |
+## 三、数据库模型演进与平滑迁移（SQLDelight `4.sqm`）
 
-## 四、迁移路径（四阶段）
+### 3.1 核心表结构（9 张同步事实表）
 
-1. **阶段 A · 验证批（先做，约一个周末）**
-   - KMP 向导建工程（Android + Desktop targets）
-   - `QuickAdd` Java→Kotlin 转换进 shared，25 个解析用例改 JVM 单测跑绿
-   - Windows 空窗口 + 输入框试中文 IME（微软拼音/搜狗上屏、候选框跟随）
-   - **两项全绿 = 技术路线成立**；IME 不过则 fallback C#/WPF（Kotlin→C# 机械转换）
-2. **阶段 B · shared 补齐**
-   - Recurrence / Reminds / Backup(ZIP) / SQLDelight schema（以旧库 v11 为起点）平移
-   - 旧版 `CoreInstrumentation` 的断言改写为 JVM 单测 + Android 仪器测试两层
-   - 注意：同步地基（六表 uuid / updated_at / lists.series 墓碑扩展）做进新 schema，不在旧库上补——旧版停在 v11 当稳定版
-3. **阶段 C · Android 端 Compose 重写（已完成并持续打磨定稿）**
-   - 对照旧 README「已实现」清单逐屏验收，并完成三域模型收敛、闹钟级强提醒与 `JobScheduler` 兜底巡检、柔彩大圆角界面 + 「小栖」动静态双模式、原生卡片删除粒子消散引擎（详见 `docs/phase-c.md`）
-   - 旧版安装身份不同（包名要换），首次用备份导入迁移数据
-4. **阶段 D · Windows 端**
-   - Compose Desktop UI + expect/actual；官方插件出 MSI（内置 JRE，~50MB）
-   - 提醒：v1 托盘常驻 + ScheduledExecutor；进阶做开机自启 + 计划任务兜底
-   - 全局快捷键（JNA RegisterHotKey，对应旧版「记一笔」快捷方式）
+所有表统一具备同步三元组：`uuid TEXT NOT NULL`（跨端唯一身份）、`updated_at INTEGER NOT NULL`（客户端修改毫秒时间戳，用于 LWW 裁决）、`deleted INTEGER NOT NULL DEFAULT 0`（0=在册，>0=软删毫秒墓碑）。
 
-每个阶段独立可用、可停。
+1. **`ideas`（新增 · 独立想法表）**
+   - 列：`_id`, `content`, `created`, `deleted`, `uuid`, `updated_at`
+   - 解决旧版 `tasks(due=null)` 与 `notes(list_id=null)` 双表拼凑的历史包袱；附件通过 `attachments.idea` 直接挂载。
+2. **`tasks`（收敛 · 固定日期待办表）**
+   - 列：`_id`, `title`, `note`, `due`（业务层强制非空）, `"end"`, `priority`, `done`, `completed`, `created`, `deleted`, `uuid`, `updated_at`（旧列 `series/slot/list_id/private/remind` 物理保留以兼容旧备份读取，新业务不再写入）。
+   - 配套子表：`reminders`（补 `deleted` 墓碑列）、`subs`（子任务，补 `deleted` 墓碑列）。
+3. **`habits`（新增 · 习惯定义表）**
+   - 列：
+     - `_id`, `title`, `description`, `icon`, `color`
+     - `period_tag`（`0=任意时段, 1=晨间, 2=午间, 3=晚间`）
+     - `freq_type`（`1=每天 DAILY, 2=每周指定星期 WEEKLY_DAYS, 3=每周定额次数 WEEKLY_QUOTA`）
+     - `freq_value`（`WEEKLY_DAYS` 时为周一位掩码 `bit0..bit6`，如工作日=`31`；`WEEKLY_QUOTA` 时为每周目标天数 `1..7`）
+     - `target_count`（单日目标次数，默认 `1`；`>1` 为计次型习惯如「喝水 8 杯」）
+     - `unit`（计次单位，默认 `'次'`，可填 `'杯'/'页'/'分钟'`）
+     - `remind_time`（可空，存本地一天内分钟偏移 `hour * 60 + minute`，仅在应执行且当日未达标时触发）
+     - `start_date`（`YYYYMMDD` 整数，起算日期）、`archived`（`0=进行中, 1=已归档暂停`）、`sort`
+     - `created`, `deleted`, `uuid`, `updated_at`
+4. **`habit_logs`（新增 · 习惯打卡记录表）**
+   - 列：`_id`, `habit`（本地外键）, `habit_uuid`（同步自然外键）, `log_date`（本地自然日 `YYYYMMDD`，跨时区不漂移）, `count`（当日已完成次数）, `memo`（打卡短评）, `created`, `deleted`, `uuid`, `updated_at`
+   - 唯一索引：`UNIQUE(habit, log_date)`——同一习惯同一自然日仅一条聚合行，天然幂等。
+5. **`lists` / `notes` / `attachments`（记事域增强）**
+   - `attachments` 扩展列：`idea INTEGER`（支持想法挂语音/图片，`note` 改为可空）、`sha256 TEXT NOT NULL DEFAULT ''`（文件内容寻址指纹）、`deleted INTEGER NOT NULL DEFAULT 0`（软删墓碑）。
 
-## 五、风险清单（按优先级）
+### 3.2 存量数据零丢失自动迁移规则
 
-1. **Compose Desktop 的 Windows 中文 IME**——最大不确定点，阶段 A 第一天验证。核心交互就是中文快速添加，IME 可靠性一票否决。
-2. **Windows 托盘与通知**：Compose Desktop 无自带托盘，用 JNA 系库（dorkbox SystemTray/Notify），工作量不大但要试。
-3. **关窗后的提醒**：Windows 没有 AlarmManager，v1 靠托盘常驻。
-4. **安装包体积**：内置 JRE ~50MB，单机工具可接受。
+升级至新 Schema（以及导入旧版 v0.1/v0.2 备份 ZIP）时，在单事务内自动执行以下数据归位：
+1. **无日期待办 → 想法**：`tasks` 中 `due IS NULL AND done = 0 AND deleted = 0` 的条目（连同其子任务拼入正文）自动迁入 `ideas` 表，原行标记软删或清理。
+2. **未归类闪念记事 → 想法**：`notes` 中 `list_id IS NULL AND deleted = 0` 的条目迁入 `ideas` 表，其关联的 `attachments` 自动改挂 `idea = new_idea_id`（语音速记与贴图无缝保留）。
+3. **重复规则 `series` → 习惯**：
+   - 将在册 `series(deleted = 0)` 自动转换为对应频率的 `habits`（每天→`DAILY`；每周→按 `start` 所在星期转为 `WEEKLY_DAYS`；每月→转为习惯或保留说明，默认提醒时间取 `start` 的本地时分）；
+   - 清理 `tasks` 中尚未发生且未完成的预展开实例（`series IS NOT NULL AND done = 0`），**保留所有已完成的历史实例（`done = 1`）**并将其实例的 `series/slot` 置空转为普通历史已完成记录，历史成就绝不丢失。
+4. **桌面端驱动版本号统一**：修复 `JdbcSqliteDriver` 此前未写入 `PRAGMA user_version` 的历史遗留，升级后双端统一通过 `user_version` 管理迁移幂等。
 
-## 六、同步规划（Windows 版之后）
+---
 
-| 方案 | 做法 | 结论 |
-|---|---|---|
-| 文件互通 | Windows 版读写同一备份 ZIP；云盘/手动导出导入 | **第一阶段就做**，成本≈0 |
-| 云盘目录自动同步 | 约定文件 + 两端检测 | 不做——云盘冲突文件行为不可控 |
-| 小型同步服务 | push/pull 增量（updated_at watermark），服务端 LWW 裁决 | 第二阶段，Cloudflare Workers + D1（D1 即 SQLite，SQL 心智无缝） |
+## 四、习惯统计与提醒规则（`HabitMath`）
 
-数据模型地基（做进新 schema）：六表加 `uuid`（行身份）、`updated_at`（LWW 裁决）、墓碑扩展到 lists/series（旧版只有 tasks 有软删）。重复实例不发 uuid——`(series_uuid, slot)` 自然键幂等去重，这是旧版设计的优点。
+1. **今日应打卡判定**：
+   - `DAILY`：每天均需打卡；
+   - `WEEKLY_DAYS`：当天星期命中 `freq_value` 位掩码即需打卡；
+   - `WEEKLY_QUOTA`：本周已完成达标天数 `< freq_value` 时展示在「今日待打卡」，本周一旦提前修满（如周四已完成满 3 次），周五~周日归入「本周已达标」折叠区（仍允许超额加练打卡）。
+2. **连续坚持（Streak）口径**：
+   - `DAILY` / `WEEKLY_DAYS`：按**计划执行日**倒推连续达标次数（`WEEKLY_DAYS` 的非计划休息日自动跳过、不断签；若今天尚未结束且未打卡，Streak 继承截至上一个计划日的连续数，不提前清零）。
+   - `WEEKLY_QUOTA`：按自然周统计连续达标周数（或累计达标总天数双指标展示）。
+3. **智能提醒（不打扰原则）**：
+   - 区别于待办的死板闹钟，习惯提醒触发前实时查库：若 `todayLog.count >= habit.target_count` 或 `habit.archived == 1`，静默跳过本次提醒并重排下一有效日。
 
-## 七、账号规划（多人使用时）
+---
 
-- **文件互通阶段不需要账号**——每个人的文件/目录就是身份。
-- 服务阶段推荐：**邮箱 + 验证码登录**（免费、可恢复），新设备用**配对码**加入（已登录设备出示或邮箱兜底）。账号 = UUID，服务端所有表挂 `account_id` 分区。
-- 不推荐：短信验证码（成本+资质）、微信 OAuth（个人开发者难申请）、Google（国内不可用）。
-- 可选加分：端到端加密（数据密钥本地生成，账号密码派生 KEK 包裹后服务端只存密文）。账号设计阶段要留出「服务端只存不透明 blob」的余地。
-- **明确不做**：多人共享同一份清单（协作系统复杂度，与单机哲学冲突）。
+## 五、离线备份与自托管账号同步架构
 
-## 八、冲突处理规则（提前定死）
+### 5.1 离线备份（Backup 升级与兼容）
 
-| 场景 | 规则 |
+- ZIP 结构保持 `data.json + media/`（`app = "yiqi"`, `format = 1`, `schema = 14`）。
+- `tables` 扩充 `ideas`、`habits`、`habit_logs`；导出时包含全部未永久物理清除的媒体文件。
+- **向下兼容承诺**：`Backup.importFrom` 永久支持导入旧版 `schema <= 13` 的 ZIP/JSON 备份，导入后自动运行 3.2 节的数据归位逻辑。
+
+### 5.2 账号与认证体系（`:server` 模块）
+
+- **账号注册与登录**：`邮箱 + 密码`（服务端使用 PBKDF2-HMAC-SHA256 + 随机盐哈希存储，自托管免配外部第三方服务即可开箱即用；预留可选 SMTP 验证码重置密码接口）。
+- **多设备会话管理**：登录签发短效 `access_token`（HMAC-SHA256 签名）+ 按设备绑定的长效 `refresh_token`（记录 `device_id`、`device_name` 如 `Windows 11 Desktop` / `Pixel 9`、最近同步时间），支持在设置页查看在线设备并远程注销单台设备。
+- **服务端数据隔离**：服务端 SQLite 表全部以 `(account_id, uuid)` 为联合主键，严格隔离多账号数据。
+
+### 5.3 增量同步协议（`server_seq` 游标 + LWW 裁决）
+
+为避免客户端本地时钟偏差导致按时间戳增量拉取漏数据，采用**「服务端单调序号拉取 + 客户端时间戳裁决」**双时钟机制：
+
+1. **传输外键 UUID 化**：同步报文绝不传输本地自增 `_id`；`habit_logs` 传 `habit_uuid`，`notes` 传 `list_uuid`，`reminders`/`subs` 传 `task_uuid`，`attachments` 传 `note_uuid` / `idea_uuid`。各端落库时映射为本地 `_id`。
+2. **同步流程（单次事务闭环）**：
+   - **Step 1 · Pull**：`GET /api/v1/sync/pull?since_seq={last_pulled_seq}&limit=500`，按 `server_seq` 升序拉取云端变更集，客户端逐行执行 LWW 合并（远端 `updated_at > local.updated_at` 时覆盖本地），更新 `last_pulled_seq`。
+   - **Step 2 · Push**：收集本地 `dirty = 1`（或 `updated_at > last_pushed_at`）的变更行，批量 `POST /api/v1/sync/push`；服务端对每行比较 `incoming.updated_at >= stored.updated_at`，胜出者写入并分配新 `server_seq`，返回最新游标与被服务端拒绝（远端更新）的行供客户端对齐。
+   - **Step 3 · 首次登录安全合并**：若未同步过的设备已有本地离线数据，首次登录前**强制自动生成一份本地 `pre-sync-*.zip` 备份**，随后将本地全量存量标记为待推送与云端双向合并（绝不清空本地库）。
+   - **Step 4 · 本地副作用刷新**：Pull 有变更落库后，自动重排本机闹钟/提醒巡检并刷新 UI `dataVersion`。
+
+### 5.4 冲突处理矩阵
+
+| 冲突场景 | 裁决规则 |
 |---|---|
-| 两端改同一字段 | `updated_at` 新者胜（LWW），按行不做字段级合并 |
-| 一端删、一端改 | 删除胜（墓碑时间戳比较） |
-| 两端各建任务 | uuid 不同，各自插入 |
-| 重复实例 | `(series_uuid, slot)` 幂等去重 |
-| series.cursor | 不同步，由实例反推 max(slot)+1 |
-| 闹钟/通知 | 不同步，每端各自调度 |
+| 两端修改同一条记录（想法/待办/习惯/记事/清单） | 行级 LWW：`updated_at` 较大者胜出；相同时间戳以字典序较大 `uuid`/服务端既有值稳定裁决 |
+| 一端删除（软删墓碑 `deleted > 0`），一端编辑 | 同样比较 `updated_at`：删除更晚则软删胜出；重编辑更晚则复活并保留新内容 |
+| 两端在同一天对同一习惯打卡 | 以 `(habit_uuid, log_date)` 为业务唯一键合并；比较 `updated_at` LWW（离线并发同秒内取 `MAX(count)` 防止漏计次） |
+| 记事所属清单在另一端已被软删 | 记事保留，所属清单回落至固定 `UNFILED_LIST_UUID`（「未分类」） |
+
+### 5.5 媒体附件同步（图片 / 视频 / 录音）
+
+1. **内容寻址去重**：附件写入本地 `media/` 时计算 `SHA-256` 存入 `attachments.sha256`。
+2. **异步非阻塞上下行**：
+   - 文本与结构化元数据先行毫秒级同步，卡片立即可见；
+   - **上传**：客户端调 `POST /api/v1/media/exists` 批量查询缺失的 `sha256`，仅对服务端未持有的文件执行 `PUT /api/v1/media/{sha256}` 流式上传（校验字节长度与哈希一致后原子落盘）；
+   - **下载**：拉取到含未知本地文件的 `attachments` 行后，后台队列调用 `GET /api/v1/media/{sha256}` 下载至本地临时文件，校验 `SHA-256` 通过后移入 `media/`，UI 自动刷新缩略图/波形。
+
+---
+
+## 六、分阶段实施路线
+
+### 已完成基线（v0.1 ~ v0.2）
+- [x] **阶段 A · 技术验证**：KMP + Compose Desktop 中文 IME + `QuickAdd` 25 用例 JVM 单测（`docs/phase-a.md`）。
+- [x] **阶段 B · 共享核心**：SQLDelight 初版 Schema、`Recurrence`、`Reminds`、`Backup` ZIP 往返测试（`docs/phase-b.md`）。
+- [x] **阶段 C · Android 端 v0.2**：柔彩 UI、「小栖」矢量角色、粒子消散动效、`AlarmManager` 锁屏强提醒、记事图片/视频/录音（`docs/phase-c.md`）。
+- [x] **阶段 D · Windows 端 v0.2**：宽屏布局、单实例托盘常驻、置顶强提醒窗、全局热键速记浮条、品牌化中文 MSI 安装包（`docs/phase-d.md`）。
+
+### 新定位演进阶段（v0.3 → v1.0）
+
+1. **阶段 E · 四域数据基座与共享核心（`shared` 模块）**
+   - 编写 SQLDelight `4.sqm` 迁移脚本与 `ideas.sq` / `habits.sq` / `habit_logs.sq`，补齐全部子表墓碑、`sha256` 与 `JdbcSqliteDriver` `user_version` 机制；
+   - 实现存量数据自动归位迁移器（无日期待办+未分类闪念→`ideas`，`series`→`habits`）并配完整迁移单测；
+   - 实现 `HabitMath`（三种频率判定、计次/单次打卡、连续 Streak、月历/热力图矩阵）与新版 `IdeaActions`（想法三向转化）、升级 `Backup` v14（含旧备份自动转换），全量 `:shared:jvmTest --offline` 跑绿。
+
+2. **阶段 F · 双端四域界面重构与多媒体对齐（`androidApp` + `desktopApp`）**
+   - **导航升级**：Android 底部悬浮胶囊升为 4 Tab（想法/待办/习惯/记事）；Windows 左侧栏升为四域分区；全局搜索（`Ctrl+K`）覆盖四域；回收站支持四域分类恢复与清理；
+   - **想法域**：切换至独立 `ideas` 表，提供「转待办 / 转习惯 / 归入记事」清晰流转入口；
+   - **待办域**：强制固定日期（默认今天），移除重复规则 UI，新增「退回想法」操作；
+   - **习惯域**：今日打卡主页（按早/中/晚分组、单次勾选与 `+1` 计次圆环进度）、习惯编辑器、习惯详情统计页（连续天数卡片 + 月度打卡日历 + 年度热力图）、未达标智能提醒接入两端闹钟/巡检器；
+   - **记事域**：收敛聚焦图片/视频/录音三类媒体，Windows 端补齐原生麦克风录音与应用内音频波形播放器，实现双端录音格式互通直播。
+
+3. **阶段 G · 自建轻量同步服务端（新增 `:server` 模块）**
+   - 建立 `:server` Gradle 模块（`io.github.wufei.yiqi.server`，纯离线可编译运行）；
+   - 实现服务端 SQLite 存储（账号表、设备令牌表、9 张同步实体表 + 全局 `server_seq` 序列、媒体元数据表）；
+   - 实现 REST API：`/api/v1/auth/*`（注册/登录/刷新/设备列表/踢下线）、`/api/v1/sync/pull` & `/api/v1/sync/push`、`/api/v1/media/*`（秒传检查/流式上传/流式下载）；
+   - 编写服务端集成测试（多设备并发 Push/Pull、时钟偏移漏拉防护、LWW 冲突裁决、媒体哈希校验）与一键部署 `Dockerfile` / `docker-compose.yml`。
+
+4. **阶段 H · 双端账号与云同步闭环（`shared` + `androidApp` + `desktopApp`）**
+   - 在 `shared` 实现 `SyncEngine`（服务器地址可配置、首次同步自动本地备份兜底、前后台触发与定时自动同步、媒体异步传输队列、离线队列重试）；
+   - Android 与 Windows 设置页新增「账号与数据同步」专区（服务器配置、注册/登录、同步状态与最近同步时间、立即同步、设备管理、退出登录保留本地数据）；
+   - 双端 + 服务端联调实测（想法秒记同步、待办排期提醒联动、习惯跨端打卡幂等、记事图片/视频/录音双向秒传回放），打包发布 `yiqi-1.0.apk` 与 `yiqi-1.0.msi`。
