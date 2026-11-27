@@ -42,6 +42,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -60,6 +61,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -72,7 +74,8 @@ import androidx.compose.ui.unit.sp
 import com.sun.jna.platform.win32.WinUser
 import io.github.wufei.yiqi.AppInfo
 import io.github.wufei.yiqi.backup.Backup
-import io.github.wufei.yiqi.core.Recurrence
+import io.github.wufei.yiqi.db.SchemaMigrations
+import io.github.wufei.yiqi.notes.IdeaActions
 import io.github.wufei.yiqi.notes.Markdown
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -80,7 +83,6 @@ import kotlinx.coroutines.swing.Swing
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.jsonObject
 import java.awt.event.KeyEvent as AwtKeyEvent
-import java.io.File
 
 /** Windows 宽屏设置主工作区（分组柔彩卡片 + 全局热键自定义与冲突提示 + 自动滚动备份 + 可见滚动条）。 */
 @OptIn(ExperimentalLayoutApi::class)
@@ -97,6 +99,7 @@ fun SettingsPane() {
     var autostart by remember { mutableStateOf(DesktopApp.autostartEnabled()) }
     var autostartMsg by remember { mutableStateOf("") }
     var capturingHotkey by remember { mutableStateOf(false) }
+    var shortcutsExpanded by remember { mutableStateOf(false) }
     val hotkeyFocus = remember { FocusRequester() }
     val hotkeyStatus = DesktopApp.hotkeyStatus.value
     val lastAutoBackup = DesktopApp.lastAutoBackupMs.value
@@ -300,8 +303,9 @@ fun SettingsPane() {
                                                 if (ev.isCtrlPressed) mods = mods or WinUser.MOD_CONTROL
                                                 if (ev.isAltPressed) mods = mods or WinUser.MOD_ALT
                                                 if (ev.isShiftPressed) mods = mods or WinUser.MOD_SHIFT
+                                                if (ev.isMetaPressed) mods = mods or WinUser.MOD_WIN
                                                 if (mods != 0) {
-                                                    DesktopApp.updateHotkey(HotkeySpec(mods, vk))
+                                                    DesktopApp.updateHotkey(HotkeySpec(mods, HotkeySpec.fromAwtKeyCode(vk)))
                                                     capturingHotkey = false
                                                 }
                                                 true
@@ -320,40 +324,58 @@ fun SettingsPane() {
                         }
                         HorizontalDivider(color = divColor)
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("键盘快捷键", fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                            listOf(
-                                "快速记想法浮条（全局可用）" to hotkeyStatus.spec.label(),
-                                "跨三域全局搜索（主窗）" to "Ctrl + K",
-                                "当前页搜索（主窗）" to "Ctrl + F",
-                                "记事/想法粘贴截图或文件" to "Ctrl + V",
-                                "记事原地保存（不关窗）" to "Ctrl + S",
-                                "记事切换 编辑 / 分栏 / 阅读" to "Ctrl + Shift + P",
-                                "弹窗保存并关闭" to "Ctrl + Enter",
-                                "Markdown 粗体 / 斜体开关" to "Ctrl + B / Ctrl + I",
-                                "Markdown 插入链接（编辑窗）" to "Ctrl + K",
-                                "Markdown 标题 H1–H3" to "Ctrl + 1 / 2 / 3",
-                                "Markdown 插入代码块" to "Ctrl + Shift + C",
-                                "Markdown 列表/代码缩进与反缩进" to "Tab / Shift + Tab",
-                                "Markdown 列表/清单/引用自动续行" to "Enter",
-                            ).forEach { (action, keys) ->
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp),
-                                ) {
-                                    Text(action, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                                    Surface(
-                                        shape = RoundedCornerShape(7.dp),
-                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        border = Pal.softCardBorder(MaterialTheme.colorScheme),
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { shortcutsExpanded = !shortcutsExpanded }
+                                    .padding(vertical = 2.dp),
+                            ) {
+                                Text("键盘快捷键", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    if (shortcutsExpanded) "收起" else "展开 13 项",
+                                    fontSize = 11.5.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Spacer(Modifier.weight(1f))
+                                Text(if (shortcutsExpanded) "▾" else "▸", color = MaterialTheme.colorScheme.outline)
+                            }
+                            if (shortcutsExpanded) {
+                                listOf(
+                                    "快速记想法浮条（全局可用）" to hotkeyStatus.spec.label(),
+                                    "跨四域全局搜索（主窗）" to "Ctrl + K",
+                                    "当前页搜索（主窗）" to "Ctrl + F",
+                                    "记事/想法粘贴截图或文件" to "Ctrl + V",
+                                    "记事原地保存（不关窗）" to "Ctrl + S",
+                                    "记事切换 编辑 / 分栏 / 阅读" to "Ctrl + Shift + P",
+                                    "弹窗保存并关闭" to "Ctrl + Enter",
+                                    "Markdown 粗体 / 斜体开关" to "Ctrl + B / Ctrl + I",
+                                    "Markdown 插入链接（编辑窗）" to "Ctrl + K",
+                                    "Markdown 标题 H1–H3" to "Ctrl + 1 / 2 / 3",
+                                    "Markdown 插入代码块" to "Ctrl + Shift + C",
+                                    "Markdown 列表/代码缩进与反缩进" to "Tab / Shift + Tab",
+                                    "Markdown 列表/清单/引用自动续行" to "Enter",
+                                ).forEach { (action, keys) ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp),
                                     ) {
-                                        Text(
-                                            keys,
-                                            fontSize = 11.5.sp,
-                                            fontFamily = FontFamily.Monospace,
-                                            fontWeight = FontWeight.Medium,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                        )
+                                        Text(action, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                                        Surface(
+                                            shape = RoundedCornerShape(7.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            border = Pal.softCardBorder(MaterialTheme.colorScheme),
+                                        ) {
+                                            Text(
+                                                keys,
+                                                fontSize = 11.5.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -399,21 +421,17 @@ fun SettingsPane() {
                                         runCatching {
                                             val result = withContext(Dispatchers.IO) {
                                                 val bytes = selected.readBytes()
-                                                val safety = File(DesktopApp.dataDir, "pre-import-" + Backup.fileName(System.currentTimeMillis()))
-                                                safety.outputStream().use { out ->
-                                                    Backup.exportTo(out, DesktopApp.db, DesktopApp.exportStylePrefs()) { name ->
-                                                        DesktopApp.mediaDir.resolve(name).takeIf { it.isFile }?.readBytes()
-                                                    }
-                                                }
+                                                val safety = DesktopApp.writeSafetyBackup("pre-import")
                                                 val res = Backup.importFrom(bytes, DesktopApp.db, DesktopApp.mediaDir, safety.absolutePath)
                                                 DesktopApp.importStylePrefs(res.settings?.jsonObject)
                                                 DesktopApp.ensureUnfiledList()
-                                                Recurrence.expand(DesktopApp.db, System.currentTimeMillis())
+                                                SchemaMigrations.backfillUuids(DesktopApp.db, System.currentTimeMillis())
                                                 DesktopApp.resetReminderRuntimeAfterImport()
                                                 res
                                             }
                                             DesktopApp.bump()
-                                            message = "已导入 ${result.tasks} 条待办、${result.notes} 条记事\n导入前安全副本：${result.safety}"
+                                            backupCount = DesktopApp.listAutoBackups().size
+                                            message = "已导入 ${result.ideas} 条想法、${result.tasks} 条待办、${result.habits} 个习惯、${result.notes} 条记事\n导入前安全副本：${result.safety}"
                                         }.onFailure { message = "导入失败：${it.message}" }
                                     }
                                 }
@@ -427,9 +445,9 @@ fun SettingsPane() {
                             Column(Modifier.weight(1f)) {
                                 Text("本地自动滚动备份", fontSize = 15.sp, fontWeight = FontWeight.Medium)
                                 val lastText = if (lastAutoBackup > 0L) {
-                                    "上次备份：${dateHead(lastAutoBackup)} ${timeOf(lastAutoBackup)} · 当前保留 $backupCount 份"
+                                    "上次备份：${dateHead(lastAutoBackup)} ${timeOf(lastAutoBackup)} · 当前保留 $backupCount 份（含安全副本）"
                                 } else {
-                                    "每天自动写入 %APPDATA%\\yiqi\\backups\\，仅保留最近 $autoBackupKeep 份 ZIP"
+                                    "每天自动写入 %APPDATA%\\yiqi\\backups\\，自动备份与导入/恢复前安全副本合计仅保留最近 $autoBackupKeep 份 ZIP"
                                 }
                                 Text(lastText, fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                             }
@@ -479,7 +497,7 @@ fun SettingsPane() {
                             Column(Modifier.weight(1f)) {
                                 Text("回收站 30 天自动清理", fontSize = 15.sp, fontWeight = FontWeight.Medium)
                                 Text(
-                                    if (trashAutoPurge) "开：自动永久清理删除满 30 天的待办、记事及闲置附件" else "关：回收站项目一直保留，直到手动清空",
+                                    if (trashAutoPurge) "开：自动永久清理删除满 30 天的想法、待办、习惯、记事及闲置附件" else "关：回收站项目一直保留，直到手动清空",
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.outline,
                                 )
@@ -501,7 +519,10 @@ fun SettingsPane() {
                     }
                 }
 
-                // 四、关于意栖
+                // 四、账号与数据同步
+                SyncSettingsSection()
+
+                // 五、关于意栖
                 SettingsSectionLabel("关于意栖")
                 SettingsGroupCard {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -515,7 +536,7 @@ fun SettingsPane() {
                             Spacer(Modifier.width(12.dp))
                             Column {
                                 Text(AppInfo.appName, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                                Text("想法有落脚处 · Windows 桌面端", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                                Text("意有所栖，行有所归 · Windows 桌面端", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                             }
                         }
                         HorizontalDivider(color = divColor)
@@ -556,46 +577,68 @@ private fun AboutInfoRow(label: String, value: String) {
     }
 }
 
-/** Windows 宽屏回收站主工作区（支持待办/记事切换、恢复、彻底删除同步清磁盘媒体、Markdown 纯文本预览、可见滚动条）。 */
+/** Windows 宽屏回收站主工作区（想法/待办/习惯/记事四域恢复与彻底删除，清空时同步清理闲置媒体）。 */
 @Composable
-fun TrashPane(version: Long) {
+fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
     val db = DesktopApp.db
     val dissolve = LocalDissolveController.current
+    val deletedIdeas = remember(version) {
+        db.yiqi.ideasQueries.selectAllIdeas().executeAsList().filter { it.deleted != 0L }.sortedByDescending { it.deleted }
+    }
     val deletedTasks = remember(version) {
         db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted != 0L }.sortedByDescending { it.deleted }
+    }
+    val deletedHabits = remember(version) {
+        db.yiqi.habitsQueries.selectAllHabits().executeAsList().filter { it.deleted != 0L }.sortedByDescending { it.deleted }
     }
     val deletedNotes = remember(version) {
         db.yiqi.notesQueries.selectAllNotes().executeAsList().filter { it.deleted != 0L }.sortedByDescending { it.deleted }
     }
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by remember { mutableIntStateOf(1) }
     var confirmEmpty by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
+    LaunchedEffect(confirmEmpty) { onModalStateChange(confirmEmpty) }
+    DisposableEffect(Unit) { onDispose { onModalStateChange(false) } }
     val listState = rememberLazyListState()
+    val totalCount = deletedIdeas.size + deletedTasks.size + deletedHabits.size + deletedNotes.size
+    val trashBusy = clearing || dissolve?.hasBusy() == true
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        Column(Modifier.widthIn(max = 920.dp).fillMaxSize().padding(24.dp)) {
+        Column(Modifier.widthIn(max = 960.dp).fillMaxSize().padding(24.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text("回收站", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.width(16.dp))
-                SingleChoiceSegmentedButtonRow(Modifier.width(236.dp)) {
-                    SegmentedButton(tab == 0, { tab = 0 }, icon = {}, shape = SegmentedButtonDefaults.itemShape(0, 2)) {
-                        Text("待办 (${deletedTasks.size})", fontSize = 12.sp, maxLines = 1)
-                    }
-                    SegmentedButton(tab == 1, { tab = 1 }, icon = {}, shape = SegmentedButtonDefaults.itemShape(1, 2)) {
-                        Text("记事 (${deletedNotes.size})", fontSize = 12.sp, maxLines = 1)
+                SingleChoiceSegmentedButtonRow(Modifier.width(470.dp)) {
+                    listOf(
+                        "想法 (${deletedIdeas.size})",
+                        "待办 (${deletedTasks.size})",
+                        "习惯 (${deletedHabits.size})",
+                        "记事 (${deletedNotes.size})",
+                    ).forEachIndexed { idx, label ->
+                        SegmentedButton(tab == idx, { tab = idx }, icon = {}, shape = SegmentedButtonDefaults.itemShape(idx, 4)) {
+                            Text(label, fontSize = 12.sp, maxLines = 1)
+                        }
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                if (deletedTasks.isNotEmpty() || deletedNotes.isNotEmpty()) {
-                    TextButton(onClick = { confirmEmpty = true }) { Text("清空回收站", color = Pal.danger) }
+                if (totalCount > 0) {
+                    TextButton(
+                        enabled = !trashBusy,
+                        onClick = {
+                            if (clearing || dissolve?.hasBusy() == true) return@TextButton
+                            confirmEmpty = true
+                        },
+                    ) {
+                        Text(
+                            if (clearing) "清空中…" else "清空回收站",
+                            color = if (trashBusy) MaterialTheme.colorScheme.outline else Pal.danger,
+                        )
+                    }
                 }
             }
             if (DesktopApp.prefTrashAutoPurge()) {
                 Spacer(Modifier.height(6.dp))
-                Text(
-                    "已开启 30 天自动清理：删除满 30 天的项目将自动永久移除",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.outline,
-                )
+                Text("已开启 30 天自动清理：删除满 30 天的项目将自动永久移除", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
             }
             Spacer(Modifier.height(14.dp))
 
@@ -605,26 +648,46 @@ fun TrashPane(version: Long) {
                     modifier = Modifier.fillMaxSize().padding(end = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (tab == 0) {
-                        items(deletedTasks.size, key = { "trash-t-${deletedTasks[it]._id}" }) { i ->
-                            val t = deletedTasks[i]
-                            val dKey = "trash-t-${t._id}"
-                            Surface(
-                                modifier = Modifier.fillMaxWidth().dissolveTarget(dKey),
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = Pal.softCardBorder(MaterialTheme.colorScheme),
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(t.title.ifBlank { "（无标题）" }, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("删除于 ${dateHead(t.deleted)} ${timeOf(t.deleted)}", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
-                                    }
-                                    TextButton(onClick = {
+                    when (tab) {
+                        0 -> {
+                            items(deletedIdeas.size, key = { "trash-i-${deletedIdeas[it]._id}" }) { i ->
+                                val idea = deletedIdeas[i]
+                                val dKey = "trash-i-${idea._id}"
+                                val preview = idea.content.lineSequence().firstOrNull { it.isNotBlank() }?.take(60) ?: "（附件想法）"
+                                TrashRow(dKey, preview, "删除于 ${dateHead(idea.deleted)} ${timeOf(idea.deleted)}",
+                                    onRestore = {
+                                        db.yiqi.transaction {
+                                            IdeaActions.restoreIdea(db, idea._id, System.currentTimeMillis())
+                                            db.yiqi.attachmentsQueries.restoreForIdea(System.currentTimeMillis(), idea._id)
+                                        }
+                                        DesktopApp.bump()
+                                    },
+                                    onPurge = {
+                                        val commit = {
+                                            val candidatePaths = db.yiqi.attachmentsQueries.selectForIdea(idea._id).executeAsList().map { it.path }
+                                            db.yiqi.transaction {
+                                                db.yiqi.attachmentsQueries.deleteForIdea(idea._id)
+                                                db.yiqi.ideasQueries.deleteIdeaHard(idea._id)
+                                            }
+                                            WindowsMedia.deleteUnusedMediaFiles(db, candidatePaths)
+                                            DesktopApp.bump()
+                                        }
+                                        if (dissolve != null) dissolve.trigger(dKey, DissolvePreset.DUST, commit) else commit()
+                                    },
+                                )
+                            }
+                            if (deletedIdeas.isEmpty()) item { EmptyMascotState("回收站里没有想法", kind = DomainKind.IDEA) }
+                        }
+                        1 -> {
+                            items(deletedTasks.size, key = { "trash-t-${deletedTasks[it]._id}" }) { i ->
+                                val t = deletedTasks[i]
+                                val dKey = "trash-t-${t._id}"
+                                TrashRow(dKey, t.title.ifBlank { "（无标题）" }, "删除于 ${dateHead(t.deleted)} ${timeOf(t.deleted)}",
+                                    onRestore = {
                                         db.yiqi.tasksQueries.restoreTask(System.currentTimeMillis(), t._id)
                                         DesktopApp.bump()
-                                    }) { Text("恢复") }
-                                    TextButton(onClick = {
+                                    },
+                                    onPurge = {
                                         val commit = {
                                             db.yiqi.remindersQueries.deleteForTask(t._id)
                                             db.yiqi.subsQueries.deleteForTask(t._id)
@@ -633,38 +696,48 @@ fun TrashPane(version: Long) {
                                             DesktopApp.bump()
                                         }
                                         if (dissolve != null) dissolve.trigger(dKey, DissolvePreset.SHATTER, commit) else commit()
-                                    }) { Text("彻底删除", color = Pal.danger) }
-                                }
+                                    },
+                                )
                             }
+                            if (deletedTasks.isEmpty()) item { EmptyMascotState("回收站里没有待办", kind = DomainKind.TASK) }
                         }
-                        if (deletedTasks.isEmpty()) {
-                            item { EmptyMascotState("回收站里没有待办") }
+                        2 -> {
+                            items(deletedHabits.size, key = { "trash-h-${deletedHabits[it]._id}" }) { i ->
+                                val h = deletedHabits[i]
+                                val dKey = "trash-h-${h._id}"
+                                TrashRow(dKey, h.title, "习惯 · 删除于 ${dateHead(h.deleted)} ${timeOf(h.deleted)}",
+                                    onRestore = {
+                                        db.yiqi.habitsQueries.restoreHabit(System.currentTimeMillis(), h._id)
+                                        DesktopApp.bump()
+                                    },
+                                    onPurge = {
+                                        val commit = {
+                                            db.yiqi.transaction {
+                                                db.yiqi.habit_logsQueries.deleteForHabit(h._id)
+                                                db.yiqi.habitsQueries.deleteHabitHard(h._id)
+                                            }
+                                            DesktopApp.bump()
+                                        }
+                                        if (dissolve != null) dissolve.trigger(dKey, DissolvePreset.SHATTER, commit) else commit()
+                                    },
+                                )
+                            }
+                            if (deletedHabits.isEmpty()) item { EmptyMascotState("回收站里没有习惯", kind = DomainKind.HABIT) }
                         }
-                    } else {
-                        items(deletedNotes.size, key = { "trash-n-${deletedNotes[it]._id}" }) { i ->
-                            val n = deletedNotes[i]
-                            val dKey = "trash-n-${n._id}"
-                            val cleanBody = if (n.body_format == Markdown.FORMAT) Markdown.plainText(n.body) else n.body
-                            val preview = n.title.ifBlank { cleanBody.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty() }.ifBlank { "（空记事）" }
-                            Surface(
-                                modifier = Modifier.fillMaxWidth().dissolveTarget(dKey),
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = Pal.softCardBorder(MaterialTheme.colorScheme),
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(preview, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("删除于 ${dateHead(n.deleted)} ${timeOf(n.deleted)}", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
-                                    }
-                                    TextButton(onClick = {
+                        else -> {
+                            items(deletedNotes.size, key = { "trash-n-${deletedNotes[it]._id}" }) { i ->
+                                val n = deletedNotes[i]
+                                val dKey = "trash-n-${n._id}"
+                                val cleanBody = if (n.body_format == Markdown.FORMAT) Markdown.plainText(n.body) else n.body
+                                val preview = n.title.ifBlank { cleanBody.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty() }.ifBlank { "（空记事）" }
+                                TrashRow(dKey, preview, "删除于 ${dateHead(n.deleted)} ${timeOf(n.deleted)}",
+                                    onRestore = {
                                         db.yiqi.notesQueries.restoreNote(System.currentTimeMillis(), n._id)
                                         DesktopApp.bump()
-                                    }) { Text("恢复") }
-                                    TextButton(onClick = {
+                                    },
+                                    onPurge = {
                                         val commit = {
-                                            val candidatePaths = db.yiqi.attachmentsQueries.selectForNote(n._id)
-                                                .executeAsList().map { it.path }
+                                            val candidatePaths = db.yiqi.attachmentsQueries.selectForNote(n._id).executeAsList().map { it.path }
                                             db.yiqi.transaction {
                                                 db.yiqi.attachmentsQueries.deleteForNote(n._id)
                                                 db.yiqi.notesQueries.deleteNoteHard(n._id)
@@ -673,12 +746,10 @@ fun TrashPane(version: Long) {
                                             DesktopApp.bump()
                                         }
                                         if (dissolve != null) dissolve.trigger(dKey, DissolvePreset.SHATTER, commit) else commit()
-                                    }) { Text("彻底删除", color = Pal.danger) }
-                                }
+                                    },
+                                )
                             }
-                        }
-                        if (deletedNotes.isEmpty()) {
-                            item { EmptyMascotState("回收站里没有记事") }
+                            if (deletedNotes.isEmpty()) item { EmptyMascotState("回收站里没有记事", kind = DomainKind.NOTE) }
                         }
                     }
                 }
@@ -691,28 +762,68 @@ fun TrashPane(version: Long) {
         AlertDialog(
             onDismissRequest = { confirmEmpty = false },
             title = { Text("清空回收站") },
-            text = { Text("将永久删除回收站内全部 ${deletedTasks.size} 条待办与 ${deletedNotes.size} 条记事（及不再被引用的附件文件），无法恢复。") },
+            text = { Text("将永久删除回收站内全部 ${deletedIdeas.size} 条想法、${deletedTasks.size} 条待办、${deletedHabits.size} 个习惯与 ${deletedNotes.size} 条记事（及不再被引用的附件文件），无法恢复。") },
             confirmButton = {
-                TextButton(onClick = {
-                    val deletedNoteIds = deletedNotes.mapTo(HashSet()) { it._id }
-                    val candidatePaths = db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
-                        .filter { it.note in deletedNoteIds }
-                        .map { it.path }
-                    db.yiqi.transaction {
-                        db.yiqi.tasksQueries.deleteOrphanReminders()
-                        db.yiqi.tasksQueries.deleteOrphanSubs()
-                        db.yiqi.tasksQueries.deleteOrphanTags()
-                        db.yiqi.tasksQueries.purgeDeletedTasks()
-                        db.yiqi.notesQueries.deleteOrphanAttachments()
-                        db.yiqi.notesQueries.purgeDeletedNotes()
-                    }
-                    WindowsMedia.deleteUnusedMediaFiles(db, candidatePaths)
-                    WindowsMedia.clearThumbCache()
-                    DesktopApp.bump()
-                    confirmEmpty = false
-                }) { Text("清空", color = Pal.danger) }
+                TextButton(
+                    enabled = !trashBusy,
+                    onClick = {
+                        if (trashBusy || dissolve?.hasBusy() == true) return@TextButton
+                        clearing = true
+                        try {
+                            val deletedNoteIds = deletedNotes.mapTo(HashSet()) { it._id }
+                            val deletedIdeaIds = deletedIdeas.mapTo(HashSet()) { it._id }
+                            val candidatePaths = db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
+                                .filter { (it.note in deletedNoteIds) || (it.idea in deletedIdeaIds) || it.deleted != 0L }
+                                .map { it.path }
+                            db.yiqi.transaction {
+                                db.yiqi.tasksQueries.deleteOrphanReminders()
+                                db.yiqi.tasksQueries.deleteOrphanSubs()
+                                db.yiqi.tasksQueries.deleteOrphanTags()
+                                db.yiqi.tasksQueries.purgeDeletedTasks()
+                                db.yiqi.notesQueries.deleteOrphanAttachments()
+                                db.yiqi.notesQueries.purgeDeletedNotes()
+                                db.yiqi.ideasQueries.deleteOrphanIdeaAttachments()
+                                db.yiqi.ideasQueries.purgeDeletedIdeas()
+                                db.yiqi.habit_logsQueries.deleteOrphanHabitLogs()
+                                db.yiqi.habitsQueries.purgeDeletedHabits()
+                            }
+                            WindowsMedia.deleteUnusedMediaFiles(db, candidatePaths)
+                            WindowsMedia.clearThumbCache()
+                            DesktopApp.bump()
+                        } finally {
+                            clearing = false
+                            confirmEmpty = false
+                        }
+                    },
+                ) { Text(if (clearing) "正在清空…" else "清空", color = if (trashBusy) MaterialTheme.colorScheme.outline else Pal.danger) }
             },
-            dismissButton = { TextButton(onClick = { confirmEmpty = false }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { confirmEmpty = false }, enabled = !clearing) { Text("取消") } },
         )
+    }
+}
+
+@Composable
+private fun TrashRow(
+    dissolveKey: String,
+    title: String,
+    subtitle: String,
+    onRestore: () -> Unit,
+    onPurge: () -> Unit,
+) {
+    val busy = LocalDissolveController.current?.isBusy(dissolveKey) == true
+    Surface(
+        modifier = Modifier.fillMaxWidth().dissolveTarget(dissolveKey),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = Pal.softCardBorder(MaterialTheme.colorScheme),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text(title, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+            }
+            TextButton(onClick = onRestore, enabled = !busy) { Text("恢复") }
+            TextButton(onClick = onPurge, enabled = !busy) { Text("彻底删除", color = Pal.danger) }
+        }
     }
 }

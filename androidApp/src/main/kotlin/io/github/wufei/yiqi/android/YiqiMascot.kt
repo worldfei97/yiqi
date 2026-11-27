@@ -39,11 +39,12 @@ fun YiqiMascot(
     mood: MascotMood = MascotMood.IDLE,
     size: Dp = 72.dp,
     modifier: Modifier = Modifier,
+    active: Boolean = true,
 ) {
     val dynamic = Pal.dynamicMotion
     val floatOffset: Float
     val pulseScale: Float
-    if (dynamic) {
+    if (dynamic && active) {
         val transition = rememberInfiniteTransition(label = "mascot")
         val bob by transition.animateFloat(
             initialValue = -0.04f,
@@ -84,11 +85,11 @@ fun YiqiMascot(
         val cy = h / 2f + h * floatOffset
         val r = w.coerceAtMost(h) * 0.28f * pulseScale
 
-        // 柔和底影
+        // 柔和底影（更宽更淡的椭圆，避免小尺寸下看起来像一条横线）
         drawOval(
-            color = primary.copy(alpha = 0.14f),
-            topLeft = Offset(cx - r * 1.05f, h * 0.84f),
-            size = Size(r * 2.1f, h * 0.10f),
+            color = primary.copy(alpha = 0.10f),
+            topLeft = Offset(cx - r * 1.15f, h * 0.835f),
+            size = Size(r * 2.3f, h * 0.13f),
         )
 
         // 录音/闹钟状态外圈光晕

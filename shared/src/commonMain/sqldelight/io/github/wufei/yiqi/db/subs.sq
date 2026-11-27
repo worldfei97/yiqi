@@ -4,6 +4,7 @@ CREATE TABLE subs (
   title TEXT NOT NULL,
   done INTEGER NOT NULL DEFAULT 0,
   sort INTEGER NOT NULL DEFAULT 0,
+  deleted INTEGER NOT NULL DEFAULT 0,
   uuid TEXT,
   updated_at INTEGER NOT NULL DEFAULT 0
 );
@@ -13,11 +14,23 @@ CREATE UNIQUE INDEX sync_uuid_subs ON subs(uuid) WHERE uuid IS NOT NULL;
 insertSub:
 INSERT INTO subs (task, title, done, sort) VALUES (?, ?, ?, ?);
 
+insertSubFull:
+INSERT INTO subs (task, title, done, sort, deleted, uuid, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?);
+
 deleteForTask:
 DELETE FROM subs WHERE task = ?;
 
+softDeleteForTask:
+UPDATE subs SET deleted = ?, updated_at = ? WHERE task = ? AND deleted = 0;
+
+softDeleteSub:
+UPDATE subs SET deleted = ?, updated_at = ? WHERE _id = ? AND deleted = 0;
+
 selectForTask:
-SELECT * FROM subs WHERE task = ? ORDER BY sort;
+SELECT * FROM subs WHERE task = ? AND deleted = 0 ORDER BY sort;
+
+selectSubIdByUuid:
+SELECT _id FROM subs WHERE uuid = ?;
 
 countOrphans:
 SELECT COUNT(*) FROM subs s LEFT JOIN tasks t ON t._id = s.task WHERE t._id IS NULL;

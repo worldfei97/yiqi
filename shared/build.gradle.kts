@@ -42,6 +42,8 @@ kotlin {
         }
         jvmTest.dependencies {
             implementation("app.cash.sqldelight:sqlite-driver:2.4.1")
+            // 同步引擎集成测试直接启动仓库内 :server（同 JVM、同 kotlinx-serialization 版本）
+            implementation(project(":server"))
         }
     }
 }

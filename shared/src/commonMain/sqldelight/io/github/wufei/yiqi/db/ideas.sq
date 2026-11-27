@@ -1,0 +1,47 @@
+CREATE TABLE ideas (
+  _id INTEGER PRIMARY KEY AUTOINCREMENT,
+  content TEXT NOT NULL DEFAULT '',
+  created INTEGER NOT NULL,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  uuid TEXT,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE UNIQUE INDEX sync_uuid_ideas ON ideas(uuid) WHERE uuid IS NOT NULL;
+
+insertIdea:
+INSERT INTO ideas (content, created, uuid, updated_at)
+VALUES (?, ?, ?, ?);
+
+updateIdea:
+UPDATE ideas SET content = ?, updated_at = ? WHERE _id = ?;
+
+softDeleteIdea:
+UPDATE ideas SET deleted = ?, updated_at = ? WHERE _id = ? AND deleted = 0;
+
+restoreIdea:
+UPDATE ideas SET deleted = 0, updated_at = ? WHERE _id = ?;
+
+deleteIdeaHard:
+DELETE FROM ideas WHERE _id = ?;
+
+purgeDeletedIdeas:
+DELETE FROM ideas WHERE deleted <> 0;
+
+deleteOrphanIdeaAttachments:
+DELETE FROM attachments WHERE idea IN (SELECT _id FROM ideas WHERE deleted <> 0);
+
+selectAllIdeas:
+SELECT * FROM ideas;
+
+selectAliveIdeas:
+SELECT * FROM ideas WHERE deleted = 0 ORDER BY created DESC, _id DESC;
+
+selectIdeaById:
+SELECT * FROM ideas WHERE _id = ?;
+
+selectIdeaIdByUuid:
+SELECT _id FROM ideas WHERE uuid = ?;
+
+countAliveIdeas:
+SELECT COUNT(*) FROM ideas WHERE deleted = 0;

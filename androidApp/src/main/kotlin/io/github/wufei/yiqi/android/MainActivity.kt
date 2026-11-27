@@ -15,8 +15,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -37,6 +40,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -51,6 +55,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
@@ -59,8 +64,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -68,6 +77,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
@@ -75,6 +85,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -84,14 +95,26 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
-import io.github.wufei.yiqi.core.Recurrence
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import io.github.wufei.yiqi.core.HabitMath
 import io.github.wufei.yiqi.core.TaskGrouper
 import io.github.wufei.yiqi.notes.IdeaActions
 import java.util.UUID
 
-/** 三个标签页共用抽屉。清单区可滚动，新建清单和设置固定在底部。 */
+private data class HabitEditorRequest(
+    val habitId: Long? = null,
+    val sourceIdeaId: Long? = null,
+    val prefillTitle: String = "",
+    val prefillDescription: String = "",
+)
+
+/** 四个标签页共用抽屉。清单区可滚动，新建清单和设置固定在底部。 */
 class MainActivity : ComponentActivity() {
+    private var quickAddSignal by mutableIntStateOf(0)
     private var openTasksSignal by mutableIntStateOf(0)
+    private var openHabitsSignal by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -105,24 +128,34 @@ class MainActivity : ComponentActivity() {
             }
         }
         super.onCreate(savedInstanceState)
-        val quickAdd = intent.getBooleanExtra(EXTRA_QUICK_ADD, false)
+        if (intent.getBooleanExtra(EXTRA_QUICK_ADD, false)) {
+            quickAddSignal = 1
+            intent.removeExtra(EXTRA_QUICK_ADD)
+        }
         if (intent.getBooleanExtra(EXTRA_OPEN_TASKS, false)) openTasksSignal = 1
-        setContent { Root(quickAdd, openTasksSignal) }
+        if (intent.getBooleanExtra(EXTRA_OPEN_HABITS, false)) openHabitsSignal = 1
+        setContent { Root(quickAddSignal, openTasksSignal, openHabitsSignal) }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_QUICK_ADD, false)) {
+            quickAddSignal++
+            intent.removeExtra(EXTRA_QUICK_ADD)
+        }
         if (intent.getBooleanExtra(EXTRA_OPEN_TASKS, false)) openTasksSignal++
+        if (intent.getBooleanExtra(EXTRA_OPEN_HABITS, false)) openHabitsSignal++
     }
 
     companion object {
         const val EXTRA_QUICK_ADD = "io.github.wufei.yiqi.QUICK_ADD"
         const val EXTRA_OPEN_TASKS = "io.github.wufei.yiqi.OPEN_TASKS"
+        const val EXTRA_OPEN_HABITS = "io.github.wufei.yiqi.OPEN_HABITS"
     }
 }
 
 @Composable
-fun Root(quickAdd: Boolean = false, openTasksSignal: Int = 0) {
+fun Root(quickAddSignal: Int = 0, openTasksSignal: Int = 0, openHabitsSignal: Int = 0) {
     val app = LocalContext.current.app
     var dataVersion by remember { mutableIntStateOf(0) }
     // 主题/强调色/动效经全局状态即时生效；此处从 prefs 同步一次以覆盖冷启动与外部变更
@@ -150,7 +183,44 @@ fun Root(quickAdd: Boolean = false, openTasksSignal: Int = 0) {
         }
     }
     MaterialTheme(colorScheme = Pal.colorScheme(dark)) {
-        MainScaffold(dark, dataVersion, quickAdd, openTasksSignal) { dataVersion++ }
+        MainScaffold(dark, dataVersion, quickAddSignal, openTasksSignal, openHabitsSignal) { dataVersion++ }
+    }
+    // 回到前台即触发节流增量同步（30 秒冷却 + 并发互斥，避免与冷启动轮询重复）
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val syncScope = rememberCoroutineScope()
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME &&
+                app.isAutoSyncEnabled() &&
+                app.syncEngine.currentSession() != null
+            ) {
+                syncScope.launch {
+                    val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        app.runAutoSyncIfDue(minIntervalMs = 30_000L)
+                    }
+                    if (result?.isSuccess == true) {
+                        dataVersion++
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    // 前台定时自动同步：未登录或关闭自动同步时完全静默，不打扰本地使用
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(4_000)
+        while (true) {
+            if (app.isAutoSyncEnabled() && app.syncEngine.currentSession() != null) {
+                val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    app.runAutoSyncIfDue(minIntervalMs = 30_000L)
+                }
+                if (result?.isSuccess == true) {
+                    dataVersion++
+                }
+            }
+            kotlinx.coroutines.delay(5 * 60_000L)
+        }
     }
     NotificationPermission()
 }
@@ -173,22 +243,46 @@ private fun NotificationPermission() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSignal: Int = 0, bump: () -> Unit) {
+fun MainScaffold(
+    dark: Boolean,
+    dataVersion: Int,
+    quickAddSignal: Int,
+    openTasksSignal: Int = 0,
+    openHabitsSignal: Int = 0,
+    bump: () -> Unit,
+) {
     val app = LocalContext.current.app
-    var tab by rememberSaveable { mutableIntStateOf(if (openTasksSignal > 0) 1 else 0) } // 0 想法 1 待办 2 记事
-    var focusSignal by remember { mutableIntStateOf(if (quickAdd) 1 else 0) }
+    var tab by rememberSaveable {
+        mutableIntStateOf(
+            when {
+                openHabitsSignal > 0 -> 2
+                openTasksSignal > 0 -> 1
+                else -> 0
+            },
+        )
+    } // 0 想法 1 待办 2 习惯 3 记事
+    var focusSignal by remember { mutableIntStateOf(0) }
+    LaunchedEffect(quickAddSignal) {
+        if (quickAddSignal > 0) {
+            tab = 0
+            focusSignal = quickAddSignal
+        }
+    }
     var listKey by rememberSaveable { mutableStateOf("today") }
     var noteListId by rememberSaveable { mutableStateOf<Long?>(null) }
     var editorTaskId by rememberSaveable { mutableStateOf<Long?>(null) } // -1 = 新建
     var editorPrefillDue by rememberSaveable { mutableStateOf<Long?>(null) }
     var noteId by rememberSaveable { mutableStateOf<Long?>(null) } // -1 = 新建
     var notePrefillListId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var openIdeaNoteId by remember { mutableStateOf<Long?>(null) }
+    var openIdeaId by remember { mutableStateOf<Long?>(null) }
+    var habitEditor by remember { mutableStateOf<HabitEditorRequest?>(null) }
+    var habitDetailId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showGlobalSearch by remember { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showTrash by rememberSaveable { mutableStateOf(false) }
     var showNewList by remember { mutableStateOf(false) }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val screenStateHolder = rememberSaveableStateHolder()
     val scope = rememberCoroutineScope()
 
     if (listKey == "nodate") listKey = "today"
@@ -200,14 +294,25 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
             showTrash = false
         }
     }
+    LaunchedEffect(openHabitsSignal) {
+        if (openHabitsSignal > 0) {
+            tab = 2
+            showSettings = false
+            showTrash = false
+        }
+    }
 
     fun open(key: String) {
-        if (key.startsWith("note:")) {
-            noteListId = key.removePrefix("note:").toLongOrNull()
-            tab = 2
-        } else {
-            listKey = if (key == "nodate") "today" else key
-            tab = 1
+        when {
+            key == "habits" -> tab = 2
+            key.startsWith("note:") -> {
+                noteListId = key.removePrefix("note:").toLongOrNull()
+                tab = 3
+            }
+            else -> {
+                listKey = if (key == "nodate") "today" else key
+                tab = 1
+            }
         }
         showSettings = false
         showTrash = false
@@ -231,9 +336,18 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
     val noteSorted = lists.filter { it.default_kind == 2L && it.uuid != UNFILED_LIST_UUID }
         .sortedWith(compareByDescending<io.github.wufei.yiqi.db.Lists> { it.pin }.thenBy { it.sort })
     val unfiledId = remember(dataVersion) { app.unfiledListId() }
-    // 想法角标：与桌面端一致，统一统计未完成无日期待办 + 未归类记事
     val ideaCount = remember(dataVersion) {
-        IdeaActions.countUnifiedIdeas(app.db)
+        IdeaActions.countIdeas(app.db)
+    }
+    val habitPendingCount = remember(dataVersion) {
+        val now = System.currentTimeMillis()
+        val today = HabitMath.todayDate(now, Ui.zone)
+        val logsByHabit = app.db.yiqi.habit_logsQueries.selectAllLogs().executeAsList()
+            .filter { it.deleted == 0L }
+            .groupBy { it.habit }
+        app.db.yiqi.habitsQueries.selectActiveHabits().executeAsList().count { h ->
+            HabitMath.statusOnDate(h, logsByHabit[h._id].orEmpty(), today).bucket == HabitMath.TodayBucket.DUE_PENDING
+        }
     }
     var menuList by remember { mutableStateOf<io.github.wufei.yiqi.db.Lists?>(null) }
     var reorderingNoteLists by remember { mutableStateOf(false) }
@@ -252,28 +366,37 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
                 drawerContainerColor = MaterialTheme.colorScheme.background,
             ) {
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState(), enabled = !reorderingNoteLists)) {
+                    val taskTint = toyTint(ToyKind.SKY)
+                    val habitTint = toyTint(ToyKind.MINT)
+                    val noteTint = toyTint(ToyKind.CORAL)
                     Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
+                        shape = RoundedCornerShape(24.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp)
+                            .toyShadow(RoundedCornerShape(24.dp), 3.dp),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
                         ) {
                             Box(
-                                Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(BrandTileBrush),
+                                Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(BrandTileBrush)
+                                    .toyShadow(RoundedCornerShape(14.dp), 2.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Image(painter = rememberVectorPainter(IcBrandMark), contentDescription = null, modifier = Modifier.size(40.dp))
+                                Image(painter = rememberVectorPainter(IcBrandMark), contentDescription = null, modifier = Modifier.size(44.dp))
                             }
-                            Spacer(Modifier.width(12.dp))
+                            Spacer(Modifier.width(13.dp))
                             Column(Modifier.weight(1f)) {
                                 Text("意栖", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                                Spacer(Modifier.height(2.dp))
-                                Text("想法有落脚处", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f))
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    "意有所栖，行有所归",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                                )
                             }
-                            YiqiMascot(mood = MascotMood.IDLE, size = 44.dp)
+                            YiqiMascot(mood = MascotMood.HAPPY, size = 54.dp, active = drawerState.isOpen)
                         }
                     }
                     val smartCounts = remember(dataVersion) {
@@ -283,75 +406,103 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
                         )
                     }
                     DrawerSectionLabel("待办")
-                    listOf(
-                        Triple("today", "今天", IcToday),
-                        Triple("week", "最近7天", IcWeek7),
-                        Triple("plan", "计划", IcPlan),
-                        Triple("done", "已完成", IcDone),
-                    ).forEach { (key, name, ic) ->
-                        val active = listKey == key && !showSettings && !showTrash && tab == 1
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp).fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                                .clickable { open(key); scope.launch { drawerState.close() } }
-                                .padding(horizontal = 14.dp),
-                        ) {
-                            Icon(
-                                ic, null, Modifier.size(20.dp),
-                                tint = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Text(
-                                name, fontSize = 15.sp,
-                                fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-                                color = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (key != "done") {
-                                val c = smartCounts[key] ?: 0
-                                Text(
-                                    c.toString(), fontSize = 12.sp,
-                                    fontWeight = if (c > 0) FontWeight.Medium else FontWeight.Normal,
-                                    color = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                    DrawerGroup {
+                        listOf(
+                            Triple("today", "今天", IcToday),
+                            Triple("week", "最近7天", IcWeek7),
+                            Triple("plan", "计划", IcPlan),
+                            Triple("done", "已完成", IcDone),
+                        ).forEach { (key, name, ic) ->
+                            val active = listKey == key && !showSettings && !showTrash && tab == 1
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp).fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (active) taskTint.fill else Color.Transparent)
+                                    .clickable { open(key); scope.launch { drawerState.close() } }
+                                    .padding(horizontal = 12.dp),
+                            ) {
+                                Icon(
+                                    ic, null, Modifier.size(20.dp),
+                                    tint = if (active) taskTint.content else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                Spacer(Modifier.width(12.dp))
+                                Text(
+                                    name, fontSize = 15.sp,
+                                    fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                                    color = if (active) taskTint.content else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (key != "done") {
+                                    DrawerCountBadge(smartCounts[key] ?: 0, active, taskTint)
+                                }
                             }
                         }
                     }
-                    HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                    DrawerSectionLabel("记事清单")
-                    listOf(null to "全部记事", unfiledId to "未分类").forEach { (id, label) ->
-                        val active = noteListId == id && !showSettings && !showTrash && tab == 2
+                    Spacer(Modifier.height(10.dp))
+                    DrawerSectionLabel("习惯")
+                    DrawerGroup {
+                        val active = !showSettings && !showTrash && tab == 2
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp).fillMaxWidth()
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp).fillMaxWidth()
                                 .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                                .clickable { open("note:${id ?: "all"}"); scope.launch { drawerState.close() } }
-                                .padding(horizontal = 14.dp),
+                                .background(if (active) habitTint.fill else Color.Transparent)
+                                .clickable { open("habits"); scope.launch { drawerState.close() } }
+                                .padding(horizontal = 12.dp),
                         ) {
-                            Icon(if (id == null) IcNote else listIcon(0), null, Modifier.size(20.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Icon(
+                                IcHabit, null, Modifier.size(20.dp),
+                                tint = if (active) habitTint.content else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                             Spacer(Modifier.width(12.dp))
                             Text(
-                                label, fontSize = 15.sp,
+                                "今日打卡", fontSize = 15.sp,
                                 fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-                                color = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+                                color = if (active) habitTint.content else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
                             )
+                            DrawerCountBadge(habitPendingCount, active, habitTint)
                         }
                     }
-                    DraggableListSection(
-                        lists = noteSorted, selectedKey = if (tab == 2) "note:$noteListId" else "", keyPrefix = "note:", dark = dark,
-                        onSelect = { open(it); scope.launch { drawerState.close() } },
-                        onMenu = { menuList = it },
-                        onDragActiveChange = { reorderingNoteLists = it },
-                        onReorder = { persistSort(it) },
-                    )
+                    Spacer(Modifier.height(10.dp))
+                    DrawerSectionLabel("记事清单")
+                    DrawerGroup {
+                        listOf(null to "全部记事", unfiledId to "未分类").forEach { (id, label) ->
+                            val active = noteListId == id && !showSettings && !showTrash && tab == 3
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp).fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (active) noteTint.fill else Color.Transparent)
+                                    .clickable { open("note:${id ?: "all"}"); scope.launch { drawerState.close() } }
+                                    .padding(horizontal = 12.dp),
+                            ) {
+                                Icon(if (id == null) IcNote else listIcon(0), null, Modifier.size(20.dp),
+                                    tint = if (active) noteTint.content else MaterialTheme.colorScheme.onSurfaceVariant)
+                                Spacer(Modifier.width(12.dp))
+                                Text(
+                                    label, fontSize = 15.sp,
+                                    fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                                    color = if (active) noteTint.content else MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                        DraggableListSection(
+                            lists = noteSorted, selectedKey = if (tab == 3) "note:$noteListId" else "", keyPrefix = "note:", dark = dark,
+                            selectedFill = noteTint.fill,
+                            selectedContent = noteTint.content,
+                            onSelect = { open(it); scope.launch { drawerState.close() } },
+                            onMenu = { menuList = it },
+                            onDragActiveChange = { reorderingNoteLists = it },
+                            onReorder = { persistSort(it) },
+                        )
+                    }
                 }
-                HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
@@ -359,17 +510,23 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f))
                             .clickable { showNewList = true; scope.launch { drawerState.close() } }
-                            .padding(horizontal = 12.dp),
+                            .padding(horizontal = 14.dp),
                     ) {
-                        Icon(Icons.Filled.Add, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+                        Icon(Icons.Filled.Add, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(10.dp))
-                        Text("新建记事清单", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
+                        Text("新建记事清单", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onPrimaryContainer)
                     }
                     Spacer(Modifier.weight(1f))
-                    IconButton(onClick = { showSettings = true; scope.launch { drawerState.close() } }) {
-                        Icon(Icons.Filled.Settings, "设置", modifier = Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Box(
+                        Modifier.size(48.dp).clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f))
+                            .clickable { showSettings = true; scope.launch { drawerState.close() } },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Filled.Settings, "设置", modifier = Modifier.size(25.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -386,7 +543,7 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
                 }
             },
         ) { padding ->
-            val keyboardPadding = if (tab == 0 && !showSettings && !showTrash) {
+            val keyboardPadding = if ((tab == 0 || showSettings) && !showTrash) {
                 Modifier.imePadding()
             } else Modifier
             Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).then(keyboardPadding)) {
@@ -400,6 +557,7 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
                     animationSpec = tween(durationMillis = if (Pal.dynamicMotion) 180 else 0),
                     label = "root_screen",
                 ) { key ->
+                    screenStateHolder.SaveableStateProvider(key) {
                     when (key) {
                         "settings" -> SettingsScreen(dark, dataVersion, onBump = bump, onOpenTrash = { showSettings = false; showTrash = true }, onClose = { showSettings = false })
                         "trash" -> TrashScreen(dataVersion, onBump = bump, onClose = { showTrash = false; showSettings = true })
@@ -408,9 +566,16 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
                             dataVersion = dataVersion,
                             drawerState = drawerState,
                             focusSignal = focusSignal,
-                            openIdeaNoteId = openIdeaNoteId,
-                            onConsumedOpenIdeaNote = { openIdeaNoteId = null },
-                            onOpenTask = { id -> editorTaskId = id; editorPrefillDue = null },
+                            openIdeaId = openIdeaId,
+                            onConsumedOpenIdea = { openIdeaId = null },
+                            onConvertToHabit = { ideaId, prefillTitle, prefillDescription ->
+                                habitEditor = HabitEditorRequest(
+                                    habitId = null,
+                                    sourceIdeaId = ideaId,
+                                    prefillTitle = prefillTitle,
+                                    prefillDescription = prefillDescription,
+                                )
+                            },
                             onOpenGlobalSearch = { showGlobalSearch = true },
                             onBump = bump,
                         )
@@ -419,10 +584,20 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
                             listKey = listKey,
                             dataVersion = dataVersion,
                             drawerState = drawerState,
+                            editorOpen = editorTaskId != null,
                             onBump = bump,
                             onOpenList = { open(it) },
                             onOpenGlobalSearch = { showGlobalSearch = true },
                             onEdit = { id, prefill, plist -> editorTaskId = id; editorPrefillDue = prefill },
+                        )
+                        "tab:2" -> HabitsScreen(
+                            dark = dark,
+                            dataVersion = dataVersion,
+                            drawerState = drawerState,
+                            onBump = bump,
+                            onOpenGlobalSearch = { showGlobalSearch = true },
+                            onOpenDetail = { id -> habitDetailId = id },
+                            onEditHabit = { id -> habitEditor = HabitEditorRequest(habitId = id) },
                         )
                         else -> {
                             val selectedList = noteSorted.firstOrNull { it._id == noteListId }
@@ -439,6 +614,7 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
                                 },
                             )
                         }
+                    }
                     }
                 }
             }
@@ -458,21 +634,37 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
     if (noteId != null) {
         NoteEditorSheet(noteId!!.takeIf { it > 0 }, notePrefillListId, dark, dataVersion, bump) { noteId = null }
     }
+    habitDetailId?.let { hid ->
+        HabitDetailSheet(
+            dark = dark,
+            habitId = hid,
+            dataVersion = dataVersion,
+            onBump = bump,
+            onEdit = { habitEditor = HabitEditorRequest(habitId = hid) },
+            onClose = { habitDetailId = null },
+        )
+    }
+    habitEditor?.let { req ->
+        HabitEditorSheet(
+            dark = dark,
+            habitId = req.habitId,
+            sourceIdeaId = req.sourceIdeaId,
+            prefillTitle = req.prefillTitle,
+            prefillDescription = req.prefillDescription,
+            dataVersion = dataVersion,
+            onBump = bump,
+            onClose = { habitEditor = null },
+        )
+    }
     if (showGlobalSearch) {
         GlobalSearchDialog(
+            dark = dark,
             dataVersion = dataVersion,
-            onOpenIdeaTask = { id ->
+            onOpenIdea = { id ->
                 showSettings = false
                 showTrash = false
                 tab = 0
-                editorTaskId = id
-                editorPrefillDue = null
-            },
-            onOpenIdeaNote = { id ->
-                showSettings = false
-                showTrash = false
-                tab = 0
-                openIdeaNoteId = id
+                openIdeaId = id
             },
             onOpenTask = { id ->
                 showSettings = false
@@ -481,10 +673,16 @@ fun MainScaffold(dark: Boolean, dataVersion: Int, quickAdd: Boolean, openTasksSi
                 editorTaskId = id
                 editorPrefillDue = null
             },
-            onOpenNote = { id ->
+            onOpenHabit = { id ->
                 showSettings = false
                 showTrash = false
                 tab = 2
+                habitDetailId = id
+            },
+            onOpenNote = { id ->
+                showSettings = false
+                showTrash = false
+                tab = 3
                 notePrefillListId = noteListId
                 noteId = id
             },
@@ -513,51 +711,72 @@ private fun FloatingPillBottomBar(
     onSelect: (Int) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val dark = colors.background.luminance() < 0.4f
+    val barShape = RoundedCornerShape(28.dp)
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
     ) {
         Surface(
-            shape = RoundedCornerShape(28.dp),
+            shape = barShape,
             color = colors.surface,
-            tonalElevation = 2.dp,
-            shadowElevation = 6.dp,
             border = Pal.softCardBorder(colors),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().toyShadow(barShape, 6.dp, dark),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val items = listOf(
-                    Triple(0, "想法", IcIdea),
-                    Triple(1, "待办", IcDone),
-                    Triple(2, "记事", IcNote),
-                )
-                items.forEach { (idx, label, ic) ->
+                val items = listOf(0 to "想法", 1 to "待办", 2 to "习惯", 3 to "记事")
+                items.forEach { (idx, label) ->
                     val selected = tab == idx
-                    val tint = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant
+                    val candy = when (idx) {
+                        0 -> Toy.sunny
+                        1 -> Toy.sky
+                        2 -> Toy.mint
+                        else -> Toy.coral
+                    }
+                    val candyLine = when (idx) {
+                        0 -> Toy.sunnyLine
+                        1 -> Toy.skyLine
+                        2 -> Toy.mintLine
+                        else -> Toy.coralLine
+                    }
+                    val tint = if (selected) colors.onSurface else colors.onSurfaceVariant
+                    val itemShape = RoundedCornerShape(18.dp)
+                    val interaction = remember { MutableInteractionSource() }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(if (selected) colors.primaryContainer else Color.Transparent)
-                            .clickable { onSelect(idx) }
-                            .padding(horizontal = 6.dp),
+                            .heightIn(min = 54.dp)
+                            .bouncyPress(interaction, pressedScale = 0.9f)
+                            .clip(itemShape)
+                            .background(
+                                if (selected) candy.copy(alpha = if (dark) 0.22f else 0.5f) else Color.Transparent,
+                            )
+                            .then(
+                                if (selected) {
+                                    Modifier.border(1.dp, candyLine.copy(alpha = 0.45f), itemShape)
+                                } else Modifier,
+                            )
+                            .clickable(
+                                interactionSource = interaction,
+                                indication = LocalIndication.current,
+                            ) { onSelect(idx) }
+                            .padding(horizontal = 4.dp, vertical = 5.dp),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center,
                         ) {
-                            Icon(ic, null, Modifier.size(19.dp), tint = tint)
+                            CandyTabIcon(kind = idx, size = 22.dp, dark = dark)
                             if (idx == 0 && ideaCount > 0) {
-                                Spacer(Modifier.width(6.dp))
+                                Spacer(Modifier.width(4.dp))
                                 Box(
                                     modifier = Modifier
                                         .widthIn(min = 18.dp)
@@ -581,10 +800,10 @@ private fun FloatingPillBottomBar(
                         Spacer(Modifier.height(2.dp))
                         Text(
                             label,
-                            fontSize = 13.sp,
+                            fontSize = 12.sp,
                             maxLines = 1,
                             softWrap = false,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                             color = tint,
                         )
                     }
@@ -595,15 +814,53 @@ private fun FloatingPillBottomBar(
 }
 
 @Composable
+private fun DrawerGroup(content: @Composable () -> Unit) {
+    val shape = RoundedCornerShape(22.dp)
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 10.dp)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.62f))
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f), shape)
+            .padding(vertical = 4.dp),
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun DrawerCountBadge(count: Int, active: Boolean, tint: ToyTint) {
+    if (count <= 0) return
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(50))
+            .background(
+                if (active) tint.content.copy(alpha = 0.16f)
+                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
+            )
+            .padding(horizontal = 8.dp, vertical = 1.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            count.toString(),
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (active) tint.content else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
 private fun DrawerSectionLabel(text: String) {
     Text(
         text,
-        modifier = Modifier.padding(start = 24.dp, end = 16.dp, top = 4.dp, bottom = 6.dp),
+        modifier = Modifier.padding(start = 24.dp, end = 16.dp, top = 10.dp, bottom = 6.dp),
         style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.SemiBold,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun NewListDialog(dark: Boolean, onCreated: (Long) -> Unit, onDismiss: () -> Unit) {
     val app = LocalContext.current.app
@@ -625,28 +882,49 @@ internal fun NewListDialog(dark: Boolean, onCreated: (Long) -> Unit, onDismiss: 
         return
     }
 
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text("新建记事清单") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                OutlinedTextField(
-                    value = name, onValueChange = { name = it },
-                    placeholder = { Text("清单名称") }, singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
+        dragHandle = { ToySheetDragHandle() },
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 20.dp).navigationBarsPadding(),
+        ) {
+            EditorHeading("新建记事清单")
+            TextField(
+                value = name,
+                onValueChange = { name = it },
+                placeholder = { Text("清单名称，例如：读书笔记", fontSize = 14.sp) },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+            MenuRow(listIcon(icon), "样式", iconTint = Pal.paint(color, dark)) { showStyle = true }
+            Spacer(Modifier.height(3.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = onDismiss) { Text("取消") }
+                Spacer(Modifier.width(8.dp))
+                ToySavePill(
+                    enabled = name.isNotBlank(),
+                    label = "创建",
+                    onClick = {
+                        val uuid = UUID.randomUUID().toString()
+                        val lists = app.db.yiqi.listsQueries
+                        lists.insertList(name.trim(), color.toArgb().toLong(), icon, 2L, uuid, System.currentTimeMillis())
+                        onCreated(lists.selectListIdByUuid(uuid).executeAsOne())
+                    },
                 )
-                MenuRow(listIcon(icon), "样式", iconTint = Pal.paint(color, dark)) { showStyle = true }
             }
-        },
-        confirmButton = {
-            TextButton(enabled = name.isNotBlank(), onClick = {
-                val uuid = UUID.randomUUID().toString()
-                val lists = app.db.yiqi.listsQueries
-                lists.insertList(name.trim(), color.toArgb().toLong(), icon, 2L, uuid, System.currentTimeMillis())
-                onCreated(lists.selectListIdByUuid(uuid).executeAsOne())
-            }) { Text("创建") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-    )
+        }
+    }
 }

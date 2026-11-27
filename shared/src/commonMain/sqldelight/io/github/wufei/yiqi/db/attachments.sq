@@ -1,20 +1,32 @@
 CREATE TABLE attachments (
   _id INTEGER PRIMARY KEY AUTOINCREMENT,
-  note INTEGER NOT NULL,
+  note INTEGER,
+  idea INTEGER,
   path TEXT NOT NULL,
   mime TEXT NOT NULL,
   size INTEGER NOT NULL DEFAULT 0,
   duration INTEGER NOT NULL DEFAULT 0,
   sort INTEGER NOT NULL DEFAULT 0,
+  sha256 TEXT NOT NULL DEFAULT '',
+  deleted INTEGER NOT NULL DEFAULT 0,
   uuid TEXT,
   updated_at INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX attachments_note ON attachments(note);
+CREATE INDEX attachments_idea ON attachments(idea);
 CREATE UNIQUE INDEX sync_uuid_attachments ON attachments(uuid) WHERE uuid IS NOT NULL;
 
 insertAttachment:
 INSERT INTO attachments (note, path, mime, size, duration, sort) VALUES (?, ?, ?, ?, ?, ?);
+
+insertNoteAttachment:
+INSERT INTO attachments (note, idea, path, mime, size, duration, sort, sha256, deleted, uuid, updated_at)
+VALUES (?, NULL, ?, ?, ?, ?, ?, ?, 0, ?, ?);
+
+insertIdeaAttachment:
+INSERT INTO attachments (note, idea, path, mime, size, duration, sort, sha256, deleted, uuid, updated_at)
+VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?);
 
 selectAllAttachments:
 SELECT * FROM attachments;
@@ -22,8 +34,38 @@ SELECT * FROM attachments;
 deleteForNote:
 DELETE FROM attachments WHERE note = ?;
 
+deleteForIdea:
+DELETE FROM attachments WHERE idea = ?;
+
 selectForNote:
-SELECT * FROM attachments WHERE note = ? ORDER BY sort;
+SELECT * FROM attachments WHERE note = ? AND deleted = 0 ORDER BY sort;
+
+selectForIdea:
+SELECT * FROM attachments WHERE idea = ? AND deleted = 0 ORDER BY sort;
 
 deleteAttachment:
 DELETE FROM attachments WHERE _id = ?;
+
+softDeleteAttachment:
+UPDATE attachments SET deleted = ?, updated_at = ? WHERE _id = ? AND deleted = 0;
+
+softDeleteForNote:
+UPDATE attachments SET deleted = ?, updated_at = ? WHERE note = ? AND deleted = 0;
+
+softDeleteForIdea:
+UPDATE attachments SET deleted = ?, updated_at = ? WHERE idea = ? AND deleted = 0;
+
+restoreForIdea:
+UPDATE attachments SET deleted = 0, updated_at = ? WHERE idea = ?;
+
+reassignNoteToIdea:
+UPDATE attachments SET idea = ?, note = NULL, updated_at = ? WHERE note = ?;
+
+reassignIdeaToNote:
+UPDATE attachments SET note = ?, idea = NULL, updated_at = ? WHERE idea = ?;
+
+setAttachmentSha256:
+UPDATE attachments SET sha256 = ?, updated_at = ? WHERE _id = ?;
+
+selectAttachmentIdByUuid:
+SELECT _id FROM attachments WHERE uuid = ?;

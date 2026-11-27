@@ -1,0 +1,572 @@
+package io.github.wufei.yiqi.sync
+
+import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import io.github.wufei.yiqi.core.Reminds
+import io.github.wufei.yiqi.db.Db
+import io.github.wufei.yiqi.db.SchemaMigrations
+import io.github.wufei.yiqi.e2e.E2ETestSupport
+import io.github.wufei.yiqi.notes.IdeaActions
+import io.github.wufei.yiqi.notes.NoteUtils
+import io.github.wufei.yiqi.server.ServerConfig
+import io.github.wufei.yiqi.server.YiqiServer
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * SyncEngine 与仓库内 :server 的真实 HTTP 集成测试：
+ * 注册/登录、增量推拉、LWW 冲突、习惯打卡 MAX(count) 幂等、媒体 SHA-256 双向、首次同步本地备份。
+ */
+class SyncEngineTest {
+
+    private data class Device(
+        val engine: SyncEngine,
+        val db: Db,
+        val mediaDir: File,
+    )
+
+    private fun openDevice(
+        root: File,
+        name: String,
+        deviceId: String,
+        now: Long,
+        clock: () -> Long = System::currentTimeMillis,
+    ): Device {
+        val dir = File(root, name).apply { mkdirs() }
+        val media = File(dir, "media").apply { mkdirs() }
+        val driver = JdbcSqliteDriver("jdbc:sqlite:" + File(dir, "yiqi.db").absolutePath)
+        val db = SchemaMigrations.openAndMigrate(driver, now)
+        val engine = SyncEngine(
+            db = db,
+            mediaDir = media,
+            stateDir = File(dir, "sync").apply { mkdirs() },
+            deviceId = deviceId,
+            deviceName = name,
+            clock = clock,
+        )
+        return Device(engine, db, media)
+    }
+
+    @Test
+    fun endToEndAccountSyncAcrossTwoDevices() {
+        val root = Files.createTempDirectory("yiqi-sync-test-").toFile()
+        val serverData = File(root, "server").apply { mkdirs() }
+        val server = YiqiServer(
+            ServerConfig(host = "127.0.0.1", port = 0, dataDir = serverData.toPath()),
+        ).start()
+        val baseUrl = "http://127.0.0.1:${server.port}"
+        val now = 1_764_000_000_000L
+        val deviceA = openDevice(root, "device-a", "dev-a", now)
+        val deviceB = openDevice(root, "device-b", "dev-b", now)
+        try {
+            // ---- 设备 A：离线创建四域数据 + 媒体 ----
+            val listId = deviceA.db.yiqi.listsQueries.let { q ->
+                q.insertList("笔记", 0xFF00FF00L, 0L, 2L, "list-1", now)
+                q.selectListIdByUuid("list-1").executeAsOne()
+            }
+            IdeaActions.createIdea(deviceA.db, "跨端想法：买咖啡豆", nowMillis = now)
+            deviceA.db.yiqi.tasksQueries.insertOneOff(
+                "跨端待办", "备注", 1L, 0L, now, now + 3_600_000L, null, null, "task-1", now,
+            )
+            deviceA.db.yiqi.habitsQueries.insertHabit(
+                "喝水", "每天八杯", 0L, 0xFF2196F3L, 0L, 1L, 1L, 8L, "杯", null,
+                20261125L, 0L, 0L, now, "habit-1", now,
+            )
+            val habitIdA = deviceA.db.yiqi.habitsQueries.selectHabitIdByUuid("habit-1").executeAsOne()
+            deviceA.db.yiqi.habit_logsQueries.insertLog(habitIdA, "habit-1", 20261125L, 2L, "", now, "log-a", now)
+
+            deviceA.db.yiqi.notesQueries.insertNote(
+                listId, "跨端记事", "**Markdown** 正文", null, now, now, "note-1", now,
+            )
+            val noteIdA = deviceA.db.yiqi.notesQueries.selectNoteIdByUuid("note-1").executeAsOne()
+            val voice = E2ETestSupport.createWavBytes(200)
+            File(deviceA.mediaDir, "voice.wav").writeBytes(voice)
+            val sha = NoteUtils.sha256(voice)
+            deviceA.db.yiqi.attachmentsQueries.insertNoteAttachment(
+                noteIdA, "voice.wav", "audio/wav", voice.size.toLong(), 200L, 0L, sha, "att-1", now,
+            )
+
+            // ---- 注册并首次同步：自动生成 pre-sync 备份 ----
+            val sessionA = deviceA.engine.register(baseUrl, "user@example.com", "secret123")
+            assertEquals("user@example.com", sessionA.email)
+            val first = deviceA.engine.syncNow(preSyncBackupDir = File(root, "backups"))
+            assertNotNull(first.preSyncBackup, "首次同步应生成 pre-sync 备份")
+            assertTrue(File(first.preSyncBackup!!).isFile)
+            assertTrue(first.pushed >= 7, "四域实体与附件应全部推送，实际 ${first.pushed}")
+
+            // ---- 设备 B：更换设备登录，全量拉取 ----
+            deviceB.engine.login(baseUrl, "user@example.com", "secret123")
+            val second = deviceB.engine.syncNow()
+            assertNull(second.preSyncBackup, "空设备首次同步无需备份")
+            assertEquals(1, deviceB.db.yiqi.ideasQueries.selectAllIdeas().executeAsList().size)
+            assertEquals(1, deviceB.db.yiqi.tasksQueries.selectAllTasks().executeAsList().size)
+            assertEquals(1, deviceB.db.yiqi.habitsQueries.selectAllHabits().executeAsList().size)
+            assertEquals(1, deviceB.db.yiqi.habit_logsQueries.selectAllLogs().executeAsList().size)
+            assertEquals(1, deviceB.db.yiqi.notesQueries.selectAllNotes().executeAsList().size)
+
+            // 媒体按 SHA-256 下载并离线可播
+            val downloaded = File(deviceB.mediaDir, "voice.wav")
+            assertTrue(downloaded.isFile, "媒体文件应下载到设备 B")
+            assertEquals(sha, NoteUtils.sha256(downloaded))
+            assertEquals(1, second.downloadedMedia)
+
+            // ---- LWW：两端改同一条想法，时间更晚者胜出 ----
+            val ideaA = deviceA.db.yiqi.ideasQueries.selectAllIdeas().executeAsList().single()
+            val ideaB = deviceB.db.yiqi.ideasQueries.selectAllIdeas().executeAsList().single()
+            deviceA.db.yiqi.ideasQueries.updateIdea("A 的修改", now + 100, ideaA._id)
+            deviceB.db.yiqi.ideasQueries.updateIdea("B 的修改（更晚）", now + 200, ideaB._id)
+            deviceA.engine.syncNow(includeMedia = false)
+            deviceB.engine.syncNow(includeMedia = false)
+            deviceA.engine.syncNow(includeMedia = false)
+            assertEquals(
+                "B 的修改（更晚）",
+                deviceA.db.yiqi.ideasQueries.selectAllIdeas().executeAsList().single().content,
+            )
+
+            // ---- 习惯打卡：同日不同 uuid，服务端 MAX(count) 幂等 ----
+            val habitB = deviceB.db.yiqi.habitsQueries.selectAllHabits().executeAsList().single()
+            deviceA.db.yiqi.habit_logsQueries.insertLog(
+                deviceA.db.yiqi.habitsQueries.selectHabitIdByUuid("habit-1").executeAsOne(),
+                "habit-1", 20261126L, 5L, "A", now + 300, "log-a2", now + 300,
+            )
+            deviceB.db.yiqi.habit_logsQueries.insertLog(habitB._id, "habit-1", 20261126L, 3L, "B", now + 300, "log-b2", now + 300)
+
+            deviceA.engine.syncNow(includeMedia = false)
+            deviceB.engine.syncNow(includeMedia = false)
+            deviceA.engine.syncNow(includeMedia = false)
+
+            val logsA = deviceA.db.yiqi.habit_logsQueries.selectAllLogs().executeAsList()
+                .filter { it.log_date == 20261126L }
+            val logsB = deviceB.db.yiqi.habit_logsQueries.selectAllLogs().executeAsList()
+                .filter { it.log_date == 20261126L }
+            assertEquals(1, logsA.size, "同一习惯同一天只保留一条聚合记录")
+            assertEquals(1, logsB.size, "同一习惯同一天只保留一条聚合记录")
+            assertEquals(5L, logsA.single().count)
+            assertEquals(5L, logsB.single().count)
+
+            // ---- 软删墓碑：B 删除记事，A 拉取后同步删除 ----
+            val noteB = deviceB.db.yiqi.notesQueries.selectAllNotes().executeAsList().single()
+            deviceB.db.yiqi.notesQueries.softDeleteNote(now + 400, now + 400, noteB._id)
+            deviceB.engine.syncNow(includeMedia = false)
+            deviceA.engine.syncNow(includeMedia = false)
+            assertTrue(deviceA.db.yiqi.notesQueries.selectAllNotes().executeAsList().single().deleted > 0L)
+
+            // ---- 设备管理：在线设备列表可见两台，注销后 B 的令牌立即失效 ----
+            val devices = deviceA.engine.listDevices()
+            assertEquals(2, devices.size)
+            assertTrue(devices.any { it.current && it.deviceId == "dev-a" })
+            deviceA.engine.revokeDevice("dev-b")
+            val failure = runCatching { deviceB.engine.listDevices() }.exceptionOrNull()
+            assertNotNull(failure)
+            assertTrue(failure is SyncException)
+        } finally {
+            runCatching { deviceA.db.driver.close() }
+            runCatching { deviceB.db.driver.close() }
+            runCatching { server.stop() }
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun offlineRetryKeepsCursorAndLocalData() {
+        val root = Files.createTempDirectory("yiqi-sync-offline-").toFile()
+        val serverData = File(root, "server").apply { mkdirs() }
+        val server = YiqiServer(
+            ServerConfig(host = "127.0.0.1", port = 0, dataDir = serverData.toPath()),
+        ).start()
+        val baseUrl = "http://127.0.0.1:${server.port}"
+        val now = 1_764_100_000_000L
+        val device = openDevice(root, "device-a", "dev-a", now)
+        try {
+            IdeaActions.createIdea(device.db, "离线也能用", nowMillis = now)
+            device.engine.register(baseUrl, "offline@example.com", "secret123")
+            device.engine.syncNow(includeMedia = false)
+            val seq = device.engine.currentState().lastPulledSeq
+
+            // 本地继续写入，同步失败不应丢本地数据或破坏游标
+            IdeaActions.createIdea(device.db, "同步失败时新增的想法", nowMillis = now + 500)
+            server.stop()
+            val failure = runCatching { device.engine.syncNow(includeMedia = false) }.exceptionOrNull()
+            assertNotNull(failure)
+            assertEquals(seq, device.engine.currentState().lastPulledSeq)
+            assertEquals(2, device.db.yiqi.ideasQueries.selectAliveIdeas().executeAsList().size)
+
+            // 服务恢复后重试（模拟离线队列重试）
+            val restarted = YiqiServer(
+                ServerConfig(host = "127.0.0.1", port = 0, dataDir = serverData.toPath()),
+            ).start()
+            try {
+                // 端口变化后需要重新指向新地址；令牌签名密钥持久化在 dataDir，可直接复用
+                val newUrl = "http://127.0.0.1:${restarted.port}"
+                device.engine.logout()
+                // logout 清空会话，重新登录（保留本地数据与游标）
+                device.engine.login(newUrl, "offline@example.com", "secret123")
+                device.engine.syncNow(includeMedia = false)
+            } finally {
+                runCatching { restarted.stop() }
+            }
+            assertEquals(2, device.db.yiqi.ideasQueries.selectAliveIdeas().executeAsList().size)
+        } finally {
+            runCatching { device.db.driver.close() }
+            runCatching { server.stop() }
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun mediaHashRetryAndRejectedRowsAreNotLost() {
+        val root = Files.createTempDirectory("yiqi-sync-media-").toFile()
+        val serverData = File(root, "server").apply { mkdirs() }
+        val server = YiqiServer(
+            ServerConfig(host = "127.0.0.1", port = 0, dataDir = serverData.toPath()),
+        ).start()
+        val baseUrl = "http://127.0.0.1:${server.port}"
+        val now = 1_764_200_000_000L
+        val a = openDevice(root, "a", "dev-a", now)
+        val b = openDevice(root, "b", "dev-b", now)
+        try {
+            a.db.yiqi.listsQueries.insertList("未分类", 0L, 0L, 2L, "list-x", now)
+            val listA = a.db.yiqi.listsQueries.selectListIdByUuid("list-x").executeAsOne()
+            a.db.yiqi.notesQueries.insertNote(listA, "图片", "![图](media/pic.png)", null, now, now, "note-pic", now)
+            val noteA = a.db.yiqi.notesQueries.selectNoteIdByUuid("note-pic").executeAsOne()
+            val png = E2ETestSupport.createPngBytes("sync-png")
+            File(a.mediaDir, "pic.png").writeBytes(png)
+            val sha = NoteUtils.sha256(png)
+            // 故意不写 sha256：首次同步前应自动补算并推送
+            a.db.yiqi.attachmentsQueries.insertNoteAttachment(noteA, "pic.png", "image/png", png.size.toLong(), 0L, 0L, "", "att-pic", now)
+
+            a.engine.register(baseUrl, "media@example.com", "secret123")
+            val resA = a.engine.syncNow()
+            assertEquals(1, resA.uploadedMedia)
+            assertEquals(sha, a.db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList().single().sha256)
+
+            b.engine.login(baseUrl, "media@example.com", "secret123")
+            val resB = b.engine.syncNow()
+            assertEquals(1, resB.downloadedMedia)
+            assertTrue(File(b.mediaDir, "pic.png").isFile)
+            assertEquals(sha, NoteUtils.sha256(File(b.mediaDir, "pic.png")))
+        } finally {
+            runCatching { a.db.driver.close() }
+            runCatching { b.db.driver.close() }
+            runCatching { server.stop() }
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun expiredAccessToken401TriggersRefreshAndRetriesSync() {
+        val root = Files.createTempDirectory("yiqi-sync-401-").toFile()
+        val serverData = File(root, "server").apply { mkdirs() }
+        val t0 = 1_764_300_000_000L
+        val serverNow = AtomicLong(t0)
+        val clientNow = AtomicLong(t0)
+        val server = YiqiServer(
+            ServerConfig(
+                host = "127.0.0.1",
+                port = 0,
+                dataDir = serverData.toPath(),
+                accessTtlMs = 120_000L,
+                clock = { serverNow.get() },
+            ),
+        ).start()
+        val baseUrl = "http://127.0.0.1:${server.port}"
+        val deviceA = openDevice(root, "device-a", "dev-a", t0, clock = { clientNow.get() })
+        val deviceB = openDevice(root, "device-b", "dev-b", t0, clock = { clientNow.get() })
+        try {
+            val beforeSession = deviceA.engine.register(baseUrl, "refresh401@example.com", "secret123")
+            assertEquals(t0 + 120_000L, beforeSession.expiresAt)
+
+            deviceB.engine.login(baseUrl, "refresh401@example.com", "secret123")
+            IdeaActions.createIdea(deviceB.db, "Token过期后拉取的想法", nowMillis = t0)
+            deviceB.engine.syncNow(includeMedia = false)
+
+            // 仅推进服务端时钟使 access_token 过期，而客户端时钟仍在 t0（expiresAt - clock == 120s >= 60s），
+            // 从而绕过 ensureFreshToken() 主动续期，精准触发 401 -> /api/v1/auth/refresh -> 重试链路。
+            serverNow.set(t0 + 130_000L)
+
+            val resA = deviceA.engine.syncNow(includeMedia = false)
+            assertEquals(1, resA.pulled)
+            assertEquals(
+                "Token过期后拉取的想法",
+                deviceA.db.yiqi.ideasQueries.selectAliveIdeas().executeAsList().single().content,
+            )
+
+            val afterSession = deviceA.engine.currentSession()
+            assertNotNull(afterSession)
+            assertNotEquals(beforeSession.accessToken, afterSession.accessToken)
+            assertNotEquals(beforeSession.refreshToken, afterSession.refreshToken)
+            assertTrue(afterSession.expiresAt > beforeSession.expiresAt)
+        } finally {
+            runCatching { deviceA.db.driver.close() }
+            runCatching { deviceB.db.driver.close() }
+            runCatching { server.stop() }
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun deletedListFallsBackToUnfiledListForPulledAndLocalNotes() {
+        val root = Files.createTempDirectory("yiqi-sync-deleted-list-").toFile()
+        val serverData = File(root, "server").apply { mkdirs() }
+        val server = YiqiServer(
+            ServerConfig(host = "127.0.0.1", port = 0, dataDir = serverData.toPath()),
+        ).start()
+        val baseUrl = "http://127.0.0.1:${server.port}"
+        val now = 1_764_400_000_000L
+        val clockA = AtomicLong(now + 500L)
+        val clockB = AtomicLong(now + 500L)
+        val deviceA = openDevice(root, "device-a", "dev-a", now, clock = { clockA.get() })
+        val deviceB = openDevice(root, "device-b", "dev-b", now, clock = { clockB.get() })
+        try {
+            // Part A: A 创建清单 list-x 与记事 note-1，随后软删 list-x 而不迁移 note-1；
+            // 全新设备 B（未预置 UNFILED_LIST_UUID）拉取后，应自动创建/落入未分类清单。
+            deviceA.db.yiqi.listsQueries.insertList("临时清单", 0xFF112233L, 0L, 2L, "list-x", now)
+            val listXId = deviceA.db.yiqi.listsQueries.selectListIdByUuid("list-x").executeAsOne()
+            deviceA.db.yiqi.notesQueries.insertNote(listXId, "孤儿记事", "正文", null, now, now, "note-1", now)
+            deviceA.db.yiqi.listsQueries.tombstoneList(now + 100L, now + 100L, listXId)
+
+            deviceA.engine.register(baseUrl, "lists@example.com", "secret123")
+            deviceA.engine.syncNow(includeMedia = false)
+
+            deviceB.engine.login(baseUrl, "lists@example.com", "secret123")
+            deviceB.engine.syncNow(includeMedia = false)
+
+            val unfiledB = deviceB.db.yiqi.listsQueries.selectAllLists().executeAsList()
+                .firstOrNull { it.uuid == SchemaMigrations.UNFILED_LIST_UUID }
+            assertNotNull(unfiledB, "拉取指向已删清单的记事时应自动创建 UNFILED_LIST_UUID")
+            assertEquals(0L, unfiledB.deleted)
+            val note1B = deviceB.db.yiqi.notesQueries.selectAllNotes().executeAsList()
+                .single { it.uuid == "note-1" }
+            assertEquals(unfiledB._id, note1B.list_id)
+
+            // Part B: 两端共享 list-y；A 离线/同步新增 note-local 挂在 list-y；
+            // B 软删 list-y 并同步；A 拉取 list-y 墓碑后应自动将本地活记事迁入 UNFILED_LIST_UUID 并上行，无死循环。
+            clockA.set(now + 600L)
+            clockB.set(now + 600L)
+            deviceA.db.yiqi.listsQueries.insertList("共享清单", 0xFF445566L, 0L, 2L, "list-y", now + 200L)
+            val listYIdA = deviceA.db.yiqi.listsQueries.selectListIdByUuid("list-y").executeAsOne()
+            deviceA.db.yiqi.notesQueries.insertNote(listYIdA, "本地记事", "内容", null, now + 250L, now + 250L, "note-local", now + 250L)
+            deviceA.engine.syncNow(includeMedia = false)
+            deviceB.engine.syncNow(includeMedia = false)
+
+            val listYIdB = deviceB.db.yiqi.listsQueries.selectListIdByUuid("list-y").executeAsOne()
+            deviceB.db.yiqi.listsQueries.tombstoneList(now + 400L, now + 400L, listYIdB)
+            deviceB.engine.syncNow(includeMedia = false)
+
+            clockA.set(now + 700L)
+            val resA = deviceA.engine.syncNow(includeMedia = false)
+            assertTrue(resA.pushed >= 1, "A 迁移 note-local 至未分类后应推送更新")
+
+            val unfiledA = deviceA.db.yiqi.listsQueries.selectAllLists().executeAsList()
+                .single { it.uuid == SchemaMigrations.UNFILED_LIST_UUID }
+            val noteLocalA = deviceA.db.yiqi.notesQueries.selectAllNotes().executeAsList()
+                .single { it.uuid == "note-local" }
+            assertEquals(unfiledA._id, noteLocalA.list_id)
+
+            clockB.set(now + 800L)
+            deviceB.engine.syncNow(includeMedia = false)
+            val noteLocalB = deviceB.db.yiqi.notesQueries.selectAllNotes().executeAsList()
+                .single { it.uuid == "note-local" }
+            assertEquals(unfiledB._id, noteLocalB.list_id)
+
+            // 验证再同步一轮无推拉死循环
+            val loopA = deviceA.engine.syncNow(includeMedia = false)
+            val loopB = deviceB.engine.syncNow(includeMedia = false)
+            assertEquals(0, loopA.pushed)
+            assertEquals(0, loopB.pushed)
+        } finally {
+            runCatching { deviceA.db.driver.close() }
+            runCatching { deviceB.db.driver.close() }
+            runCatching { server.stop() }
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun deferredAttachmentResolvesWhenParentNoteArrivesLater() {
+        val root = Files.createTempDirectory("yiqi-sync-deferred-").toFile()
+        val serverData = File(root, "server").apply { mkdirs() }
+        val server = YiqiServer(
+            ServerConfig(host = "127.0.0.1", port = 0, dataDir = serverData.toPath()),
+        ).start()
+        val baseUrl = "http://127.0.0.1:${server.port}"
+        val now = 1_764_500_000_000L
+        val deviceA = openDevice(root, "device-a", "dev-a", now)
+        val deviceB = openDevice(root, "device-b", "dev-b", now)
+        try {
+            val sessionA = deviceA.engine.register(baseUrl, "deferred@example.com", "secret123")
+            val png = E2ETestSupport.createPngBytes("deferred-png")
+            val sha = NoteUtils.sha256(png)
+
+            // 直接通过 HTTP 上传媒体并在父记事 note-def 存在前推送附件 att-def
+            httpPutBytes("$baseUrl/api/v1/media/$sha", sessionA.accessToken, png)
+            val pushPayload = buildJsonObject {
+                put("device_id", sessionA.deviceId)
+                put(
+                    "changes",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("table", "attachments")
+                                put("uuid", "att-def")
+                                put("updated_at", now + 100L)
+                                put("deleted", 0L)
+                                put(
+                                    "data",
+                                    buildJsonObject {
+                                        put("note_uuid", "note-def")
+                                        put("path", "def.png")
+                                        put("mime", "image/png")
+                                        put("size", png.size.toLong())
+                                        put("duration", 0L)
+                                        put("sort", 0L)
+                                        put("sha256", sha)
+                                    },
+                                )
+                            },
+                        )
+                    },
+                )
+            }
+            httpPostJson("$baseUrl/api/v1/sync/push", sessionA.accessToken, pushPayload.toString())
+
+            // 设备 B 首轮拉取：父记事尚未到达，附件应进入 deferred 队列
+            deviceB.engine.login(baseUrl, "deferred@example.com", "secret123")
+            val resB1 = deviceB.engine.syncNow(includeMedia = false)
+            assertEquals(1, resB1.deferred)
+            assertEquals(1, deviceB.engine.currentState().deferred.size)
+            assertTrue(deviceB.db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList().isEmpty())
+
+            // 设备 A 创建并推送 list-def 与 note-def
+            deviceA.db.yiqi.listsQueries.insertList("收件笔记", 0xFF8899AAL, 0L, 2L, "list-def", now + 200L)
+            val listDefId = deviceA.db.yiqi.listsQueries.selectListIdByUuid("list-def").executeAsOne()
+            deviceA.db.yiqi.notesQueries.insertNote(listDefId, "延迟父记事", "正文", null, now + 200L, now + 200L, "note-def", now + 200L)
+            deviceA.engine.syncNow(includeMedia = false)
+
+            // 设备 B 次轮同步：先拉取 note-def，随后合并重试 deferred 的 att-def，并下载媒体
+            val resB2 = deviceB.engine.syncNow(includeMedia = true)
+            assertEquals(0, resB2.deferred)
+            assertTrue(deviceB.engine.currentState().deferred.isEmpty())
+            val noteB = deviceB.db.yiqi.notesQueries.selectAllNotes().executeAsList().single { it.uuid == "note-def" }
+            val attB = deviceB.db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList().single { it.uuid == "att-def" }
+            assertEquals(noteB._id, attB.note)
+            assertEquals(1, resB2.downloadedMedia)
+            assertEquals(sha, NoteUtils.sha256(File(deviceB.mediaDir, attB.path)))
+        } finally {
+            runCatching { deviceA.db.driver.close() }
+            runCatching { deviceB.db.driver.close() }
+            runCatching { server.stop() }
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun remindsReplacePropagatesTombstonesAcrossTwoDevices() {
+        val root = Files.createTempDirectory("yiqi-sync-reminds-").toFile()
+        val serverData = File(root, "server").apply { mkdirs() }
+        val server = YiqiServer(
+            ServerConfig(host = "127.0.0.1", port = 0, dataDir = serverData.toPath()),
+        ).start()
+        val baseUrl = "http://127.0.0.1:${server.port}"
+        val now = 1_764_600_000_000L
+        val deviceA = openDevice(root, "device-a", "dev-a", now)
+        val deviceB = openDevice(root, "device-b", "dev-b", now)
+        try {
+            deviceA.db.yiqi.tasksQueries.insertOneOff(
+                "带提醒待办", "", 1L, 0L, now, now + 3_600_000L, null, null, "task-r", now,
+            )
+            val taskIdA = deviceA.db.yiqi.tasksQueries.selectTaskIdByUuid("task-r").executeAsOne()
+            Reminds.replace(deviceA.db, taskIdA, listOf(5, 30), now + 100L)
+
+            val initialRemsA = deviceA.db.yiqi.remindersQueries.selectAllReminders().executeAsList()
+            assertEquals(2, initialRemsA.size)
+            assertTrue(initialRemsA.all { !it.uuid.isNullOrBlank() && it.updated_at == now + 100L && it.deleted == 0L })
+
+            deviceA.engine.register(baseUrl, "reminds@example.com", "secret123")
+            deviceA.engine.syncNow(includeMedia = false)
+
+            deviceB.engine.login(baseUrl, "reminds@example.com", "secret123")
+            deviceB.engine.syncNow(includeMedia = false)
+            val taskIdB = deviceB.db.yiqi.tasksQueries.selectTaskIdByUuid("task-r").executeAsOne()
+            assertEquals(listOf(5, 30), Reminds.load(deviceB.db, taskIdB))
+
+            // A 替换提醒为 [60]：旧 2 条应软删保留墓碑并同步到 B，不复活
+            Reminds.replace(deviceA.db, taskIdA, listOf(60), now + 200L)
+            deviceA.engine.syncNow(includeMedia = false)
+            deviceB.engine.syncNow(includeMedia = false)
+
+            assertEquals(listOf(60), Reminds.load(deviceB.db, taskIdB))
+            val allRemsB = deviceB.db.yiqi.remindersQueries.selectAllReminders().executeAsList()
+                .filter { it.task == taskIdB }
+            assertEquals(3, allRemsB.size)
+            val tombstoned = allRemsB.filter { it.deleted > 0L }
+            val alive = allRemsB.filter { it.deleted == 0L }
+            assertEquals(2, tombstoned.size)
+            assertEquals(setOf(5L, 30L), tombstoned.map { it.minutes }.toSet())
+            assertEquals(1, alive.size)
+            assertEquals(60L, alive.single().minutes)
+            assertFalse(alive.single().uuid.isNullOrBlank())
+
+            // 验证 setSnooze 更新 updated_at 并跨端同步
+            val aliveRemA = deviceA.db.yiqi.remindersQueries.selectForTask(taskIdA).executeAsList().single()
+            val snoozeAt = now + 900_000L
+            deviceA.db.yiqi.remindersQueries.setSnooze(snoozeAt, now + 300L, aliveRemA._id)
+            deviceA.engine.syncNow(includeMedia = false)
+            deviceB.engine.syncNow(includeMedia = false)
+            assertEquals(snoozeAt, deviceB.db.yiqi.remindersQueries.selectForTask(taskIdB).executeAsList().single().snooze)
+        } finally {
+            runCatching { deviceA.db.driver.close() }
+            runCatching { deviceB.db.driver.close() }
+            runCatching { server.stop() }
+            root.deleteRecursively()
+        }
+    }
+
+    private fun httpPutBytes(url: String, token: String, bytes: ByteArray) {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "PUT"
+            doOutput = true
+            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("Content-Type", "application/octet-stream")
+            setFixedLengthStreamingMode(bytes.size)
+        }
+        try {
+            conn.outputStream.use { it.write(bytes) }
+            assertEquals(200, conn.responseCode)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun httpPostJson(url: String, token: String, body: String) {
+        val bytes = body.toByteArray(StandardCharsets.UTF_8)
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("Content-Type", "application/json")
+            setFixedLengthStreamingMode(bytes.size)
+        }
+        try {
+            conn.outputStream.use { it.write(bytes) }
+            assertEquals(200, conn.responseCode)
+        } finally {
+            conn.disconnect()
+        }
+    }
+}

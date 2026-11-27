@@ -1,0 +1,21 @@
+services:
+  yiqi-sync:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: yiqi-sync:latest
+    container_name: yiqi-sync
+    restart: unless-stopped
+    ports:
+      - "${YIQI_PORT:-8742}:8742"
+    environment:
+      YIQI_HOST: "0.0.0.0"
+      YIQI_PORT: "8742"
+      YIQI_DATA_DIR: "/data"
+      # Optional: if empty, server generates and persists a secret under /data/server.secret
+      YIQI_JWT_SECRET: "${YIQI_JWT_SECRET:-}"
+    volumes:
+      - yiqi-data:/data
+
+volumes:
+  yiqi-data:

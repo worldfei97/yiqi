@@ -1,0 +1,72 @@
+CREATE TABLE habits (
+  _id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  icon INTEGER NOT NULL DEFAULT 0,
+  color INTEGER NOT NULL,
+  period_tag INTEGER NOT NULL DEFAULT 0,
+  freq_type INTEGER NOT NULL DEFAULT 1,
+  freq_value INTEGER NOT NULL DEFAULT 1,
+  target_count INTEGER NOT NULL DEFAULT 1,
+  unit TEXT NOT NULL DEFAULT '次',
+  remind_time INTEGER,
+  start_date INTEGER NOT NULL,
+  archived INTEGER NOT NULL DEFAULT 0,
+  sort INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  uuid TEXT,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE UNIQUE INDEX sync_uuid_habits ON habits(uuid) WHERE uuid IS NOT NULL;
+
+insertHabit:
+INSERT INTO habits (
+  title, description, icon, color, period_tag, freq_type, freq_value,
+  target_count, unit, remind_time, start_date, archived, sort, created, uuid, updated_at
+)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+updateHabit:
+UPDATE habits
+SET title = ?, description = ?, icon = ?, color = ?, period_tag = ?,
+    freq_type = ?, freq_value = ?, target_count = ?, unit = ?,
+    remind_time = ?, start_date = ?, updated_at = ?
+WHERE _id = ?;
+
+setHabitArchived:
+UPDATE habits SET archived = ?, updated_at = ? WHERE _id = ?;
+
+setHabitSort:
+UPDATE habits SET sort = ?, updated_at = ? WHERE _id = ?;
+
+softDeleteHabit:
+UPDATE habits SET deleted = ?, updated_at = ? WHERE _id = ? AND deleted = 0;
+
+restoreHabit:
+UPDATE habits SET deleted = 0, updated_at = ? WHERE _id = ?;
+
+deleteHabitHard:
+DELETE FROM habits WHERE _id = ?;
+
+purgeDeletedHabits:
+DELETE FROM habits WHERE deleted <> 0;
+
+selectAllHabits:
+SELECT * FROM habits;
+
+selectAliveHabits:
+SELECT * FROM habits WHERE deleted = 0 ORDER BY archived ASC, sort ASC, created DESC, _id DESC;
+
+selectActiveHabits:
+SELECT * FROM habits WHERE deleted = 0 AND archived = 0 ORDER BY sort ASC, created DESC, _id DESC;
+
+selectHabitById:
+SELECT * FROM habits WHERE _id = ?;
+
+selectHabitIdByUuid:
+SELECT _id FROM habits WHERE uuid = ?;
+
+countAliveHabits:
+SELECT COUNT(*) FROM habits WHERE deleted = 0;

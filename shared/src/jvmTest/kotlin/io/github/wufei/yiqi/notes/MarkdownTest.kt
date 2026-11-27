@@ -223,7 +223,7 @@ class MarkdownTest {
             val restoredPath = Markdown.attachmentPath(Markdown.blocks(note.body).last().text)
             assertEquals(filename, restoredPath)
             kotlin.test.assertContentEquals(media, dir.resolve(restoredPath!!).readBytes())
-            val legacy = """{"app":"yiqi","format":1,"schema":12,"tables":{"tasks":[],"notes":[{"_id":1,"body":"# literal","created":1,"updated":1}]}}"""
+            val legacy = """{"app":"yiqi","format":1,"schema":12,"tables":{"lists":[{"_id":1,"name":"默认","color":1}],"tasks":[],"notes":[{"_id":1,"list_id":1,"body":"# literal","created":1,"updated":1}]}}"""
             Backup.importFrom(legacy.toByteArray(), target, dir)
             val legacyNote = target.yiqi.notesQueries.selectAllNotes().executeAsList().single()
             assertEquals("plain", legacyNote.body_format)

@@ -1,0 +1,363 @@
+package io.github.wufei.yiqi.desktop
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.wufei.yiqi.sync.SyncDevice
+import io.github.wufei.yiqi.sync.SyncErrorText
+import io.github.wufei.yiqi.sync.SyncServerUrl
+import io.github.wufei.yiqi.sync.SyncSession
+import io.github.wufei.yiqi.sync.SyncState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.swing.Swing
+import kotlinx.coroutines.withContext
+
+/**
+ * Windows 设置页「账号与数据同步」专区：与 Android 同一套 SyncEngine，
+ * 支持服务器配置、注册/登录、立即同步、自动同步、设备管理与退出登录（保留本地数据）。
+ */
+@Composable
+fun SyncSettingsSection() {
+    var session by remember { mutableStateOf<SyncSession?>(DesktopApp.syncEngine.currentSession()) }
+    var syncState by remember { mutableStateOf<SyncState>(DesktopApp.syncEngine.currentState()) }
+    var serverUrl by remember {
+        mutableStateOf(
+            session?.serverUrl
+                ?: DesktopApp.syncServerUrl(),
+        )
+    }
+    var email by remember { mutableStateOf(session?.email ?: "") }
+    var password by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf("") }
+    var showDevices by remember { mutableStateOf(false) }
+    var autoSync by remember { mutableStateOf(DesktopApp.prefAutoSyncEnabled()) }
+    val scope = rememberCoroutineScope()
+    val divColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+
+    fun refreshSession() {
+        session = DesktopApp.syncEngine.currentSession()
+        syncState = DesktopApp.syncEngine.currentState()
+    }
+
+    fun authenticate(register: Boolean) {
+        if (busy) return
+        val urlError = SyncServerUrl.validationError(serverUrl)
+        if (urlError != null) {
+            notice = "登录失败：$urlError"
+            return
+        }
+        val normalizedUrl = SyncServerUrl.normalize(serverUrl)
+        busy = true
+        notice = ""
+        scope.launch {
+            val failure = withContext(Dispatchers.IO) {
+                runCatching {
+                    DesktopApp.setSyncServerUrl(normalizedUrl)
+                    if (register) {
+                        DesktopApp.syncEngine.register(normalizedUrl, email, password)
+                    } else {
+                        DesktopApp.syncEngine.login(normalizedUrl, email, password)
+                    }
+                }.exceptionOrNull()
+            }
+            password = ""
+            refreshSession()
+            busy = false
+            notice = if (failure == null) "已登录 ${session?.email ?: ""}" else "登录失败：${SyncErrorText.login(failure)}"
+        }
+    }
+
+    fun syncNow() {
+        if (busy) return
+        busy = true
+        notice = ""
+        scope.launch(Dispatchers.Swing) {
+            withContext(Dispatchers.IO) {
+                runCatching { DesktopApp.syncEngine.syncNow(preSyncBackupDir = DesktopApp.backupsDir) }
+            }.onSuccess {
+                DesktopApp.ensureUnfiledList()
+                DesktopApp.bump()
+                notice = "同步完成：${it.lastSyncResult}" + (it.preSyncBackup?.let { b -> " · 首次同步备份：$b" } ?: "")
+            }.onFailure { notice = "同步失败：${SyncErrorText.sync(it)}" }
+            refreshSession()
+            busy = false
+        }
+    }
+
+    SyncSectionLabel("账号与数据同步")
+    SyncGroupCard {
+        if (session == null) {
+            val serverUrlError = SyncServerUrl.validationError(serverUrl)
+            val canSubmit = !busy && serverUrlError == null && email.isNotBlank() && password.length >= 6
+            Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "连接自托管 yiqi-sync 后可多端增量同步；未登录时四域功能、强提醒与本地备份完全离线可用，不会弹窗打扰。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = serverUrl,
+                        onValueChange = { serverUrl = it },
+                        label = { Text("服务器地址") },
+                        placeholder = { Text("http://127.0.0.1:8742") },
+                        singleLine = true,
+                        isError = serverUrlError != null,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = softFieldColors(),
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = email,
+                        onValueChange = { email = it },
+                        label = { Text("邮箱") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = softFieldColors(),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (serverUrlError != null) {
+                    Text(serverUrlError, fontSize = 12.sp, color = Pal.danger, modifier = Modifier.padding(start = 4.dp))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("密码（至少 6 位）") },
+                        singleLine = true,
+                        visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            TextButton(
+                                onClick = { passwordVisible = !passwordVisible },
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                            ) { Text(if (passwordVisible) "隐藏" else "显示", fontSize = 12.sp) }
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = softFieldColors(),
+                        modifier = Modifier.weight(1f).onPreviewKeyEvent { ev ->
+                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter && canSubmit) {
+                                authenticate(register = false)
+                                true
+                            } else {
+                                false
+                            }
+                        },
+                    )
+                    Button(
+                        enabled = canSubmit,
+                        onClick = { authenticate(register = false) },
+                    ) { Text(if (busy) "处理中…" else "登录") }
+                    OutlinedButton(
+                        enabled = canSubmit,
+                        onClick = { authenticate(register = true) },
+                    ) { Text("注册并登录") }
+                }
+            }
+        } else {
+            val current = session!!
+            Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                SyncInfoRow("账号", current.email)
+                HorizontalDivider(color = divColor)
+                SyncInfoRow("服务器", current.serverUrl)
+                HorizontalDivider(color = divColor)
+                SyncInfoRow("设备", current.deviceName.ifBlank { "本机" })
+                HorizontalDivider(color = divColor)
+                SyncInfoRow(
+                    "最近同步",
+                    if (syncState.lastSyncAt > 0L) {
+                        "${dateHead(syncState.lastSyncAt)} ${timeOf(syncState.lastSyncAt)}"
+                    } else {
+                        "尚未同步"
+                    },
+                )
+                if (syncState.lastSyncResult.isNotBlank()) {
+                    HorizontalDivider(color = divColor)
+                    SyncInfoRow("同步结果", syncState.lastSyncResult)
+                }
+                HorizontalDivider(color = divColor)
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text("自动同步", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text("运行时每 5 分钟增量同步；离线改动自动排队，网络恢复后重试", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                    }
+                    Switch(autoSync, onCheckedChange = { checked ->
+                        autoSync = checked
+                        DesktopApp.setAutoSyncEnabled(checked)
+                    })
+                }
+                HorizontalDivider(color = divColor)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                    Button(enabled = !busy, onClick = { syncNow() }) { Text(if (busy) "同步中…" else "立即同步") }
+                    OutlinedButton(enabled = !busy, onClick = { showDevices = true }) { Text("设备管理") }
+                    TextButton(enabled = !busy, onClick = {
+                        DesktopApp.syncEngine.logout()
+                        refreshSession()
+                        DesktopApp.bump()
+                        notice = "已退出登录，本地数据仍完整保留"
+                    }) { Text("退出登录", color = Pal.danger) }
+                }
+            }
+        }
+        if (notice.isNotBlank()) {
+            Text(
+                notice,
+                fontSize = 12.sp,
+                color = if (notice.contains("失败")) Pal.danger else MaterialTheme.colorScheme.primary,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+            )
+        }
+    }
+
+    if (showDevices) {
+        DesktopDeviceManagerDialog(
+            onClose = { showDevices = false },
+            onChanged = { refreshSession(); DesktopApp.bump() },
+        )
+    }
+}
+
+@Composable
+private fun SyncSectionLabel(text: String) {
+    Text(
+        text,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 4.dp, top = 6.dp),
+    )
+}
+
+@Composable
+private fun SyncGroupCard(content: @Composable ColumnScope.() -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = Pal.softCardBorder(MaterialTheme.colorScheme),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), content = content)
+    }
+}
+
+@Composable
+private fun SyncInfoRow(label: String, value: String) {
+    Row(verticalAlignment = Alignment.Top, modifier = Modifier.fillMaxWidth().padding(vertical = 11.dp)) {
+        Text(label, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(92.dp))
+        Text(value, fontSize = 14.sp, modifier = Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun DesktopDeviceManagerDialog(onClose: () -> Unit, onChanged: () -> Unit) {
+    var devices by remember { mutableStateOf<List<SyncDevice>?>(null) }
+    var error by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) { runCatching { DesktopApp.syncEngine.listDevices() } }
+            .onSuccess { devices = it }
+            .onFailure { error = SyncErrorText.sync(it) }
+    }
+
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("在线设备") },
+        text = {
+            Column(Modifier.fillMaxWidth().height(320.dp).verticalScroll(rememberScrollState())) {
+                val list = devices
+                when {
+                    error.isNotBlank() -> Text("获取设备失败：$error", fontSize = 13.sp, color = Pal.danger)
+                    list == null -> Text("正在获取…", fontSize = 13.sp, color = MaterialTheme.colorScheme.outline)
+                    list.isEmpty() -> Text("暂无在线设备", fontSize = 13.sp, color = MaterialTheme.colorScheme.outline)
+                    else -> list.forEach { device ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    device.deviceName.ifBlank { device.deviceId } + if (device.current) "（本机）" else "",
+                                    fontSize = 14.sp,
+                                    fontWeight = if (device.current) FontWeight.Medium else FontWeight.Normal,
+                                )
+                                Text(
+                                    if (device.lastSyncAt > 0L) {
+                                        "最近同步 ${dateHead(device.lastSyncAt)} ${timeOf(device.lastSyncAt)}"
+                                    } else {
+                                        "尚未同步"
+                                    },
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.outline,
+                                )
+                            }
+                            TextButton(
+                                enabled = !busy && !device.current,
+                                onClick = {
+                                    busy = true
+                                    scope.launch(Dispatchers.Swing) {
+                                        val failure = withContext(Dispatchers.IO) {
+                                            runCatching { DesktopApp.syncEngine.revokeDevice(device.deviceId) }.exceptionOrNull()
+                                        }
+                                        if (failure == null) {
+                                            devices = devices?.filterNot { it.deviceId == device.deviceId }
+                                            onChanged()
+                                        } else {
+                                            error = SyncErrorText.sync(failure)
+                                        }
+                                        busy = false
+                                    }
+                                },
+                            ) { Text("注销", color = if (device.current) MaterialTheme.colorScheme.outline else Pal.danger) }
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("关闭") } },
+    )
+}

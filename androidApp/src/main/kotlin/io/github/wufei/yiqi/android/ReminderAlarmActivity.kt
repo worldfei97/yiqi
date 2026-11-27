@@ -20,8 +20,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,6 +41,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,20 +53,36 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import io.github.wufei.yiqi.core.HabitMath
 
 /**
  * 锁屏/全屏强提醒页面：
- * 闹钟触发后在锁屏之上点亮屏幕并展示待办内容，支持一键完成、延后 10 分钟或关闭提醒。
+ * 闹钟触发后在锁屏之上点亮屏幕并展示待办或习惯内容，支持一键完成/打卡、延后 10 分钟或关闭提醒。
  */
 class ReminderAlarmActivity : ComponentActivity() {
 
-    private var reminderId: Long = -1L
-    private var taskId: Long = -1L
+    private var reminderId by mutableStateOf(-1L)
+    private var taskId by mutableStateOf(-1L)
+    private var habitId by mutableStateOf(-1L)
+    private var displayTitle by mutableStateOf("")
+    private var dueMs by mutableStateOf<Long?>(null)
+
+    private fun alarmKey(): String = if (habitId > 0L) "habit:$habitId" else "task:$reminderId"
 
     private val stopReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             finish()
         }
+    }
+
+    private fun applyIntent(intent: Intent) {
+        reminderId = intent.getLongExtra(EXTRA_REMINDER_ID, -1L)
+        taskId = intent.getLongExtra(EXTRA_TASK_ID, -1L)
+        habitId = intent.getLongExtra(EXTRA_HABIT_ID, -1L)
+        val isHabit = habitId > 0L
+        displayTitle = intent.getStringExtra(EXTRA_TITLE) ?: if (isHabit) "你有一条习惯提醒" else "你有一条待办提醒"
+        dueMs = intent.getLongExtra(EXTRA_DUE_MS, -1L).takeIf { it > 0L }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -77,10 +99,7 @@ class ReminderAlarmActivity : ComponentActivity() {
                 WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
         )
 
-        reminderId = intent.getLongExtra(EXTRA_REMINDER_ID, -1L)
-        taskId = intent.getLongExtra(EXTRA_TASK_ID, -1L)
-        val displayTitle = intent.getStringExtra(EXTRA_TITLE) ?: "你有一条待办提醒"
-        val dueMs = intent.getLongExtra(EXTRA_DUE_MS, -1L).takeIf { it > 0L }
+        applyIntent(intent)
 
         ContextCompat.registerReceiver(
             this,
@@ -92,37 +111,75 @@ class ReminderAlarmActivity : ComponentActivity() {
         setContent {
             val mode = app.prefs.getInt("theme_mode", 0)
             val dark = mode == 2 || (mode == 0 && isSystemInDarkTheme())
+            val isHabit = habitId > 0L
+            SideEffect {
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !dark
+                    isAppearanceLightNavigationBars = !dark
+                }
+            }
             MaterialTheme(colorScheme = Pal.colorScheme(dark)) {
                 AlarmScreen(
+                    headerText = if (isHabit) "意栖 · 习惯提醒" else "意栖 · 待办提醒",
+                    primaryActionLabel = if (isHabit) "打卡" else "标记完成",
                     title = displayTitle,
                     timeText = dueMs?.let { Ui.dateHead(it) + " " + Ui.time(it) },
                     onComplete = {
-                        if (taskId > 0L) {
+                        if (isHabit) {
                             val now = System.currentTimeMillis()
-                            app.db.yiqi.tasksQueries.markCompleted(now, now, taskId)
+                            val habit = app.db.yiqi.habitsQueries.selectHabitById(habitId).executeAsOneOrNull()
+                            if (habit != null && habit.deleted == 0L) {
+                                HabitCheckIn.incrementDay(app.db, habit, HabitMath.todayYmd(now, Ui.zone).toLong(), 1, now)
+                            }
+                            Reminders.cancelHabitNotification(this, habitId)
+                            Reminders.cancelHabitSnooze(this, habitId)
+                            ReminderAlarmService.stopFor(this, alarmKey())
+                            Reminders.rescheduleHabit(this, habitId)
+                        } else {
+                            if (taskId > 0L) {
+                                val now = System.currentTimeMillis()
+                                app.db.yiqi.tasksQueries.markCompleted(now, now, taskId)
+                            }
+                            if (reminderId > 0L) Reminders.cancelNotification(this, reminderId)
+                            ReminderAlarmService.stopFor(this, alarmKey())
+                            Reminders.rescheduleAll(this)
                         }
-                        if (reminderId > 0L) Reminders.cancelNotification(this, reminderId)
-                        ReminderAlarmService.stop(this)
-                        Reminders.rescheduleAll(this)
                         finish()
                     },
                     onSnooze = {
-                        if (reminderId > 0L) {
-                            app.db.yiqi.remindersQueries.setSnooze(System.currentTimeMillis() + 10 * 60000L, reminderId)
-                            Reminders.cancelNotification(this, reminderId)
+                        if (isHabit) {
+                            Reminders.scheduleHabitSnooze(this, habitId)
+                            Reminders.cancelHabitNotification(this, habitId)
+                            ReminderAlarmService.stopFor(this, alarmKey())
+                        } else {
+                            if (reminderId > 0L) {
+                                val now = System.currentTimeMillis()
+                                app.db.yiqi.remindersQueries.setSnooze(now + 10 * 60000L, now, reminderId)
+                                Reminders.cancelNotification(this, reminderId)
+                            }
+                            ReminderAlarmService.stopFor(this, alarmKey())
+                            Reminders.rescheduleAll(this)
                         }
-                        ReminderAlarmService.stop(this)
-                        Reminders.rescheduleAll(this)
                         finish()
                     },
                     onDismiss = {
-                        if (reminderId > 0L) Reminders.cancelNotification(this, reminderId)
-                        ReminderAlarmService.stop(this)
+                        if (isHabit) {
+                            Reminders.cancelHabitNotification(this, habitId)
+                        } else if (reminderId > 0L) {
+                            Reminders.cancelNotification(this, reminderId)
+                        }
+                        ReminderAlarmService.stopFor(this, alarmKey())
                         finish()
                     },
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        applyIntent(intent)
     }
 
     override fun onDestroy() {
@@ -133,6 +190,7 @@ class ReminderAlarmActivity : ComponentActivity() {
     companion object {
         private const val EXTRA_REMINDER_ID = "reminder_id"
         private const val EXTRA_TASK_ID = "task_id"
+        private const val EXTRA_HABIT_ID = "habit_id"
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_DUE_MS = "due_ms"
 
@@ -148,11 +206,24 @@ class ReminderAlarmActivity : ComponentActivity() {
             .putExtra(EXTRA_TITLE, title)
             .putExtra(EXTRA_DUE_MS, dueMs ?: -1L)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+
+        fun habitIntent(
+            context: Context,
+            habitId: Long,
+            title: String,
+            dueMs: Long?,
+        ): Intent = Intent(context, ReminderAlarmActivity::class.java)
+            .putExtra(EXTRA_HABIT_ID, habitId)
+            .putExtra(EXTRA_TITLE, title)
+            .putExtra(EXTRA_DUE_MS, dueMs ?: -1L)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
     }
 }
 
 @Composable
 private fun AlarmScreen(
+    headerText: String,
+    primaryActionLabel: String,
     title: String,
     timeText: String?,
     onComplete: () -> Unit,
@@ -166,7 +237,9 @@ private fun AlarmScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 28.dp, vertical = 48.dp),
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 28.dp, vertical = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -175,7 +248,7 @@ private fun AlarmScreen(
                 YiqiMascot(mood = MascotMood.ALARM, size = 104.dp)
                 Spacer(Modifier.height(16.dp))
                 Text(
-                    text = "意栖 · 待办提醒",
+                    text = headerText,
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Medium,
@@ -217,7 +290,7 @@ private fun AlarmScreen(
                 ) {
                     Icon(Icons.Filled.Check, null, Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("标记完成", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Text(primaryActionLabel, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 }
 
                 Row(

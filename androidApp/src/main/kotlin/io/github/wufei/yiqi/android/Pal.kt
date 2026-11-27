@@ -25,8 +25,9 @@ object Pal {
     /** 界面动效开关：true 为动态（呼吸/弹性过渡，默认），false 为静态（零循环动画）。 */
     var dynamicMotion by mutableStateOf(true)
 
+    /** 手账贴纸描边：比原来的 0.75dp 淡线更清楚一点，配纸面底色有铅笔勾边的感觉。 */
     fun softCardBorder(colors: ColorScheme): BorderStroke =
-        BorderStroke(0.75.dp, colors.outlineVariant.copy(alpha = 0.45f))
+        BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.85f))
 
     /** 强调色八档（蓝/绿/紫/青/橙/玫红/靛蓝/石墨）；优先级三色不随皮肤变（一个颜色一个含义）。 */
     val accentPresets = listOf(
@@ -85,9 +86,11 @@ object Pal {
             error = Color(0xFFFF6B6B),
         )
     } else {
-        val bg = blend(accent, Color(0xFFF6F5FA), 0.035f)
-        val surf = Color(0xFFFFFFFF)
-        val ink = Color(0xFF141820)
+        // 奶油暖白纸面：替换原先偏冷的系统灰底，配暖灰墨色与铅笔描边。
+        // 底色保持 #FAF9F5 原值，不掺强调色，避免偏回冷灰。
+        val bg = Toy.cream
+        val surf = Toy.paper
+        val ink = Toy.ink
         val container = blend(accent, surf, 0.14f)
         val onContainer = blend(accent, ink, 0.42f)
         // Material 按钮和聚焦标签共用主色，浅色主题下保留白字的可读性。
@@ -105,17 +108,17 @@ object Pal {
             secondaryContainer = container,
             onSecondaryContainer = onContainer,
             background = bg,
-            onBackground = Color(0xFF1A1C1E),
+            onBackground = ink,
             surface = surf,
-            onSurface = Color(0xFF1A1C1E),
-            surfaceVariant = Color(0xFFEEF1F5),
-            onSurfaceVariant = Color(0xFF565D68),
-            surfaceContainer = Color(0xFFF3F5F8),
-            surfaceContainerLow = Color(0xFFFAFBFD),
-            surfaceContainerHigh = Color(0xFFECEFF4),
-            surfaceContainerHighest = Color(0xFFE4E8EF),
-            outline = Color(0xFF7B828E),
-            outlineVariant = Color(0xFFE2E6ED),
+            onSurface = ink,
+            surfaceVariant = Color(0xFFF4EFE5),
+            onSurfaceVariant = Toy.pencil,
+            surfaceContainer = Color(0xFFF7F2E9),
+            surfaceContainerLow = Color(0xFFFBF8F1),
+            surfaceContainerHigh = Color(0xFFF0EADF),
+            surfaceContainerHighest = Color(0xFFE8E1D4),
+            outline = Color(0xFF8B8172),
+            outlineVariant = Toy.line,
             error = danger,
         )
     }

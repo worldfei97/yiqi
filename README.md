@@ -1,48 +1,73 @@
 # 意栖（yiqi）
 
-> 想法有落脚处
+> 意有所栖，行有所归
 
-跨 **Android + Windows** 双平台的纯单机个人想法、待办与记事工具，基于 Kotlin Multiplatform 与 Compose Multiplatform 构建。
+跨 **Android + Windows** 双平台的个人效率与记录工具，基于 Kotlin Multiplatform 与 Compose Multiplatform 构建。坚持**离线优先 + 完整本地备份 + 自托管账号同步**：不登录、不配置服务器也能完整使用四域功能与强提醒。
 
-## 核心特性
+## 四域正交模型
 
-- **三域信息流**：
-  - **想法**：随时文字捕获（Android 支持按住说话语音速记与波形预览；Windows 支持 `Ctrl+Alt+Y` 全局唤起快记），一键转待办或归入记事清单。
-  - **待办**：自然语言智能识别、优先级、重复规则（每天 / 每周 / 每月）、日历月/周/日视图与时间轴、分组折叠与批量操作。
-  - **记事**：Keep 式柔彩卡片（Windows 宽屏自适应双列），支持图片多图预览、视频封面与播放（Windows 原生提取视频首帧）、文档附件、自定义清单分类（色轮 + 20 图标）、置顶与排序；Windows 编辑器支持 `Ctrl+V` 直接粘贴截图/文件。
-- **双端强提醒链路**：
-  - **Android**：系统闹钟级调度，支持锁屏全屏弹出、持续响铃震动（30 / 60 / 120 秒可调）、后台常驻守护与 15 分钟周期兜底巡检。
-  - **Windows**：单实例托盘常驻、独立置顶强提醒小窗（循环提示音 30 / 60 / 120 秒可调，支持贪睡与直接标记完成）、休眠唤醒 30 分钟补发窗口与开机自启。
-- **柔彩界面与双动效模式**：
-  - 8 档强调色实时联动品牌图标 + 跟随系统 / 浅色 / 深色模式（Windows 支持系统主题热跟随）；
-  - 矢量小角色「小栖」随强调色与状态互动；
-  - 双端支持**动态 / 静态**一键切换与原生卡片删除粒子消散效果（Android 13+ AGSL 着色器 / 低版本与桌面端 Canvas 网格粒子引擎）。
-- **单机优先与完整备份**：
-  - 本地 SQLite 存储，支持 ZIP 整库与媒体附件一键导出/导入备份（`data.json + media/`），双端格式完全互通。
+- **想法（Ideas）**：临时的灵感/想法。零负担快速捕获（文字、图片/拍照、按住说话录音、Windows `Ctrl+Alt+Y` 全局速记浮条与 `Ctrl+V` 贴图），可一键**转待办 / 转习惯 / 归入记事**（附件随记事完整保留）。
+- **待办（Tasks）**：准备在**固定日期**要做的事情。必带日期、可选时段、优先级与子任务，支持自定义提醒偏移或关闭提醒、日历月/周/日时间轴与双端闹钟级强提醒；不再混入长期重复，未定日期可**退回想法**。
+- **习惯（Habits）**：长久的规律的事。每天 / 每周指定星期 / 每周 N 次，单次勾选或计次打卡（如喝水 8 杯），早/中/晚分组、未达标智能提醒、连续天数（Streak）、月度补打日历与年度热力图；**隔天自动翻篇，不堆积逾期焦虑**。
+- **记事（Notes）**：长久保存的任意内容。自定义分类清单（色轮 + 20 图标、置顶排序）、Markdown 正文，聚焦**图片 / 视频 / 录音**三大多媒体附件，双端画廊、播放与原生录音互通。
+
+## 核心能力
+
+- **双端强提醒**：Android 系统闹钟级锁屏全屏提醒、可调响铃/仅震动与后台守护；Windows 单实例托盘常驻、置顶强提醒窗、休眠唤醒补发与开机自启。
+- **柔彩界面**：8 档强调色、跟随系统深浅色、「小栖」矢量角色互动，以及动态/静态双动效与原生粒子消散。
+- **离线逃生通道**：本地 SQLite 永远是一等数据源；ZIP 整库备份（`data.json + media/`）双端互通，另有每日滚动自动备份与回收站 30 天自动清理。
+- **自托管账号同步**：仓库内 `server` 模块提供邮箱密码注册登录、设备管理与 `server_seq` 单调游标增量同步（LWW 冲突裁决），媒体按 SHA-256 内容寻址秒传去重；首次同步前自动生成 `pre-sync-*.zip` 本地兜底备份，退出登录保留本地数据。
 
 ## 技术栈与模块结构
 
-- `shared`：跨端共享业务核心（QuickAdd 解析、重复规则、提醒触发计算、SQLDelight Schema、ZIP 备份序列化）与 JVM 单元测试。
+- `shared`：跨端业务核心（QuickAdd、HabitMath、TaskGrouper、Reminds、IdeaActions、SQLDelight Schema 与迁移、Backup、SyncEngine）及 JVM 单元/集成测试。
 - `androidApp`：Android 客户端（Jetpack Compose + Material 3，`minSdk = 26`，`targetSdk = 35`）。
-- `desktopApp`：Windows 桌面客户端（Compose for Desktop，系统托盘常驻、全局热键、开机自启与 MSI 打包）。
-- `design`：应用图标源稿与多端导出工具。
-- `docs`：迁移路线图与各阶段开发记录。
+- `desktopApp`：Windows 桌面客户端（Compose for Desktop、托盘常驻、全局热键、原生录音/波形回放与 MSI 打包）。
+- `server`：`yiqi-sync` 轻量自托管服务端（Kotlin JVM 17 + `jdk.httpserver` + SQLite WAL），含 `Dockerfile` 与 `docker-compose.yml`。
+- `e2e`：分层验收脚本（共享核心 / 服务端 HTTP / 打包产物）与旧版备份、音频等夹具。
+- `design`：应用图标源稿与多端导出工具；`docs`：路线图与各阶段开发记录。
 
-## 构建与测试
+## 构建与测试（全程离线）
 
 ```powershell
-# 共享模块单元测试（离线）
+# 共享核心 + 同步引擎集成测试（含 4.sqm 迁移、HabitMath、Backup v14、SyncEngine × :server）
 gradle.bat -p "F:\20_projects\yiqi" :shared:jvmTest --offline
 
-# Android 调试版与正式版打包（离线）
-gradle.bat -p "F:\20_projects\yiqi" :androidApp:assembleDebug :androidApp:assembleRelease --offline
+# 服务端单元与 HTTP 集成测试
+gradle.bat -p "F:\20_projects\yiqi" :server:test --offline
 
-# Windows 桌面端运行与 MSI 打包（离线）
+# 双端分层验收（可用 -Mode shared|server|artifacts 分项执行）
+powershell -ExecutionPolicy Bypass -File e2e\run-e2e.ps1 -Mode all
+
+# Android 正式包（使用仓库根目录 keystore.properties + yiqi.keystore 签名，产出 yiqi-1.0.apk）
+gradle.bat -p "F:\20_projects\yiqi" :androidApp:assembleRelease --offline
+
+# Windows 桌面端运行（离线）
 gradle.bat -p "F:\20_projects\yiqi" :desktopApp:run --offline
+
+# Windows 品牌化中文 MSI（WIX_PATH 指向本地 WiX 3）
+$env:WIX_PATH='F:\20_projects\tools\wix3'
+$env:JAVA_TOOL_OPTIONS='-Dcompose.desktop.application.downloadWix=false'
+gradle.bat -p "F:\20_projects\yiqi" :desktopApp:packageYiqiMsi --offline
 ```
+
+服务端本地运行与容器部署：
+
+```powershell
+gradle.bat -p "F:\20_projects\yiqi" :server:installDist --offline
+server\build\install\yiqi-sync\bin\yiqi-sync.bat   # 默认 0.0.0.0:8742，数据目录 ./data
+```
+
+```bash
+docker compose up -d   # 映射 8742 端口与 ./data 持久化卷
+```
+
+常用环境变量：`YIQI_HOST` / `YIQI_PORT` / `YIQI_DATA_DIR` / `YIQI_JWT_SECRET` / `YIQI_ACCESS_TTL_MS` / `YIQI_REFRESH_TTL_MS` / `YIQI_MAX_MEDIA_BYTES`。
 
 ## 相关文档
 
-- [产品与迁移路线图](docs/roadmap.md)
+- [产品与架构演进路线图](docs/roadmap.md)
+- [Windows 桌面端 UI 与交互设计规范](docs/desktop-ui-ux-polish.md)
 - [图标规范](design/README.md)
 - [历史遗产与踩坑记录](docs/legacy.md)
+- [阶段 A](docs/phase-a.md) · [阶段 B](docs/phase-b.md) · [阶段 C](docs/phase-c.md) · [阶段 D](docs/phase-d.md)

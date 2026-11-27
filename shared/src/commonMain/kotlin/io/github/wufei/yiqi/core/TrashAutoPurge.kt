@@ -3,8 +3,8 @@ package io.github.wufei.yiqi.core
 import io.github.wufei.yiqi.db.Db
 
 /**
- * 回收站自动清理：永久移除软删除超过保留天数（默认 30 天）的任务与记事，
- * 并同步清理其子任务/提醒/标签/附件记录，以及不再被其他记事引用的媒体文件。
+ * 回收站自动清理：永久移除软删除超过保留天数（默认 30 天）的任务、记事、想法与习惯，
+ * 并同步清理其子任务/提醒/标签/打卡记录/附件记录，以及不再被任何附件引用的媒体文件。
  */
 object TrashAutoPurge {
 
@@ -15,8 +15,10 @@ object TrashAutoPurge {
         val purgedTasks: Int,
         val purgedNotes: Int,
         val purgedAttachments: Int,
+        val purgedIdeas: Int = 0,
+        val purgedHabits: Int = 0,
     ) {
-        val totalPurged: Int get() = purgedTasks + purgedNotes
+        val totalPurged: Int get() = purgedTasks + purgedNotes + purgedIdeas + purgedHabits
     }
 
     /**
@@ -35,19 +37,31 @@ object TrashAutoPurge {
             .filter { it.deleted > 0L && nowMillis - it.deleted >= retentionMs }
         val expiredNotes = db.yiqi.notesQueries.selectAllNotes().executeAsList()
             .filter { it.deleted > 0L && nowMillis - it.deleted >= retentionMs }
+        val expiredIdeas = db.yiqi.ideasQueries.selectAllIdeas().executeAsList()
+            .filter { it.deleted > 0L && nowMillis - it.deleted >= retentionMs }
+        val expiredHabits = db.yiqi.habitsQueries.selectAllHabits().executeAsList()
+            .filter { it.deleted > 0L && nowMillis - it.deleted >= retentionMs }
 
-        if (expiredTasks.isEmpty() && expiredNotes.isEmpty()) {
-            return Result(0, 0, 0)
+        val allAttachments = db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
+        val expiredStandaloneAttachments = allAttachments
+            .filter { it.deleted > 0L && nowMillis - it.deleted >= retentionMs }
+
+        if (expiredTasks.isEmpty() && expiredNotes.isEmpty() &&
+            expiredIdeas.isEmpty() && expiredHabits.isEmpty() &&
+            expiredStandaloneAttachments.isEmpty()
+        ) {
+            return Result(0, 0, 0, 0, 0)
         }
 
         val expiredNoteIds = expiredNotes.mapTo(HashSet(expiredNotes.size)) { it._id }
-        val candidatePaths = if (expiredNoteIds.isEmpty()) {
-            emptyList()
-        } else {
-            db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
-                .filter { it.note in expiredNoteIds }
-                .map { it.path }
+        val expiredIdeaIds = expiredIdeas.mapTo(HashSet(expiredIdeas.size)) { it._id }
+
+        val deletedAttachmentRows = allAttachments.filter { att ->
+            (att.note != null && att.note in expiredNoteIds) ||
+                (att.idea != null && att.idea in expiredIdeaIds) ||
+                (att.deleted > 0L && nowMillis - att.deleted >= retentionMs)
         }
+        val candidatePaths = deletedAttachmentRows.map { it.path }
 
         db.yiqi.transaction {
             for (t in expiredTasks) {
@@ -59,6 +73,17 @@ object TrashAutoPurge {
             for (n in expiredNotes) {
                 db.yiqi.attachmentsQueries.deleteForNote(n._id)
                 db.yiqi.notesQueries.deleteNoteHard(n._id)
+            }
+            for (i in expiredIdeas) {
+                db.yiqi.attachmentsQueries.deleteForIdea(i._id)
+                db.yiqi.ideasQueries.deleteIdeaHard(i._id)
+            }
+            for (h in expiredHabits) {
+                db.yiqi.habit_logsQueries.deleteForHabit(h._id)
+                db.yiqi.habitsQueries.deleteHabitHard(h._id)
+            }
+            for (a in expiredStandaloneAttachments) {
+                db.yiqi.attachmentsQueries.deleteAttachment(a._id)
             }
         }
 
@@ -75,7 +100,9 @@ object TrashAutoPurge {
         return Result(
             purgedTasks = expiredTasks.size,
             purgedNotes = expiredNotes.size,
-            purgedAttachments = candidatePaths.size,
+            purgedAttachments = deletedAttachmentRows.size,
+            purgedIdeas = expiredIdeas.size,
+            purgedHabits = expiredHabits.size,
         )
     }
 }

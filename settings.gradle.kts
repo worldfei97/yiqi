@@ -25,3 +25,4 @@ rootProject.name = "yiqi"
 include(":shared")
 include(":androidApp")
 include(":desktopApp")
+include(":server")

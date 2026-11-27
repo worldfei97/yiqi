@@ -1,3 +1,5 @@
+@file:OptIn(kotlin.time.ExperimentalTime::class)
+
 package io.github.wufei.yiqi.desktop
 
 import androidx.compose.runtime.mutableStateOf
@@ -11,12 +13,18 @@ import com.sun.jna.platform.win32.User32
 import com.sun.jna.platform.win32.WinDef
 import com.sun.jna.platform.win32.WinReg
 import com.sun.jna.platform.win32.WinUser
+import io.github.wufei.yiqi.backup.AutoBackup
 import io.github.wufei.yiqi.backup.Backup
-import io.github.wufei.yiqi.core.Recurrence
+import io.github.wufei.yiqi.core.HabitMath
 import io.github.wufei.yiqi.core.ReminderScanner
 import io.github.wufei.yiqi.core.TrashAutoPurge
 import io.github.wufei.yiqi.db.Db
-import io.github.wufei.yiqi.db.YiqiDatabase
+import io.github.wufei.yiqi.db.Habits
+import io.github.wufei.yiqi.db.SchemaMigrations
+import io.github.wufei.yiqi.sync.SyncEngine
+import io.github.wufei.yiqi.sync.SyncResult
+import kotlinx.datetime.atTime
+import kotlinx.datetime.toInstant
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -61,6 +69,9 @@ data class ReminderAlert(
     val title: String,
     val dueMillis: Long?,
     val isTest: Boolean = false,
+    val habitId: Long = -1L,
+    val isHabit: Boolean = false,
+    val isSummary: Boolean = false,
 )
 
 data class SavedWindowBounds(
@@ -97,7 +108,38 @@ data class HotkeySpec(
             in 0x30..0x39 -> ('0' + (vk - 0x30)).toString()
             in 0x70..0x7B -> "F${vk - 0x70 + 1}"
             KeyEvent.VK_SPACE -> "Space"
+            0xBA -> ";"
+            0xBB -> "="
+            0xBC -> ","
+            0xBD -> "-"
+            0xBE -> "."
+            0xBF -> "/"
+            0xC0 -> "`"
+            0xDB -> "["
+            0xDC -> "\\"
+            0xDD -> "]"
+            0xDE -> "'"
             else -> runCatching { KeyEvent.getKeyText(vk) }.getOrNull()?.takeIf { it.isNotBlank() } ?: "0x${vk.toString(16).uppercase()}"
+        }
+
+        /**
+         * AWT 的标点键码与 Win32 RegisterHotKey 的 VK_OEM_* 并不一致，
+         * 直接透传会导致 `Ctrl+Alt+;` / `-` / `/` 等热键注册失败。
+         */
+        fun fromAwtKeyCode(code: Int): Int = when (code) {
+            KeyEvent.VK_SEMICOLON -> 0xBA
+            KeyEvent.VK_EQUALS -> 0xBB
+            KeyEvent.VK_COMMA -> 0xBC
+            KeyEvent.VK_MINUS -> 0xBD
+            KeyEvent.VK_PERIOD -> 0xBE
+            KeyEvent.VK_SLASH -> 0xBF
+            KeyEvent.VK_BACK_QUOTE -> 0xC0
+            KeyEvent.VK_OPEN_BRACKET -> 0xDB
+            KeyEvent.VK_BACK_SLASH -> 0xDC
+            KeyEvent.VK_CLOSE_BRACKET -> 0xDD
+            KeyEvent.VK_QUOTE -> 0xDE
+            KeyEvent.VK_PRINTSCREEN -> 0x2C
+            else -> code
         }
     }
 }
@@ -117,6 +159,21 @@ object DesktopApp {
     val dataDir = File(System.getenv("APPDATA") ?: System.getProperty("user.home"), "yiqi").apply { mkdirs() }
     val mediaDir = File(dataDir, "media").apply { mkdirs() }
     val backupsDir = File(dataDir, "backups").apply { mkdirs() }
+    val syncDir = File(dataDir, "sync").apply { mkdirs() }
+
+    /** 账号云同步引擎（未登录时完全离线可用）。 */
+    val syncEngine: SyncEngine by lazy {
+        SyncEngine(
+            db = db,
+            mediaDir = mediaDir,
+            stateDir = syncDir,
+            deviceId = syncDeviceId(),
+            deviceName = syncDeviceName(),
+        )
+    }
+    private val syncExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "yiqi-sync").apply { isDaemon = true } }
+    @Volatile private var autoSyncRunning = false
+    @Volatile private var lastAutoSyncAttemptMs = 0L
 
     /** 数据变更版本号：界面读它重组，任何线程 bump。 */
     val dataVersion = mutableStateOf(0L)
@@ -130,6 +187,14 @@ object DesktopApp {
     /** 右下角柔彩 Toast 浮窗状态（替代丑陋的 dorkbox Notify）。 */
     val activeToast = mutableStateOf<ReminderAlert?>(null)
 
+    /** 托盘退出请求：由 MainRoot 先做未保存草稿确认，再执行真正退出。 */
+    val exitRequested = mutableStateOf(false)
+
+    /** 后台自动同步的最近错误（用于侧边栏红点与错误文案）。 */
+    val autoSyncError = mutableStateOf<String?>(null)
+    val autoSyncRunningUi = mutableStateOf(false)
+    val syncUiTick = mutableStateOf(0L)
+
     /** 托盘右键自绘浮层菜单锚点（仅含「退出」，跟随主题圆角渲染）。 */
     val trayMenuAnchor = mutableStateOf<TrayMenuAnchor?>(null)
 
@@ -142,6 +207,7 @@ object DesktopApp {
     private val scheduler = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "yiqi-reminders") }
     private val backupExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "yiqi-backup").apply { isDaemon = true } }
     private val fired = ConcurrentHashMap<Long, Long>()
+    private val firedHabits = ConcurrentHashMap<Long, String>()
     private val prefs = Properties()
     private var lockChannel: FileChannel? = null
     private var lock: FileLock? = null
@@ -150,10 +216,12 @@ object DesktopApp {
     @Volatile private var trayMenuSeq: Long = 0L
     @Volatile private var alarmRingFuture: ScheduledFuture<*>? = null
     @Volatile private var alarmStopFuture: ScheduledFuture<*>? = null
-    @Volatile private var lastExpandDay: LocalDate = LocalDate.now()
+    @Volatile private var lastRolloverDay: LocalDate = LocalDate.now()
     @Volatile private var hotkeyThreadId: Int = 0
     @Volatile private var hotkeyThread: Thread? = null
     @Volatile private var autoBackupRunning: Boolean = false
+    @Volatile private var exiting: Boolean = false
+    @Volatile private var lastTickMs: Long = 0L
     var showWindow: () -> Unit = {}
 
     /** 独立轻量速记浮条触发序号（> 0 时展示屏幕居中偏上的速记浮窗，不拉起主窗）。 */
@@ -236,34 +304,19 @@ object DesktopApp {
     fun init() {
         runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
         val dbFile = File(dataDir, "tasks.db")
-        val isNew = !dbFile.exists()
         val driver = JdbcSqliteDriver("jdbc:sqlite:" + dbFile.absolutePath)
-        if (isNew) {
-            YiqiDatabase.Schema.create(driver).value
-        } else {
-            fun tableColumns(table: String): Set<String> = driver.executeQuery(null, "PRAGMA table_info($table)", { cursor ->
-                val set = HashSet<String>()
-                while (cursor.next().value) {
-                    cursor.getString(1)?.let { set.add(it) }
-                }
-                app.cash.sqldelight.db.QueryResult.Value(set)
-            }, 0).value
-            val noteCols = tableColumns("notes")
-            if ("body_format" !in noteCols) YiqiDatabase.Schema.migrate(driver, 1, 2).value
-            if ("pin" !in noteCols) YiqiDatabase.Schema.migrate(driver, 2, 3).value
-            val seriesCols = tableColumns("series")
-            if ("subs_json" !in seriesCols) YiqiDatabase.Schema.migrate(driver, 3, 4).value
-        }
-        db = Db(driver)
+        val initNow = System.currentTimeMillis()
+        db = SchemaMigrations.openAndMigrate(driver, initNow, runDataMigration = true)
         ensureUnfiledList()
         prefsFile().takeIf { it.exists() }?.inputStream()?.use { prefs.load(it) }
+        loadFiredHabitsFromPrefs()
         Pal.themeMode = prefThemeMode()
         Pal.accentIndex = prefAccent()
         Pal.dynamicMotion = prefDynamicMotion()
         lastAutoBackupMs.value = prefLastAutoBackupMs()
         systemDark.value = querySystemDark()
-        lastExpandDay = LocalDate.now()
-        Recurrence.expand(db, System.currentTimeMillis())
+        lastRolloverDay = LocalDate.now()
+        lastTickMs = System.currentTimeMillis()
         runCatching { runTrashAutoPurgeIfEnabled() }
         startTray()
         startHotkey(prefHotkeySpec())
@@ -271,10 +324,23 @@ object DesktopApp {
     }
 
     fun ensureUnfiledList() {
-        if (db.yiqi.listsQueries.selectAllLists().executeAsList().none { it.uuid == UNFILED_LIST_UUID }) {
+        val existing = db.yiqi.listsQueries.selectAllLists().executeAsList().firstOrNull { it.uuid == UNFILED_LIST_UUID }
+        val now = System.currentTimeMillis()
+        if (existing == null) {
             db.yiqi.listsQueries.insertList(
                 "未分类", Color(0xFF8E8E93).toArgb().toLong(), 0L, 2L,
-                UNFILED_LIST_UUID, System.currentTimeMillis(),
+                UNFILED_LIST_UUID, now,
+            )
+        } else if (existing.deleted != 0L) {
+            val resurrectedAt = maxOf(now, existing.updated_at + 1L)
+            db.driver.execute(
+                identifier = null,
+                sql = "UPDATE lists SET deleted = 0, updated_at = ? WHERE _id = ?",
+                parameters = 2,
+                binders = {
+                    bindLong(0, resurrectedAt)
+                    bindLong(1, existing._id)
+                },
             )
         }
     }
@@ -299,6 +365,49 @@ object DesktopApp {
 
     fun prefAutoBackupEnabled(): Boolean = prefs.getProperty("auto_backup_enabled", "true").toBoolean()
     fun prefTrashAutoPurge(): Boolean = prefs.getProperty("trash_auto_purge", "true").toBoolean()
+    fun prefAutoSyncEnabled(): Boolean = prefs.getProperty("sync_auto_enabled", "true").toBoolean()
+
+    fun setAutoSyncEnabled(enabled: Boolean) = setPref("sync_auto_enabled", enabled.toString())
+
+    fun syncServerUrl(): String = prefs.getProperty("sync_server_url", "http://127.0.0.1:8742")
+
+    fun setSyncServerUrl(url: String) = setPref("sync_server_url", url.trim())
+
+    private fun syncDeviceId(): String {
+        val existing = prefs.getProperty("sync_device_id")?.takeIf { it.isNotBlank() }
+        if (existing != null) return existing
+        val generated = "windows-" + UUID.randomUUID().toString()
+        setPref("sync_device_id", generated)
+        return generated
+    }
+
+    private fun syncDeviceName(): String {
+        val os = System.getProperty("os.name").orEmpty().ifBlank { "Windows" }
+        val arch = System.getProperty("os.arch").orEmpty()
+        return listOf(os, arch).filter { it.isNotBlank() }.joinToString(" ").take(128)
+    }
+
+    /** 后台执行一次同步；回调在主线程（Compose/Swing）收到结果。 */
+    fun syncNowAsync(onDone: (Result<SyncResult>) -> Unit = {}) {
+        syncExecutor.execute {
+            val result = runCatching { syncEngine.syncNow(preSyncBackupDir = backupsDir) }
+            SwingUtilities.invokeLater {
+                result.onSuccess { r ->
+                    ensureUnfiledList()
+                    autoSyncError.value = null
+                    if (r.pulled > 0 || r.pushed > 0 || r.uploadedMedia > 0 || r.downloadedMedia > 0) {
+                        bump()
+                    } else {
+                        syncUiTick.value = syncUiTick.value + 1L
+                    }
+                }.onFailure { err ->
+                    autoSyncError.value = err.message?.take(120) ?: "同步失败"
+                    syncUiTick.value = syncUiTick.value + 1L
+                }
+                onDone(result)
+            }
+        }
+    }
 
     fun runTrashAutoPurgeIfEnabled(): TrashAutoPurge.Result {
         if (!prefTrashAutoPurge()) return TrashAutoPurge.Result(0, 0, 0)
@@ -352,10 +461,7 @@ object DesktopApp {
             tmp.delete()
         }
         val keep = prefAutoBackupKeepCount()
-        val allBackups = backupsDir.listFiles { f -> f.isFile && f.name.startsWith("yiqi-auto-backup-") && f.name.endsWith(".zip") }
-            ?.sortedByDescending { it.lastModified() }
-            .orEmpty()
-        allBackups.drop(keep).forEach { runCatching { it.delete() } }
+        AutoBackup.prune(backupsDir, keep)
         setPref("auto_backup_last_ms", now.toString())
         SwingUtilities.invokeLater {
             Snapshot.withMutableSnapshot { lastAutoBackupMs.value = now }
@@ -363,10 +469,17 @@ object DesktopApp {
         target
     }
 
-    fun listAutoBackups(): List<File> =
-        backupsDir.listFiles { f -> f.isFile && f.name.startsWith("yiqi-auto-backup-") && f.name.endsWith(".zip") }
-            ?.sortedByDescending { it.lastModified() }
-            .orEmpty()
+    /** 导入/恢复/首次同步前的安全副本：统一写入备份目录并参与滚动清理。 */
+    fun writeSafetyBackup(kind: String): File = AutoBackup.writeSafetyCopy(
+        backupDir = backupsDir,
+        db = db,
+        nowMillis = System.currentTimeMillis(),
+        kind = kind,
+        maxKeep = prefAutoBackupKeepCount(),
+        settings = exportStylePrefs(),
+    ) { name -> mediaDir.resolve(name).takeIf { it.isFile }?.readBytes() }
+
+    fun listAutoBackups(): List<File> = AutoBackup.list(backupsDir)
 
     @Synchronized
     fun exportStylePrefs(): JsonObject = buildJsonObject {
@@ -392,8 +505,8 @@ object DesktopApp {
     }
 
     fun prefWindowBounds(): SavedWindowBounds {
-        val w = (prefs.getProperty("win_w")?.toIntOrNull() ?: 1080).coerceIn(760, 3840)
-        val h = (prefs.getProperty("win_h")?.toIntOrNull() ?: 720).coerceIn(520, 2160)
+        val w = (prefs.getProperty("win_w")?.toIntOrNull() ?: 1280).coerceIn(1120, 3840)
+        val h = (prefs.getProperty("win_h")?.toIntOrNull() ?: 840).coerceIn(700, 2160)
         val rawX = prefs.getProperty("win_x")?.toIntOrNull()
         val rawY = prefs.getProperty("win_y")?.toIntOrNull()
         val validPos = if (rawX != null && rawY != null && isBoundsOnAnyScreen(rawX, rawY, w, h)) rawX to rawY else null
@@ -420,8 +533,8 @@ object DesktopApp {
                 prefs.setProperty("win_x", x.toString())
                 prefs.setProperty("win_y", y.toString())
             }
-            prefs.setProperty("win_w", width.coerceIn(760, 3840).toString())
-            prefs.setProperty("win_h", height.coerceIn(520, 2160).toString())
+            prefs.setProperty("win_w", width.coerceIn(1120, 3840).toString())
+            prefs.setProperty("win_h", height.coerceIn(700, 2160).toString())
         }
         prefs.setProperty("win_max", maximized.toString())
         runCatching { prefsFile().outputStream().use { prefs.store(it, null) } }
@@ -502,8 +615,9 @@ object DesktopApp {
         val alert = activeAlert.value ?: return
         activeAlert.value = null
         if (!alert.isTest && alert.reminderId > 0) {
-            val snoozeAt = System.currentTimeMillis() + minutes * 60_000L
-            db.yiqi.remindersQueries.setSnooze(snoozeAt, alert.reminderId)
+            val now = System.currentTimeMillis()
+            val snoozeAt = now + minutes * 60_000L
+            db.yiqi.remindersQueries.setSnooze(snoozeAt, now, alert.reminderId)
             fired.remove(alert.reminderId)
             bump()
         }
@@ -532,6 +646,7 @@ object DesktopApp {
     /** 导入备份覆盖整库后清理内存提醒状态，防止新库提醒因旧 ID 缓存被跳过。 */
     fun resetReminderRuntimeAfterImport() {
         fired.clear()
+        clearFiredHabitsPrefs()
         stopAlarmSoundLoop()
         SwingUtilities.invokeLater {
             Snapshot.withMutableSnapshot {
@@ -541,12 +656,136 @@ object DesktopApp {
         }
     }
 
+    /** 对习惯在指定 YYYYMMDD 日期增量打卡（+1 / -1），并返回更新后计数；若已达标则收起活跃习惯提醒。 */
+    fun incrementHabitCount(
+        habit: Habits,
+        ymd: Int,
+        delta: Int,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): Int {
+        var nextCount = 0
+        db.yiqi.transaction {
+            val existing = db.yiqi.habit_logsQueries.selectLogForDay(habit._id, ymd.toLong()).executeAsOneOrNull()
+            if (existing == null) {
+                nextCount = delta.coerceAtLeast(0)
+                if (nextCount > 0) {
+                    db.yiqi.habit_logsQueries.insertLog(
+                        habit = habit._id,
+                        habit_uuid = habit.uuid.orEmpty(),
+                        log_date = ymd.toLong(),
+                        count = nextCount.toLong(),
+                        memo = "",
+                        created = nowMillis,
+                        uuid = UUID.randomUUID().toString(),
+                        updated_at = nowMillis,
+                    )
+                }
+            } else {
+                val base = if (existing.deleted == 0L) existing.count.toInt().coerceAtLeast(0) else 0
+                nextCount = (base + delta).coerceAtLeast(0)
+                db.yiqi.habit_logsQueries.updateLog(
+                    count = nextCount.toLong(),
+                    memo = existing.memo,
+                    deleted = 0L,
+                    updated_at = nowMillis,
+                    _id = existing._id,
+                )
+            }
+        }
+        val todayYmd = HabitMath.todayYmd(nowMillis, desktopZone)
+        if (ymd == todayYmd && nextCount.toLong() >= habit.target_count.coerceAtLeast(1L)) {
+            dismissHabitAlertsIfMatches(habit._id)
+        }
+        return nextCount
+    }
+
+    private fun dismissHabitAlertsIfMatches(habitId: Long) {
+        if (activeAlert.value?.let { it.isHabit && it.habitId == habitId } == true) {
+            stopAlarmSoundLoop()
+            SwingUtilities.invokeLater {
+                Snapshot.withMutableSnapshot {
+                    if (activeAlert.value?.let { it.isHabit && it.habitId == habitId } == true) {
+                        activeAlert.value = null
+                    }
+                }
+            }
+        }
+        if (activeToast.value?.let { it.isHabit && it.habitId == habitId } == true) {
+            SwingUtilities.invokeLater {
+                Snapshot.withMutableSnapshot {
+                    if (activeToast.value?.let { it.isHabit && it.habitId == habitId } == true) {
+                        activeToast.value = null
+                    }
+                }
+            }
+        }
+    }
+
+    fun checkInActiveHabitAlert() {
+        stopAlarmSoundLoop()
+        val alert = activeAlert.value ?: return
+        activeAlert.value = null
+        if (!alert.isTest && alert.isHabit && alert.habitId > 0L) {
+            val now = System.currentTimeMillis()
+            val habit = db.yiqi.habitsQueries.selectHabitById(alert.habitId).executeAsOneOrNull()
+            if (habit != null && habit.deleted == 0L) {
+                val ymd = HabitMath.todayYmd(now, desktopZone)
+                incrementHabitCount(habit, ymd, +1, now)
+                bump()
+            }
+        }
+    }
+
+    fun checkInActiveHabitToast() {
+        val alert = activeToast.value ?: return
+        activeToast.value = null
+        if (!alert.isTest && alert.isHabit && alert.habitId > 0L) {
+            val now = System.currentTimeMillis()
+            val habit = db.yiqi.habitsQueries.selectHabitById(alert.habitId).executeAsOneOrNull()
+            if (habit != null && habit.deleted == 0L) {
+                val ymd = HabitMath.todayYmd(now, desktopZone)
+                incrementHabitCount(habit, ymd, +1, now)
+                bump()
+            }
+        }
+    }
+
+    @Synchronized
+    private fun loadFiredHabitsFromPrefs() {
+        firedHabits.clear()
+        prefs.stringPropertyNames()
+            .filter { it.startsWith("habit_fired:") }
+            .forEach { key ->
+                val id = key.removePrefix("habit_fired:").toLongOrNull() ?: return@forEach
+                val v = prefs.getProperty(key)?.takeIf { it.isNotBlank() } ?: return@forEach
+                firedHabits[id] = v
+            }
+    }
+
+    @Synchronized
+    private fun markHabitFired(habitId: Long, fireKey: String) {
+        firedHabits[habitId] = fireKey
+        prefs.setProperty("habit_fired:$habitId", fireKey)
+        runCatching { prefsFile().outputStream().use { prefs.store(it, null) } }
+    }
+
+    @Synchronized
+    private fun clearFiredHabitsPrefs() {
+        firedHabits.clear()
+        val keys = prefs.stringPropertyNames().filter { it.startsWith("habit_fired:") }
+        if (keys.isNotEmpty()) {
+            keys.forEach { prefs.remove(it) }
+            runCatching { prefsFile().outputStream().use { prefs.store(it, null) } }
+        }
+    }
+
     fun snoozeActiveToast(minutes: Int) {
         val alert = activeToast.value ?: return
         activeToast.value = null
         if (!alert.isTest && alert.reminderId > 0) {
-            val snoozeAt = System.currentTimeMillis() + minutes * 60_000L
-            db.yiqi.remindersQueries.setSnooze(snoozeAt, alert.reminderId)
+            val now = System.currentTimeMillis()
+            val snoozeAt = now + minutes * 60_000L
+            db.yiqi.remindersQueries.setSnooze(snoozeAt, now, alert.reminderId)
             fired.remove(alert.reminderId)
             bump()
         }
@@ -566,7 +805,7 @@ object DesktopApp {
         stopAlarmSoundLoop()
         val durationSec = prefAlarmDurationSec().toLong()
         alarmRingFuture = scheduler.scheduleAtFixedRate({
-            runCatching { Toolkit.getDefaultToolkit().beep() }
+            runCatching { WindowsAudio.playAlertTone() }
         }, 0, 2500, TimeUnit.MILLISECONDS)
         alarmStopFuture = scheduler.schedule({
             stopAlarmSoundLoop()
@@ -581,7 +820,11 @@ object DesktopApp {
     }
 
     private fun fireReminderUI(alert: ReminderAlert) {
-        val displayTitle = if (alert.isTest || prefShowTitle()) alert.title else "你有一条待办提醒"
+        val displayTitle = when {
+            alert.isTest || prefShowTitle() -> alert.title
+            alert.isHabit -> "你有一条习惯提醒"
+            else -> "你有一条待办提醒"
+        }
         if (prefStrongReminder()) {
             startAlarmSoundLoop()
             SwingUtilities.invokeLater {
@@ -589,7 +832,7 @@ object DesktopApp {
                 activeAlert.value = alert.copy(title = displayTitle)
             }
         } else {
-            runCatching { Toolkit.getDefaultToolkit().beep() }
+            runCatching { WindowsAudio.playAlertTone() }
             SwingUtilities.invokeLater {
                 activeToast.value = alert.copy(title = displayTitle)
             }
@@ -598,17 +841,20 @@ object DesktopApp {
 
     private fun prefsFile() = File(dataDir, "settings.properties")
 
-    /** 15 秒周期巡检：同步系统深浅色、跨天展开重复任务、30 分钟窗口提醒补发、自动滚动备份检查。 */
+    /** 15 秒周期巡检：同步系统深浅色、跨天清理检查、30 分钟窗口待办与习惯智能提醒、自动滚动备份检查。 */
     private fun periodicTick() {
         val darkNow = querySystemDark()
         if (darkNow != systemDark.value) {
             SwingUtilities.invokeLater { systemDark.value = darkNow }
         }
         val now = System.currentTimeMillis()
+        val previousTick = lastTickMs
+        val sleptMs = if (previousTick > 0L) now - previousTick else 0L
+        lastTickMs = now
+        val missedTitles = mutableListOf<String>()
         val today = LocalDate.now()
-        if (today != lastExpandDay) {
-            lastExpandDay = today
-            Recurrence.expand(db, now)
+        if (today != lastRolloverDay) {
+            lastRolloverDay = today
             runCatching { runTrashAutoPurgeIfEnabled() }
             SwingUtilities.invokeLater { bump() }
         }
@@ -623,11 +869,111 @@ object DesktopApp {
                 fired[r._id] = trigger
                 if (trigger > now - 30 * 60_000L) {
                     fireReminderUI(ReminderAlert(r._id, t._id, t.title, t.due))
+                } else if (sleptMs > 30 * 60_000L && trigger > previousTick) {
+                    missedTitles += t.title
+                }
+            }
+        }
+
+        // 习惯未达标智能提醒：已归档、今日非打卡日、本周已达标或今日已达标一律静默跳过
+        val todayLocal = HabitMath.todayDate(now, desktopZone)
+        val todayYmd = HabitMath.toYmd(todayLocal)
+        val nowLocal = local(now)
+        val nowMin = nowLocal.hour * 60 + nowLocal.minute
+        val activeHabits = db.yiqi.habitsQueries.selectActiveHabits().executeAsList()
+        val activeHabitIds = activeHabits.mapTo(HashSet(activeHabits.size)) { it._id }
+        firedHabits.keys.retainAll(activeHabitIds)
+        val todayLogsByHabit = db.yiqi.habit_logsQueries.selectLogsForDate(todayYmd.toLong()).executeAsList()
+            .associateBy { it.habit }
+        var allLogsCache: Map<Long, List<io.github.wufei.yiqi.db.Habit_logs>>? = null
+        fun weekDoneFor(h: io.github.wufei.yiqi.db.Habits): Int {
+            if (h.freq_type.toInt() != HabitMath.FreqType.WEEKLY_QUOTA) return 0
+            val map = allLogsCache ?: db.yiqi.habit_logsQueries.selectAllLogs().executeAsList()
+                .filter { it.deleted == 0L }
+                .groupBy { it.habit }
+                .also { allLogsCache = it }
+            return HabitMath.weekCompletedDays(h, map[h._id].orEmpty(), todayLocal)
+        }
+        for (h in activeHabits) {
+            val remindMin = h.remind_time?.toInt() ?: continue
+            if (remindMin !in 0 until 1440) continue
+            val fireKey = "$todayYmd:$remindMin"
+            if (firedHabits[h._id] == fireKey) continue
+            val deltaMin = nowMin - remindMin
+            if (deltaMin < 0) continue
+            val triggerMillis = todayLocal.atTime(remindMin / 60, remindMin % 60)
+                .toInstant(desktopZone).toEpochMilliseconds()
+            if (deltaMin > 30) {
+                if (sleptMs > 30 * 60_000L && triggerMillis > previousTick &&
+                    HabitMath.shouldFireHabitReminder(h, todayLogsByHabit[h._id], todayLocal, weekDoneFor(h))
+                ) {
+                    markHabitFired(h._id, fireKey)
+                    missedTitles += h.title
+                }
+                continue
+            }
+            val todayLog = todayLogsByHabit[h._id]
+            if (HabitMath.shouldFireHabitReminder(h, todayLog, todayLocal, weekDoneFor(h))) {
+                markHabitFired(h._id, fireKey)
+                fireReminderUI(
+                    ReminderAlert(
+                        reminderId = -h._id,
+                        taskId = -1L,
+                        title = h.title,
+                        dueMillis = triggerMillis,
+                        isTest = false,
+                        habitId = h._id,
+                        isHabit = true,
+                    ),
+                )
+            }
+        }
+        if (missedTitles.isNotEmpty()) {
+            fireMissedSummary(missedTitles.distinct())
+        }
+        // 自动增量同步：登录且开启自动同步时每 5 分钟一次；
+        // 失败写入 autoSyncError 供侧边栏红点提示，无数据变化时只刷新同步状态而不重组全部数据。
+        if (!exiting && prefAutoSyncEnabled() && !autoSyncRunning && syncEngine.currentSession() != null) {
+            val intervalMs = 5 * 60_000L
+            if (now - lastAutoSyncAttemptMs >= intervalMs) {
+                autoSyncRunning = true
+                lastAutoSyncAttemptMs = now
+                SwingUtilities.invokeLater { autoSyncRunningUi.value = true }
+                syncExecutor.execute {
+                    var result: Result<SyncResult>? = null
+                    try {
+                        result = runCatching { syncEngine.syncNow(preSyncBackupDir = backupsDir) }
+                        if (result.isSuccess) {
+                            ensureUnfiledList()
+                        }
+                    } finally {
+                        autoSyncRunning = false
+                        val finished = result
+                        SwingUtilities.invokeLater {
+                            autoSyncRunningUi.value = false
+                            finished?.onSuccess { res ->
+                                autoSyncError.value = null
+                                if (res.pulled > 0 || res.pushed > 0 ||
+                                    res.uploadedMedia > 0 || res.downloadedMedia > 0
+                                ) {
+                                    bump()
+                                } else {
+                                    syncUiTick.value = syncUiTick.value + 1L
+                                }
+                            }?.onFailure { err ->
+                                autoSyncError.value = err.message?.take(120) ?: "自动同步失败"
+                                syncUiTick.value = syncUiTick.value + 1L
+                            }
+                            if (finished == null) {
+                                syncUiTick.value = syncUiTick.value + 1L
+                            }
+                        }
+                    }
                 }
             }
         }
         // 自动滚动备份检查
-        if (prefAutoBackupEnabled() && !autoBackupRunning) {
+        if (!exiting && prefAutoBackupEnabled() && !autoBackupRunning) {
             val intervalMs = prefAutoBackupIntervalHours() * 3_600_000L
             val last = prefLastAutoBackupMs()
             if (now - last >= intervalMs) {
@@ -640,6 +986,22 @@ object DesktopApp {
                     }
                 }
             }
+        }
+    }
+
+    private fun fireMissedSummary(titles: List<String>) {
+        val preview = titles.take(3).joinToString("、")
+        val suffix = if (titles.size > 3) " 等 ${titles.size} 条" else ""
+        val text = "休眠期间错过提醒：$preview$suffix"
+        runCatching { WindowsAudio.playAlertTone() }
+        SwingUtilities.invokeLater {
+            activeToast.value = ReminderAlert(
+                reminderId = -2L,
+                taskId = -1L,
+                title = text,
+                dueMillis = null,
+                isSummary = true,
+            )
         }
     }
 
@@ -677,7 +1039,31 @@ object DesktopApp {
         }
     }
 
+    /** 托盘「退出」入口：有未保存记事草稿时先请求 MainRoot 弹确认，否则直接安全退出。 */
     fun exitApp() {
+        if (NoteDraftRegistry.anyChanges()) {
+            Snapshot.withMutableSnapshot { exitRequested.value = true }
+            SwingUtilities.invokeLater { showWindow() }
+        } else {
+            exitAfterCleanup()
+        }
+    }
+
+    /**
+     * 真正退出前的清理：
+     * 1) 取消所有正在进行的录音并删除 .rec-*.pcm 临时文件；
+     * 2) 停止应用内音频播放；
+     * 3) 等待正在写入的自动备份完成（最多 12 秒，避免强杀半成品）；
+     * 4) 释放热键/托盘/单实例锁后退出。
+     */
+    fun exitAfterCleanup() {
+        exiting = true
+        WindowsAudioRecorder.cancelAll()
+        DesktopAudioPlayer.stop()
+        val deadline = System.currentTimeMillis() + 12_000L
+        while (autoBackupRunning && System.currentTimeMillis() < deadline) {
+            runCatching { Thread.sleep(50L) }
+        }
         stopHotkey()
         removeTrayIcon()
         runCatching { lock?.release() }
@@ -693,7 +1079,7 @@ object DesktopApp {
 
     private fun startTray() {
         if (!SystemTray.isSupported()) return
-        val icon = TrayIcon(loadTrayImage(), "意栖 · 想法有落脚处").apply {
+        val icon = TrayIcon(loadTrayImage(), "意栖 · 意有所栖，行有所归").apply {
             isImageAutoSize = true
             // 左键单击或双击托盘图标直接唤起主窗口；右键弹 Windows 11 风格自绘菜单（仅「退出」）
             addActionListener { triggerShowFromTray() }

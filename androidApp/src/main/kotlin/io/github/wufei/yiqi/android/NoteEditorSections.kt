@@ -101,6 +101,16 @@ private fun QuickFormatPill(
     }
 }
 
+/** 常驻的 Markdown 阅读/编辑切换胶囊：一眼可见，无需展开「格式与更多操作」。 */
+@Composable
+internal fun MarkdownReadingPill(reading: Boolean, onClick: () -> Unit) {
+    QuickFormatPill(
+        label = if (reading) "编辑" else "阅读",
+        highlighted = reading,
+        onClick = onClick,
+    )
+}
+
 /** 录音进行中的计时横条。 */
 @Composable
 internal fun NoteRecordingBanner(recording: Boolean, recordStart: Long) {

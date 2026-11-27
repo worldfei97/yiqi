@@ -71,15 +71,23 @@ class DissolveController internal constructor(
     internal val targets = mutableMapOf<Any, DissolveTarget>()
     internal val activeList = mutableStateListOf<ActiveDissolve>()
     internal val hiddenKeys = mutableStateMapOf<Any, Boolean>()
+    internal val pendingKeys = mutableStateMapOf<Any, Boolean>()
     private var nextId = 1L
 
     fun isHidden(key: Any): Boolean = hiddenKeys[key] == true
+
+    /** 截图或动画进行中：卡片按钮应锁定，避免重复删除 / 恢复与清空竞态。 */
+    fun isBusy(key: Any): Boolean = pendingKeys[key] == true || hiddenKeys[key] == true
+
+    /** 是否存在待提交或正在消散的操作。 */
+    fun hasBusy(): Boolean = pendingKeys.isNotEmpty() || activeList.isNotEmpty()
 
     fun trigger(
         key: Any,
         preset: DissolvePreset = DissolvePreset.SHATTER,
         onCommit: () -> Unit,
     ) {
+        if (isBusy(key)) return
         if (!Pal.dynamicMotion) {
             onCommit()
             return
@@ -90,9 +98,11 @@ class DissolveController internal constructor(
             return
         }
         val snapshotBounds = target.boundsInRoot
+        pendingKeys[key] = true
         scope.launch {
             val bitmap = runCatching { target.graphicsLayer.toImageBitmap() }.getOrNull()
             if (bitmap == null || bitmap.width <= 0 || bitmap.height <= 0) {
+                pendingKeys.remove(key)
                 onCommit()
                 return@launch
             }
@@ -101,6 +111,7 @@ class DissolveController internal constructor(
                 hiddenKeys.remove(oldest.key)
                 oldest.onCommit()
             }
+            pendingKeys.remove(key)
             hiddenKeys[key] = true
             activeList.add(
                 ActiveDissolve(
@@ -120,12 +131,14 @@ class DissolveController internal constructor(
             instance.onCommit()
         }
         hiddenKeys.remove(instance.key)
+        pendingKeys.remove(instance.key)
     }
 
     internal fun clearAll() {
         val pending = activeList.toList()
         activeList.clear()
         hiddenKeys.clear()
+        pendingKeys.clear()
         pending.forEach { it.onCommit() }
     }
 

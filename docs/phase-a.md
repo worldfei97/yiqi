@@ -47,8 +47,8 @@
 
 ```bash
 JAVA_HOME="C:\Program Files\Eclipse Adoptium\jdk-17.0.20.101-hotspot" \
-GRADLE_USER_HOME="F:\01-Program\TickTick\.gradle-user" \
-"F:\01-Program\TickTick\.tools\gradle-8.9\bin\gradle.bat" -p "F:\20_projects\yiqi" \
+GRADLE_USER_HOME="F:\20_projects\tools\gradle-user" \
+"F:\20_projects\tools\gradle-8.9\bin\gradle.bat" -p "F:\20_projects\yiqi" \
   :shared:jvmTest :androidApp:assembleDebug :desktopApp:compileKotlin --offline
 ```
 

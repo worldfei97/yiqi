@@ -19,6 +19,8 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.8.1")
     implementation("net.java.dev.jna:jna-platform-jpms:5.13.0")
     implementation("org.jetbrains.compose.foundation:foundation:1.9.0")
+    testImplementation(kotlin("test"))
+    testImplementation("junit:junit:4.13.2")
 }
 
 val yiqiVersion = providers.gradleProperty("yiqi.version").get()
@@ -59,7 +61,7 @@ tasks.matching { it.name == "createRuntimeImage" }.configureEach {
             commandLine(
                 jlink.absolutePath,
                 "--add-modules", "java.base,java.desktop,java.logging,java.sql,java.naming,java.management,jdk.crypto.ec,jdk.unsupported",
-                "--strip-debug", "--no-header-files", "--no-man-pages", "--strip-native-commands",
+                "--strip-debug", "--no-header-files", "--no-man-pages",
                 "--output", out.absolutePath,
             )
         }

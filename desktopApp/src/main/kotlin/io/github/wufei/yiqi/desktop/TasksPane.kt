@@ -60,6 +60,7 @@ import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -93,10 +94,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.wufei.yiqi.core.QuickAdd
-import io.github.wufei.yiqi.core.Recurrence
 import io.github.wufei.yiqi.core.Reminds
 import io.github.wufei.yiqi.core.TaskGrouper
 import io.github.wufei.yiqi.db.Tasks
+import io.github.wufei.yiqi.notes.IdeaActions
 import kotlinx.coroutines.delay
 import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.DayOfWeek
@@ -122,6 +123,8 @@ fun TasksPane(
     onSearchChange: (String) -> Unit,
     searchFocus: FocusRequester,
     onEdit: (Long, Long?) -> Unit,
+    onOpenCalendar: () -> Unit = {},
+    onModalStateChange: (Boolean) -> Unit = {},
 ) {
     val db = DesktopApp.db
     val dissolve = LocalDissolveController.current
@@ -133,6 +136,7 @@ fun TasksPane(
     }
     val subCountsByTask = remember(version) {
         db.yiqi.subsQueries.selectAllSubs().executeAsList()
+            .filter { it.deleted == 0L }
             .groupBy { it.task }
             .mapValues { (_, list) -> list.count { it.done != 0L } to list.size }
     }
@@ -145,7 +149,62 @@ fun TasksPane(
     var deletingTask by remember { mutableStateOf<Tasks?>(null) }
     var confirmBatchDelete by remember { mutableStateOf(false) }
     var statusNotice by remember { mutableStateOf("") }
+    var quickText by remember { mutableStateOf("") }
+    var quickDayMode by remember { mutableIntStateOf(0) } // 0 今天 1 明天 2 选日期
     val listState = rememberLazyListState()
+
+    val localModalOpen = showReschedule || showBatchDatePicker ||
+        deletingTask != null || confirmBatchDelete
+    LaunchedEffect(localModalOpen) { onModalStateChange(localModalOpen) }
+    DisposableEffect(Unit) { onDispose { onModalStateChange(false) } }
+
+    fun quickPresetDue(): Long {
+        val nowLocal = local(System.currentTimeMillis())
+        return when (quickDayMode) {
+            1 -> nowLocal.date.plus(DatePeriod(days = 1)).atTime(9, 0)
+                .toInstant(desktopZone).toEpochMilliseconds()
+            else -> {
+                val (h, m) = if (nowLocal.hour < 22) (nowLocal.hour + 1) to 0 else 23 to 30
+                nowLocal.date.atTime(h, m).toInstant(desktopZone).toEpochMilliseconds()
+            }
+        }
+    }
+
+    fun submitQuickTask() {
+        val raw = quickText.trim()
+        val now = System.currentTimeMillis()
+        val parsed = QuickAdd.parse(raw, now, desktopZone)
+        val title = parsed.title.trim().ifBlank { raw }
+        if (quickDayMode == 2) {
+            quickText = ""
+            onEdit(-1L, parsed.due.takeIf { it > 0 })
+            return
+        }
+        if (raw.isEmpty()) return
+        val due = if (parsed.due > 0L) parsed.due else quickPresetDue()
+        val listId = listKey.removePrefix("list:").toLongOrNull()
+            ?.takeIf { id -> lists.any { it._id == id } }
+        val uuid = UUID.randomUUID().toString()
+        db.yiqi.transaction {
+            db.yiqi.tasksQueries.insertOneOff(
+                title,
+                "",
+                parsed.priority.toLong(),
+                0L,
+                now,
+                due,
+                parsed.end,
+                listId,
+                uuid,
+                now,
+            )
+            val id = db.yiqi.tasksQueries.selectTaskIdByUuid(uuid).executeAsOne()
+            Reminds.replace(db, id, listOf(0))
+        }
+        quickText = ""
+        statusNotice = "已加入「${dateHead(due)} ${timeOf(due)}」"
+        DesktopApp.bump()
+    }
 
     LaunchedEffect(statusNotice) {
         if (statusNotice.isNotBlank()) {
@@ -188,7 +247,7 @@ fun TasksPane(
     }
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        Column(Modifier.widthIn(max = 920.dp).fillMaxSize().padding(20.dp)) {
+        Column(Modifier.widthIn(max = 1180.dp).fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text(title, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
                 if (statusNotice.isNotBlank()) {
@@ -209,10 +268,79 @@ fun TasksPane(
                     if (!selectingMode) selectedIds = emptySet()
                 }) { Text(if (selectingMode) "退出多选" else "多选") }
                 Spacer(Modifier.width(4.dp))
-                Button(onClick = { onEdit(-1L, null) }, shape = RoundedCornerShape(12.dp)) {
+                TextButton(onClick = onOpenCalendar) {
+                    Icon(Icons.Filled.DateRange, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("日历")
+                }
+                Spacer(Modifier.width(2.dp))
+                Button(onClick = { onEdit(-1L, null) }, shape = RoundedCornerShape(Pal.radiusCapsule)) {
                     Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("新建待办")
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            // 内联快速添加条：输入回车即建待办，日期胶囊只在文本未包含日期时生效
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(Pal.radiusCapsule))
+                    .background(Pal.cardColor(dark))
+                    .border(1.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.9f), RoundedCornerShape(Pal.radiusCapsule))
+                    .padding(start = 12.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
+            ) {
+                Icon(Icons.Filled.Add, null, Modifier.size(16.dp), tint = Candy.main(DomainKind.TASK))
+                Spacer(Modifier.width(8.dp))
+                androidx.compose.foundation.text.BasicTextField(
+                    value = quickText,
+                    onValueChange = { quickText = it },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    ),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(Candy.main(DomainKind.TASK)),
+                    modifier = Modifier.weight(1f).height(36.dp).onPreviewKeyEvent { ev ->
+                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
+                            submitQuickTask()
+                            true
+                        } else false
+                    },
+                    decorationBox = { inner ->
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (quickText.isEmpty()) {
+                                Text(
+                                    "快速添加：明天下午 3 点开会 !高，回车即建",
+                                    fontSize = 12.5.sp,
+                                    color = MaterialTheme.colorScheme.outline,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            inner()
+                        }
+                    },
+                )
+                listOf(0 to "今天", 1 to "明天", 2 to "选日期…").forEach { (mode, label) ->
+                    QuickDatePill(
+                        label = label,
+                        selected = quickDayMode == mode,
+                        dark = dark,
+                        onClick = {
+                            quickDayMode = mode
+                            if (mode == 2) submitQuickTask()
+                        },
+                    )
+                    Spacer(Modifier.width(4.dp))
+                }
+                Box(
+                    Modifier.size(32.dp).clip(CircleShape).background(Candy.main(DomainKind.TASK))
+                        .clickable { submitQuickTask() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Filled.Check, "添加待办", Modifier.size(17.dp), tint = Color(0xFF083344))
                 }
             }
 
@@ -270,17 +398,16 @@ fun TasksPane(
                                 showReschedule = false
                                 showBatchDatePicker = true
                             })
-                            DropdownMenuItem(text = { Text("清除日期（移入想法）") }, onClick = {
+                            DropdownMenuItem(text = { Text("退回想法") }, onClick = {
                                 showReschedule = false
                                 val now = System.currentTimeMillis()
-                                val count = selectedIds.size
+                                var count = 0
                                 selectedIds.forEach {
-                                    db.yiqi.tasksQueries.setTaskDue(null, null, now, it)
-                                    Reminds.replace(db, it, emptyList())
+                                    if (IdeaActions.returnTaskToIdea(db, it, now) != null) count++
                                 }
                                 selectedIds = emptySet()
                                 selectingMode = false
-                                statusNotice = "已清除日期，${count} 条待办已移入「想法」"
+                                statusNotice = "已退回「想法」($count 条)"
                                 DesktopApp.bump()
                             })
                         }
@@ -337,7 +464,7 @@ fun TasksPane(
                                         selectedIds = if (task._id in selectedIds) selectedIds - task._id else selectedIds + task._id
                                     },
                                     onDelete = { deletingTask = task },
-                                    onClearedDue = { statusNotice = "已清除日期，已移入「想法」" },
+                                    onReturnedToIdea = { statusNotice = "已退回「想法」" },
                                     onEdit = onEdit,
                                 )
                             }
@@ -356,6 +483,7 @@ fun TasksPane(
                             EmptyMascotState(
                                 text = emptyText,
                                 mood = if (listKey == "today" && searchQuery.isBlank()) MascotMood.HAPPY else MascotMood.IDLE,
+                                kind = DomainKind.TASK,
                             )
                         }
                     }
@@ -441,7 +569,7 @@ private fun TaskRow(
     selected: Boolean,
     onToggleSelect: () -> Unit,
     onDelete: () -> Unit,
-    onClearedDue: () -> Unit = {},
+    onReturnedToIdea: () -> Unit = {},
     onEdit: (Long, Long?) -> Unit,
 ) {
     val db = DesktopApp.db
@@ -478,18 +606,11 @@ private fun TaskRow(
         DesktopApp.bump()
     }
 
-    fun setDueDaysFromToday(days: Int?) {
+    fun setDueDaysFromToday(days: Int) {
         val now = System.currentTimeMillis()
-        val newDue = days?.let {
-            local(now).date.plus(DatePeriod(days = it)).atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds()
-        }
+        val newDue = local(now).date.plus(DatePeriod(days = days)).atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds()
         db.yiqi.tasksQueries.setTaskDue(newDue, null, now, t._id)
-        if (newDue != null) {
-            if (Reminds.load(db, t._id).isEmpty()) Reminds.replace(db, t._id, listOf(0))
-        } else {
-            Reminds.replace(db, t._id, emptyList())
-            onClearedDue()
-        }
+        if (Reminds.load(db, t._id).isEmpty()) Reminds.replace(db, t._id, listOf(0))
         DesktopApp.bump()
     }
 
@@ -608,15 +729,6 @@ private fun TaskRow(
                             )
                         }
                     }
-                    if (t.series != null) {
-                        Box(
-                            Modifier.clip(RoundedCornerShape(6.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        ) {
-                            Text("重复", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
                     if (dueLabel.isNotEmpty() && !done) {
                         Text(
                             dueLabel,
@@ -632,13 +744,15 @@ private fun TaskRow(
                     if (!selectingMode) {
                         Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
                             if (hovered || focused || menuOpen) {
-                                IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
-                                    Icon(
-                                        Icons.Filled.Delete,
-                                        "删除",
-                                        modifier = Modifier.size(15.dp),
-                                        tint = MaterialTheme.colorScheme.outline,
-                                    )
+                                DesktopTooltip("删除待办") {
+                                    IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
+                                        Icon(
+                                            Icons.Filled.Delete,
+                                            "删除",
+                                            modifier = Modifier.size(15.dp),
+                                            tint = MaterialTheme.colorScheme.outline,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -652,8 +766,15 @@ private fun TaskRow(
             DesktopMenuDivider()
             DesktopMenuItem("改期到今天 09:00", Icons.Filled.DateRange) { menuOpen = false; setDueDaysFromToday(0) }
             DesktopMenuItem("改期到明天 09:00", Icons.Filled.DateRange) { menuOpen = false; setDueDaysFromToday(1) }
-            if (t.due != null) {
-                DesktopMenuItem("清除日期（移入想法）", Icons.Filled.Close) { menuOpen = false; setDueDaysFromToday(null) }
+            if (!done) {
+                DesktopMenuItem("退回想法", IcIdea) {
+                    menuOpen = false
+                    val now = System.currentTimeMillis()
+                    if (IdeaActions.returnTaskToIdea(db, t._id, now) != null) {
+                        onReturnedToIdea()
+                        DesktopApp.bump()
+                    }
+                }
             }
             DesktopMenuDivider()
             DesktopMenuItem("高优先级", color = Pal.priorityHigh) { menuOpen = false; setPriority(3L) }
@@ -662,6 +783,39 @@ private fun TaskRow(
             DesktopMenuDivider()
             DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.danger) { menuOpen = false; onDelete() }
         }
+    }
+}
+
+@Composable
+private fun QuickDatePill(label: String, selected: Boolean, dark: Boolean, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(Pal.radiusCapsule))
+            .background(
+                if (selected) Candy.soft(DomainKind.TASK, dark)
+                else if (hovered) MaterialTheme.colorScheme.surfaceContainerHigh
+                else Color.Transparent
+            )
+            .border(
+                1.dp,
+                if (selected) Candy.main(DomainKind.TASK).copy(alpha = 0.5f)
+                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f),
+                RoundedCornerShape(Pal.radiusCapsule),
+            )
+            .hoverable(interaction)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+    ) {
+        Text(
+            label,
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) Candy.ink(DomainKind.TASK, dark) else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 

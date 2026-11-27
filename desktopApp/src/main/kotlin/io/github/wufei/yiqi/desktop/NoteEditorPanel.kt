@@ -106,6 +106,7 @@ import io.github.wufei.yiqi.db.Notes
 import io.github.wufei.yiqi.notes.Markdown
 import io.github.wufei.yiqi.notes.MarkdownBody
 import io.github.wufei.yiqi.notes.MarkdownEditorLogic
+import io.github.wufei.yiqi.notes.NoteUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -222,8 +223,9 @@ internal fun NoteEditorPanel(
     var viewMode by remember(noteId) {
         mutableStateOf(if (initialNote != null) NoteViewMode.READ else NoteViewMode.EDIT)
     }
-    var stagedAddedMedia by remember(noteId) { mutableStateOf<List<Triple<String, String, Long>>>(emptyList()) }
+    var stagedAddedMedia by remember(noteId) { mutableStateOf<List<StagedDesktopMedia>>(emptyList()) }
     var stagedDeletedIds by remember(noteId) { mutableStateOf<Set<Long>>(emptySet()) }
+    val audioRecorder = remember(noteId) { WindowsAudioRecorder() }
 
     LaunchedEffect(viewMode) { onViewModeChange(viewMode) }
 
@@ -253,26 +255,32 @@ internal fun NoteEditorPanel(
         bodyFormat != savedFormat ||
         selectedListId != savedListId ||
         stagedAddedMedia.isNotEmpty() ||
-        stagedDeletedIds.isNotEmpty()
+        stagedDeletedIds.isNotEmpty() ||
+        audioRecorder.recording
 
     val canSave = title.isNotBlank() || body.isNotBlank() ||
         persistedAttachments.any { it._id !in stagedDeletedIds } ||
-        stagedAddedMedia.isNotEmpty()
+        stagedAddedMedia.isNotEmpty() ||
+        audioRecorder.recording
 
     fun discardStagedAddedFiles() {
-        stagedAddedMedia.forEach { (path, _, _) ->
-            runCatching { DesktopApp.mediaDir.resolve(path).delete() }
-            WindowsMedia.evictMediaCache(path)
+        audioRecorder.cancel()
+        stagedAddedMedia.forEach { m ->
+            runCatching { DesktopApp.mediaDir.resolve(m.path).delete() }
+            WindowsMedia.evictMediaCache(m.path)
         }
         stagedAddedMedia = emptyList()
     }
 
-    DisposableEffect(noteId) {
+    DisposableEffect(noteId, controller) {
+        NoteDraftRegistry.register(controller)
         onDispose {
+            DesktopAudioPlayer.stop()
             discardStagedAddedFiles()
             onBodyFocusChange(false)
             controller.hasChanges = false
             controller.canSave = false
+            NoteDraftRegistry.unregister(controller)
         }
     }
 
@@ -281,11 +289,11 @@ internal fun NoteEditorPanel(
         runCatching { bodyFocus.requestFocus() }
     }
 
-    fun appendImportedMedia(items: List<Triple<String, String, Long>>, sourceHint: String = "") {
+    fun appendImportedMedia(items: List<StagedDesktopMedia>, sourceHint: String = "") {
         if (items.isEmpty()) return
         if (bodyFormat == Markdown.FORMAT) {
-            val imageRefs = items.filter { it.second.startsWith("image/") }
-                .joinToString("\n") { "![](${Markdown.attachment(it.first)})" }
+            val imageRefs = items.filter { it.mime.startsWith("image/") }
+                .joinToString("\n") { "![](${Markdown.attachment(it.path)})" }
             if (imageRefs.isNotEmpty()) {
                 val res = MarkdownEditorLogic.insertAtCursor(
                     bodyValue.text,
@@ -314,7 +322,7 @@ internal fun NoteEditorPanel(
         } else {
             runCatching { DesktopApp.mediaDir.resolve(att.path).delete() }
             WindowsMedia.evictMediaCache(att.path)
-            stagedAddedMedia = stagedAddedMedia.filterNot { it.first == att.path }
+            stagedAddedMedia = stagedAddedMedia.filterNot { it.path == att.path }
         }
     }
 
@@ -327,10 +335,7 @@ internal fun NoteEditorPanel(
             )
             if (selectedFiles.isNotEmpty()) {
                 val imported = withContext(Dispatchers.IO) {
-                    selectedFiles.filter { it.isFile }.map { f ->
-                        val (name, mime) = DesktopApp.importMediaFile(f)
-                        Triple(name, mime, f.length())
-                    }
+                    selectedFiles.filter { it.isFile }.map { f -> WindowsMedia.importMediaWithMeta(f) }
                 }
                 appendImportedMedia(imported, "已导入 ${imported.size} 个附件（保存后生效）")
             }
@@ -339,11 +344,24 @@ internal fun NoteEditorPanel(
 
     fun pasteMediaFromClipboard() {
         scope.launch(Dispatchers.Swing) {
-            val imported = withContext(Dispatchers.IO) { WindowsMedia.importClipboardMedia() }
+            val imported = withContext(Dispatchers.IO) { WindowsMedia.importClipboardMediaWithMeta() }
             if (imported.isNotEmpty()) {
                 appendImportedMedia(imported, "已粘贴 ${imported.size} 个附件到光标处")
             }
         }
+    }
+
+    fun pasteTextAtCursor(text: String) {
+        if (text.isEmpty()) return
+        applyEditResult(
+            MarkdownEditorLogic.insertAtCursor(
+                bodyValue.text,
+                bodyValue.selection.min,
+                bodyValue.selection.max,
+                text,
+            ),
+        )
+        statusHint = "已粘贴文本"
     }
 
     fun importDroppedFiles(files: List<File>) {
@@ -351,16 +369,28 @@ internal fun NoteEditorPanel(
         if (valid.isEmpty()) return
         scope.launch(Dispatchers.Swing) {
             val imported = withContext(Dispatchers.IO) {
-                valid.map { f ->
-                    val (name, mime) = DesktopApp.importMediaFile(f)
-                    Triple(name, mime, f.length())
-                }
+                valid.map { f -> WindowsMedia.importMediaWithMeta(f) }
             }
             appendImportedMedia(imported, "已拖入 ${imported.size} 个附件")
         }
     }
 
+    fun finishRecordingToStaged() {
+        val take = audioRecorder.stop(save = true)
+        if (take != null) {
+            appendImportedMedia(
+                listOf(StagedDesktopMedia(take.relPath, "audio/wav", take.size, take.durationMs, take.sha256)),
+                "已录制语音 ${WindowsAudio.formatAudioTime(take.durationMs)}（保存后生效）",
+            )
+        } else if (audioRecorder.errorHint.isNotBlank()) {
+            statusHint = audioRecorder.errorHint
+        }
+    }
+
     fun commitSave(closeAfter: Boolean) {
+        if (audioRecorder.recording) {
+            finishRecordingToStaged()
+        }
         if (!canSave) {
             if (closeAfter && !embedded) onClose()
             return
@@ -379,9 +409,13 @@ internal fun NoteEditorPanel(
                 db.yiqi.notesQueries.insertNote(selectedListId, cleanTitle, body, null, now, now, noteUuid, now)
                 createdId = db.yiqi.notesQueries.selectNoteIdByUuid(noteUuid).executeAsOne()
                 db.yiqi.notesQueries.setNoteFormat(bodyFormat, now, createdId)
-                toInsert.forEachIndexed { idx, (path, mime, len) ->
-                    val size = if (len > 0L) len else DesktopApp.mediaDir.resolve(path).takeIf { it.isFile }?.length() ?: 0L
-                    db.yiqi.attachmentsQueries.insertAttachment(createdId, path, mime, size, 0L, idx.toLong())
+                toInsert.forEachIndexed { idx, m ->
+                    val file = DesktopApp.mediaDir.resolve(m.path)
+                    val size = if (m.size > 0L) m.size else file.takeIf { it.isFile }?.length() ?: 0L
+                    val hash = m.sha256.ifBlank { runCatching { NoteUtils.sha256(file) }.getOrDefault("") }
+                    db.yiqi.attachmentsQueries.insertNoteAttachment(
+                        createdId, m.path, m.mime, size, m.duration, idx.toLong(), hash, UUID.randomUUID().toString(), now,
+                    )
                 }
             }
             createdId
@@ -393,12 +427,16 @@ internal fun NoteEditorPanel(
                     db.yiqi.notesQueries.setNoteList(selectedListId, now, targetId)
                 }
                 toDeleteIds.forEach { delId ->
-                    db.yiqi.attachmentsQueries.deleteAttachment(delId)
+                    db.yiqi.attachmentsQueries.softDeleteAttachment(now, now, delId)
                 }
                 val baseSort = (persistedAttachments.maxOfOrNull { it.sort } ?: -1L) + 1L
-                toInsert.forEachIndexed { idx, (path, mime, len) ->
-                    val size = if (len > 0L) len else DesktopApp.mediaDir.resolve(path).takeIf { it.isFile }?.length() ?: 0L
-                    db.yiqi.attachmentsQueries.insertAttachment(targetId, path, mime, size, 0L, baseSort + idx)
+                toInsert.forEachIndexed { idx, m ->
+                    val file = DesktopApp.mediaDir.resolve(m.path)
+                    val size = if (m.size > 0L) m.size else file.takeIf { it.isFile }?.length() ?: 0L
+                    val hash = m.sha256.ifBlank { runCatching { NoteUtils.sha256(file) }.getOrDefault("") }
+                    db.yiqi.attachmentsQueries.insertNoteAttachment(
+                        targetId, m.path, m.mime, size, m.duration, baseSort + idx, hash, UUID.randomUUID().toString(), now,
+                    )
                 }
             }
             targetId
@@ -479,15 +517,18 @@ internal fun NoteEditorPanel(
         persistedAttachments.filterNot { it._id in stagedDeletedIds }
     }
     val stagedAsAttachments = remember(stagedAddedMedia) {
-        stagedAddedMedia.mapIndexed { idx, (path, mime, len) ->
+        stagedAddedMedia.mapIndexed { idx, m ->
             Attachments(
                 _id = -(idx + 1L),
                 note = -1L,
-                path = path,
-                mime = mime,
-                size = if (len > 0L) len else DesktopApp.mediaDir.resolve(path).takeIf { it.isFile }?.length() ?: 0L,
-                duration = 0L,
+                idea = null,
+                path = m.path,
+                mime = m.mime,
+                size = if (m.size > 0L) m.size else DesktopApp.mediaDir.resolve(m.path).takeIf { it.isFile }?.length() ?: 0L,
+                duration = m.duration,
                 sort = idx.toLong(),
+                sha256 = m.sha256,
+                deleted = 0L,
                 uuid = null,
                 updated_at = 0L,
             )
@@ -587,8 +628,20 @@ internal fun NoteEditorPanel(
                             applyEditResult(MarkdownEditorLogic.toggleLinePrefix(bodyValue.text, bodyValue.selection.min, bodyValue.selection.max, MarkdownEditorLogic.LinePrefixKind.HEADING_3))
                             return@onPreviewKeyEvent true
                         }
-                        viewMode != NoteViewMode.READ && ev.key == Key.V && WindowsMedia.hasClipboardMedia() -> {
-                            pasteMediaFromClipboard()
+                        viewMode != NoteViewMode.READ && ev.key == Key.V &&
+                            (WindowsMedia.hasClipboardMedia() || (ev.isShiftPressed && WindowsMedia.hasClipboardText())) -> {
+                            if (ev.isShiftPressed) {
+                                val text = WindowsMedia.readClipboardText()
+                                if (!text.isNullOrEmpty()) {
+                                    pasteTextAtCursor(text)
+                                    return@onPreviewKeyEvent true
+                                }
+                            }
+                            if (WindowsMedia.preferClipboardText()) {
+                                WindowsMedia.readClipboardText()?.let { pasteTextAtCursor(it) }
+                            } else {
+                                pasteMediaFromClipboard()
+                            }
                             return@onPreviewKeyEvent true
                         }
                     }
@@ -1011,8 +1064,16 @@ internal fun NoteEditorPanel(
                     }
                 }
 
-                // 附件导入操作条
+                // 附件导入操作条（聚焦 图片 / 视频 / 录音 三大媒体）
                 if (viewMode != NoteViewMode.READ) {
+                    if (audioRecorder.recording) {
+                        Spacer(Modifier.height(8.dp))
+                        NoteRecordingBanner(
+                            recorder = audioRecorder,
+                            onStopAndAttach = { finishRecordingToStaged() },
+                            onCancel = { audioRecorder.cancel() },
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1025,7 +1086,7 @@ internal fun NoteEditorPanel(
                             },
                             shape = RoundedCornerShape(10.dp),
                         ) {
-                            Icon(Icons.Filled.Add, null, Modifier.size(15.dp))
+                            Icon(IcImage, null, Modifier.size(15.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("图片", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
                         }
@@ -1040,18 +1101,44 @@ internal fun NoteEditorPanel(
                             Text("视频", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
                         }
                         OutlinedButton(
-                            onClick = { pickFiles("选择文件（可多选）", null) },
+                            onClick = {
+                                if (audioRecorder.recording) {
+                                    finishRecordingToStaged()
+                                } else {
+                                    DesktopAudioPlayer.stop()
+                                    if (!audioRecorder.start() && audioRecorder.errorHint.isNotBlank()) {
+                                        statusHint = audioRecorder.errorHint
+                                    }
+                                }
+                            },
                             shape = RoundedCornerShape(10.dp),
                         ) {
-                            Icon(Icons.Filled.Add, null, Modifier.size(15.dp))
+                            Icon(
+                                IcMic,
+                                null,
+                                Modifier.size(15.dp),
+                                tint = if (audioRecorder.recording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                            )
                             Spacer(Modifier.width(4.dp))
-                            Text("文件", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+                            Text(
+                                if (audioRecorder.recording) "停止录音" else "录音",
+                                fontSize = 12.5.sp,
+                                color = if (audioRecorder.recording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
                         Spacer(Modifier.weight(1f))
                         Text(
                             statusHint.ifBlank { "支持拖拽文件到此窗口、Ctrl+V 贴图、Ctrl+S 保存" },
                             fontSize = 11.5.sp,
-                            color = if (statusHint.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                            color = if (audioRecorder.errorHint.isNotBlank() && statusHint == audioRecorder.errorHint) {
+                                MaterialTheme.colorScheme.error
+                            } else if (statusHint.isNotBlank()) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outline
+                            },
                             modifier = Modifier.align(Alignment.CenterVertically),
                         )
                     }

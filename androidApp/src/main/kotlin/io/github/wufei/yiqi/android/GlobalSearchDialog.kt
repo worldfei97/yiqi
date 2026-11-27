@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -43,6 +45,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -57,21 +61,22 @@ import io.github.wufei.yiqi.notes.NoteUtils
 import kotlinx.coroutines.delay
 
 /**
- * 跨「想法（无日期待办 + 未归类记事）/ 待办 / 记事」全局搜索页（与桌面 Ctrl+K 分组口径完全一致）。
+ * 跨「想法 / 待办 / 习惯 / 记事」四域全局搜索页（与桌面端 Ctrl+K 口径一致）。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GlobalSearchDialog(
+    dark: Boolean = false,
     dataVersion: Int,
-    onOpenIdeaTask: (Long) -> Unit,
-    onOpenIdeaNote: (Long) -> Unit,
+    onOpenIdea: (Long) -> Unit,
     onOpenTask: (Long) -> Unit,
+    onOpenHabit: (Long) -> Unit,
     onOpenNote: (Long) -> Unit,
     onClose: () -> Unit,
 ) {
     val app = LocalContext.current.app
     var query by remember { mutableStateOf("") }
-    var scopeFilter by remember { mutableIntStateOf(0) } // 0 全部 1 想法 2 待办 3 记事
+    var scopeFilter by remember { mutableIntStateOf(0) } // 0 全部 1 想法 2 待办 3 习惯 4 记事
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         delay(80)
@@ -84,22 +89,25 @@ fun GlobalSearchDialog(
 
     val showIdeas = scopeFilter == 0 || scopeFilter == 1
     val showTasks = scopeFilter == 0 || scopeFilter == 2
-    val showNotes = scopeFilter == 0 || scopeFilter == 3
+    val showHabits = scopeFilter == 0 || scopeFilter == 3
+    val showNotes = scopeFilter == 0 || scopeFilter == 4
 
     val visibleCount =
-        (if (showIdeas) result.totalIdeas else 0) +
+        (if (showIdeas) result.ideas.size else 0) +
             (if (showTasks) result.tasks.size else 0) +
+            (if (showHabits) result.habits.size else 0) +
             (if (showNotes) result.notes.size else 0)
 
     Dialog(
         onDismissRequest = onClose,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        DialogSystemBars(darkBackground = MaterialTheme.colorScheme.background.luminance() < 0.4f)
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background,
         ) {
-            Column(Modifier.fillMaxSize().statusBarsPadding()) {
+            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth().padding(start = 6.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
@@ -112,7 +120,7 @@ fun GlobalSearchDialog(
                         onValueChange = { query = it },
                         modifier = Modifier.weight(1f).focusRequester(focus),
                         shape = RoundedCornerShape(24.dp),
-                        placeholder = { Text("全局搜索想法、待办、记事…", fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        placeholder = { Text("全局搜索想法、待办、习惯、记事…", fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         singleLine = true,
                         leadingIcon = { Icon(Icons.Filled.Search, null, Modifier.size(18.dp)) },
                         trailingIcon = {
@@ -131,9 +139,10 @@ fun GlobalSearchDialog(
                 ) {
                     listOf(
                         0 to "全部",
-                        1 to "想法${if (result.totalIdeas > 0) " ${result.totalIdeas}" else ""}",
+                        1 to "想法${if (result.ideas.isNotEmpty()) " ${result.ideas.size}" else ""}",
                         2 to "待办${if (result.tasks.isNotEmpty()) " ${result.tasks.size}" else ""}",
-                        3 to "记事${if (result.notes.isNotEmpty()) " ${result.notes.size}" else ""}",
+                        3 to "习惯${if (result.habits.isNotEmpty()) " ${result.habits.size}" else ""}",
+                        4 to "记事${if (result.notes.isNotEmpty()) " ${result.notes.size}" else ""}",
                     ).forEach { (idx, label) ->
                         FilterChip(
                             selected = scopeFilter == idx,
@@ -153,7 +162,7 @@ fun GlobalSearchDialog(
                             YiqiMascot(mood = MascotMood.IDLE, size = 78.dp)
                             Spacer(Modifier.height(10.dp))
                             Text(
-                                "输入关键词同时检索想法、待办与记事",
+                                "输入关键词同时检索想法、待办、习惯与记事",
                                 fontSize = 14.sp,
                                 textAlign = TextAlign.Center,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -182,29 +191,22 @@ fun GlobalSearchDialog(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (showIdeas && result.totalIdeas > 0) {
+                        if (showIdeas && result.ideas.isNotEmpty()) {
                             item(key = "sec-ideas") {
-                                SearchGroupHeader("想法", result.totalIdeas)
+                                SearchGroupHeader("想法", result.ideas.size)
                             }
-                            items(result.ideaTasks.size, key = { "gs-it-${result.ideaTasks[it]._id}" }) { i ->
-                                val t = result.ideaTasks[i]
+                            items(result.ideas.size, key = { "gs-idea-${result.ideas[it]._id}" }) { i ->
+                                val idea = result.ideas[i]
+                                val lines = idea.content.replace("\r\n", "\n").lineSequence()
+                                    .map { it.trim() }.filter { it.isNotEmpty() }.toList()
+                                val headline = lines.firstOrNull().orEmpty().ifBlank { "（附件想法）" }
+                                val snippet = lines.drop(1).firstOrNull().orEmpty()
                                 SearchResultCard(
                                     leading = { Icon(IcIdea, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary) },
-                                    title = t.title,
-                                    subtitle = t.note.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty(),
-                                    trailing = if (t.priority >= 2L) (if (t.priority == 3L) "高" else "中") else "",
-                                    onClick = { onClose(); onOpenIdeaTask(t._id) },
-                                )
-                            }
-                            items(result.ideaNotes.size, key = { "gs-in-${result.ideaNotes[it]._id}" }) { i ->
-                                val n = result.ideaNotes[i]
-                                val preview = n.title.ifBlank { n.body }.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().ifBlank { "（附件想法）" }
-                                SearchResultCard(
-                                    leading = { Icon(IcIdea, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary) },
-                                    title = preview,
-                                    subtitle = "",
-                                    trailing = Ui.dateHead(n.created),
-                                    onClick = { onClose(); onOpenIdeaNote(n._id) },
+                                    title = headline,
+                                    subtitle = snippet,
+                                    trailing = Ui.dateHead(idea.created),
+                                    onClick = { onClose(); onOpenIdea(idea._id) },
                                 )
                             }
                         }
@@ -222,6 +224,27 @@ fun GlobalSearchDialog(
                                     trailing = t.due?.let { Ui.dueTag(it) } ?: if (t.done != 0L) "已完成" else "",
                                     strikeTitle = t.done != 0L,
                                     onClick = { onClose(); onOpenTask(t._id) },
+                                )
+                            }
+                        }
+
+                        if (showHabits && result.habits.isNotEmpty()) {
+                            item(key = "sec-habits") {
+                                SearchGroupHeader("习惯", result.habits.size)
+                            }
+                            items(result.habits.size, key = { "gs-h-${result.habits[it]._id}" }) { i ->
+                                val h = result.habits[i]
+                                val habitColor = Pal.paint(Color(h.color.toInt()), dark)
+                                val freq = HabitCheckIn.freqSummary(h)
+                                val subtitle = listOf(freq, h.description.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty())
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(" · ")
+                                SearchResultCard(
+                                    leading = { Icon(listIcon(h.icon), null, Modifier.size(18.dp), tint = habitColor) },
+                                    title = h.title,
+                                    subtitle = subtitle,
+                                    trailing = if (h.archived != 0L) "已归档" else HabitCheckIn.periodLabel(h.period_tag),
+                                    onClick = { onClose(); onOpenHabit(h._id) },
                                 )
                             }
                         }

@@ -1,0 +1,1331 @@
+package io.github.wufei.yiqi.sync
+
+import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlCursor
+import app.cash.sqldelight.db.SqlPreparedStatement
+import io.github.wufei.yiqi.backup.Backup
+import io.github.wufei.yiqi.db.Db
+import io.github.wufei.yiqi.db.SchemaMigrations
+import io.github.wufei.yiqi.notes.NoteUtils
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+/**
+ * 自托管账号同步引擎（阶段 H）。
+ *
+ * - 账号：邮箱 + 密码注册/登录，短效 access_token + 设备绑定 refresh_token 自动续期；
+ * - 增量：`server_seq` 单调游标拉取 + 客户端 `updated_at` LWW 合并；
+ * - 媒体：附件 SHA-256 内容寻址，批量 `exists` 后流式上传，缺失文件后台下载并校验哈希；
+ * - 逃生：首次同步前自动导出一份 `pre-sync-*.zip` 本地完整备份。
+ *
+ * 引擎只操作本地 SQLDelight 库与 `media/` 目录，平台层负责提供目录与设备标识。
+ */
+class SyncEngine(
+    private val db: Db,
+    private val mediaDir: File,
+    private val stateDir: File,
+    private val deviceId: String,
+    private val deviceName: String,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    private val sessionFile = File(stateDir, "sync-session.json")
+    private val stateFile = File(stateDir, "sync-state.json")
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        prettyPrint = true
+    }
+
+    @Volatile
+    private var session: SyncSession? = loadSessionFile()
+
+    @Volatile
+    private var state: SyncState = loadStateFile()
+
+    /** 当前登录会话；未登录返回 null（本地数据始终可用）。 */
+    @Synchronized
+    fun currentSession(): SyncSession? = session
+
+    @Synchronized
+    fun currentState(): SyncState = state
+
+    // ---------------------------------------------------------------------
+    // 账号与认证
+    // ---------------------------------------------------------------------
+
+    @Synchronized
+    fun register(serverUrl: String, email: String, password: String): SyncSession =
+        authRequest(serverUrl, "/api/v1/auth/register", email, password)
+
+    @Synchronized
+    fun login(serverUrl: String, email: String, password: String): SyncSession =
+        authRequest(serverUrl, "/api/v1/auth/login", email, password)
+
+    private fun authRequest(serverUrl: String, path: String, email: String, password: String): SyncSession {
+        val base = normalizeBaseUrl(serverUrl)
+        val body = buildJsonObject {
+            put("email", email.trim())
+            put("password", password)
+            put("device_id", deviceId)
+            put("device_name", deviceName)
+        }
+        val resp = request(base, null, "POST", path, body, authorized = false)
+        val obj = ensureOk(resp)
+        val newSession = SyncSession(
+            serverUrl = base,
+            accountId = obj.string("account_id", ""),
+            email = obj.string("email", email.trim()),
+            deviceId = deviceId,
+            deviceName = deviceName,
+            accessToken = obj.string("access_token", ""),
+            refreshToken = obj.string("refresh_token", ""),
+            expiresAt = obj.long("expires_at", 0L),
+        )
+        if (newSession.accessToken.isEmpty() || newSession.refreshToken.isEmpty()) {
+            throw SyncException(resp.status, "auth_error", "服务器未返回有效令牌")
+        }
+        val previousAccount = session?.accountId
+        session = newSession
+        saveSessionFile(newSession)
+        if (!previousAccount.isNullOrBlank() && previousAccount != newSession.accountId) {
+            // 切换账号：游标与已推送修订属于旧账号，必须重置；本地数据保留并参与首次合并
+            state = SyncState()
+            saveStateFile(state)
+        }
+        return newSession
+    }
+
+    /** 退出登录：清除令牌但保留本地数据（重新登录会重新合并，不丢本地内容）。 */
+    @Synchronized
+    fun logout() {
+        session = null
+        if (sessionFile.isFile) sessionFile.delete()
+        // 游标与已推送修订都属于账号会话，退出后重置；本地 SQLite 与 media 原样保留
+        state = SyncState()
+        saveStateFile(state)
+    }
+
+    /** 刷新 access_token（refresh_token 轮换）；失败时保留本地数据并抛出异常。 */
+    @Synchronized
+    fun refreshSession(): SyncSession {
+        val current = session ?: throw SyncException(401, "not_logged_in", "尚未登录")
+        val resp = request(
+            current.serverUrl,
+            current,
+            "POST",
+            "/api/v1/auth/refresh",
+            buildJsonObject {
+                put("refresh_token", current.refreshToken)
+                put("device_id", current.deviceId)
+            },
+            authorized = false,
+        )
+        val obj = ensureOk(resp)
+        val updated = current.copy(
+            accessToken = obj.string("access_token", current.accessToken),
+            refreshToken = obj.string("refresh_token", current.refreshToken),
+            expiresAt = obj.long("expires_at", current.expiresAt),
+        )
+        session = updated
+        saveSessionFile(updated)
+        return updated
+    }
+
+    private fun ensureFreshToken(): SyncSession {
+        val current = session ?: throw SyncException(401, "not_logged_in", "请先登录账号")
+        if (current.expiresAt > 0 && current.expiresAt - clock() < 60_000L) {
+            return runCatching { refreshSession() }.getOrElse { current }
+        }
+        return current
+    }
+
+    @Synchronized
+    fun listDevices(): List<SyncDevice> {
+        val current = ensureFreshToken()
+        val obj = ensureOk(request(current.serverUrl, current, "GET", "/api/v1/auth/devices"))
+        return obj.array("devices").mapNotNull { el ->
+            val d = el as? JsonObject ?: return@mapNotNull null
+            SyncDevice(
+                deviceId = d.string("device_id", ""),
+                deviceName = d.string("device_name", ""),
+                lastSyncAt = d.long("last_sync_at", 0L),
+                current = d.bool("current", false),
+            )
+        }
+    }
+
+    @Synchronized
+    fun revokeDevice(targetDeviceId: String) {
+        val current = ensureFreshToken()
+        val encoded = URLEncoder.encode(targetDeviceId, StandardCharsets.UTF_8).replace("+", "%20")
+        ensureOk(request(current.serverUrl, current, "DELETE", "/api/v1/auth/devices/$encoded"))
+        if (targetDeviceId == current.deviceId) {
+            session = null
+            if (sessionFile.isFile) sessionFile.delete()
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 增量同步
+    // ---------------------------------------------------------------------
+
+    /**
+     * 执行一次完整同步：Pull -> Push -> 媒体上下行。
+     *
+     * 首次同步（本地已有数据）会在 [preSyncBackupDir] 生成 `pre-sync-*.zip`，
+     * 保证任何云端合并前都有可回滚的本地完整副本。
+     */
+    @Synchronized
+    fun syncNow(preSyncBackupDir: File? = null, includeMedia: Boolean = true): SyncResult {
+        val current = ensureFreshToken()
+        val now = clock()
+        SchemaMigrations.backfillUuids(db, now)
+        refreshAttachmentHashes(now)
+
+        var preSyncBackup: String? = null
+        if (state.lastSyncAt == 0L && hasLocalData()) {
+            preSyncBackup = runCatching { createPreSyncBackup(preSyncBackupDir ?: stateDir, now) }.getOrNull()
+        }
+
+        val appliedKeys = HashSet<String>()
+        var pulled = 0
+        var rejectedApplied = 0
+        val pendingDeferred = state.deferred
+
+        // Step 1 · Pull：按 server_seq 翻页拉全，再与上次挂起变更合并后统一落库（父表优先）
+        var since = state.lastPulledSeq
+        val collected = ArrayList<SyncChange>()
+        while (true) {
+            val obj = ensureOk(
+                request(
+                    current.serverUrl,
+                    current,
+                    "GET",
+                    "/api/v1/sync/pull?since_seq=$since&limit=500",
+                ),
+            )
+            val changes = obj.array("changes")
+            for (el in changes) {
+                val o = el as? JsonObject ?: continue
+                collected += SyncChange(
+                    table = o.string("table", ""),
+                    serverSeq = o.long("server_seq", 0L),
+                    uuid = o.string("uuid", ""),
+                    updatedAt = o.long("updated_at", 0L),
+                    deleted = o.long("deleted", 0L),
+                    data = o["data"] as? JsonObject ?: JsonObject(emptyMap()),
+                )
+            }
+            since = obj.long("latest_seq", since)
+            state = state.copy(lastPulledSeq = since)
+            if (!obj.bool("has_more", false)) break
+        }
+
+        val mergedIncoming = LinkedHashMap<String, SyncChange>(pendingDeferred.size + collected.size)
+        for (ch in pendingDeferred) {
+            val key = "${ch.table}:${ch.uuid}"
+            val prev = mergedIncoming[key]
+            if (prev == null || ch.updatedAt >= prev.updatedAt) {
+                mergedIncoming[key] = ch
+            }
+        }
+        for (ch in collected) {
+            val key = "${ch.table}:${ch.uuid}"
+            val prev = mergedIncoming[key]
+            if (prev == null || ch.updatedAt >= prev.updatedAt) {
+                mergedIncoming[key] = ch
+            }
+        }
+        val (applyResult, deferred) = applyAll(mergedIncoming.values.toList(), appliedKeys)
+        pulled = applyResult
+        state = state.copy(deferred = deferred)
+        saveStateFile(state)
+
+        // Step 2 · Push：按「每行已同步修订号」增量推送，避免整库回推与时钟漂移影响
+        val localChanges = collectLocalChanges()
+            .filter { it.updatedAt > (state.pushed["${it.table}:${it.uuid}"] ?: Long.MIN_VALUE) && "${it.table}:${it.uuid}" !in appliedKeys }
+        var pushed = 0
+        var rejected = 0
+        for (batch in localChanges.chunked(PUSH_BATCH)) {
+            val batchRevisions = batch.associate { "${it.table}:${it.uuid}" to it.updatedAt }
+            val payload = buildJsonObject {
+                put("device_id", current.deviceId)
+                put("changes", buildJsonArray { batch.forEach { add(it.toJson()) } })
+            }
+            val obj = ensureOk(request(current.serverUrl, current, "POST", "/api/v1/sync/push", payload))
+            val accepted = obj.array("accepted")
+            val updatedPushed = state.pushed.toMutableMap()
+            for (el in accepted) {
+                val a = el as? JsonObject ?: continue
+                val key = "${a.string("table", "")}:${a.string("uuid", "")}"
+                val rev = batchRevisions[key] ?: 0L
+                updatedPushed[key] = maxOf(updatedPushed[key] ?: Long.MIN_VALUE, rev)
+                if (a.string("table", "") == "habit_logs") {
+                    val canonical = a.string("canonical_uuid", "")
+                    if (canonical.isNotEmpty()) {
+                        mergeHabitLogCanonical(a.string("uuid", ""), canonical)
+                        updatedPushed["habit_logs:$canonical"] = maxOf(updatedPushed["habit_logs:$canonical"] ?: Long.MIN_VALUE, rev)
+                    }
+                }
+                pushed++
+            }
+            for (el in obj.array("rejected")) {
+                val r = el as? JsonObject ?: continue
+                val change = SyncChange(
+                    table = r.string("table", ""),
+                    serverSeq = r.long("server_seq", 0L),
+                    uuid = r.string("uuid", ""),
+                    updatedAt = r.long("updated_at", 0L),
+                    deleted = r.long("deleted", 0L),
+                    data = r["data"] as? JsonObject ?: JsonObject(emptyMap()),
+                )
+                if (applyRemote(change) != ApplyOutcome.DEFERRED) {
+                    appliedKeys += "${change.table}:${change.uuid}"
+                    rejectedApplied++
+                }
+                val key = "${change.table}:${change.uuid}"
+                updatedPushed[key] = maxOf(updatedPushed[key] ?: Long.MIN_VALUE, change.updatedAt)
+                rejected++
+            }
+            state = state.copy(pushed = updatedPushed)
+        }
+
+        // Step 3 · 媒体（非阻塞语义：调用方应在后台线程运行整个 syncNow）
+        var uploaded = 0
+        var downloaded = 0
+        if (includeMedia) {
+            val media = syncMedia(current)
+            uploaded = media.first
+            downloaded = media.second
+        }
+
+        state = state.copy(
+            lastSyncAt = clock(),
+            lastSyncResult = "拉取 $pulled · 推送 $pushed · 媒体 ↑$uploaded ↓$downloaded",
+        )
+        saveStateFile(state)
+        return SyncResult(
+            pulled = pulled,
+            pushed = pushed,
+            rejected = rejected + rejectedApplied,
+            uploadedMedia = uploaded,
+            downloadedMedia = downloaded,
+            preSyncBackup = preSyncBackup,
+            lastSeq = state.lastPulledSeq,
+            syncedAt = state.lastSyncAt,
+            deferred = state.deferred.size,
+            lastSyncResult = state.lastSyncResult,
+        )
+    }
+
+    /** 后台队列重试：仅处理上次未完成的媒体传输（离线恢复后调用）。 */
+    @Synchronized
+    fun flushPendingMedia(): Pair<Int, Int> {
+        val current = ensureFreshToken()
+        return syncMedia(current)
+    }
+
+    private fun applyAll(changes: List<SyncChange>, appliedKeys: MutableSet<String>): Pair<Int, List<SyncChange>> {
+        var applied = 0
+        val deferred = ArrayList<SyncChange>()
+        val ordered = changes.sortedWith(compareBy({ TABLE_PRIORITY[it.table] ?: 99 }, { it.serverSeq }))
+        for (change in ordered) {
+            when (applyRemote(change)) {
+                ApplyOutcome.APPLIED -> {
+                    applied++
+                    val key = "${change.table}:${change.uuid}"
+                    val local = localMeta(change.table, change.uuid)
+                    // 远端行已按 LWW 落库时不再回推；若本地合并后时间戳更新（如打卡 MAX 合并），则留给本轮 Push
+                    if (local == null || local.first <= change.updatedAt) {
+                        appliedKeys += key
+                    }
+                    val rev = state.pushed[key] ?: Long.MIN_VALUE
+                    if (change.updatedAt > rev) {
+                        state = state.copy(pushed = state.pushed + (key to change.updatedAt))
+                    }
+                }
+                ApplyOutcome.STALE -> Unit
+                ApplyOutcome.DEFERRED -> deferred += change
+            }
+        }
+        return applied to deferred
+    }
+
+    // ---------------------------------------------------------------------
+    // 远端变更落库（LWW）
+    // ---------------------------------------------------------------------
+
+    private enum class ApplyOutcome { APPLIED, STALE, DEFERRED }
+
+    private fun applyRemote(change: SyncChange): ApplyOutcome {
+        if (change.uuid.isBlank()) return ApplyOutcome.APPLIED
+        return when (change.table) {
+            "lists" -> applyLists(change)
+            "ideas" -> applyIdeas(change)
+            "tasks" -> applyTasks(change)
+            "habits" -> applyHabits(change)
+            "notes" -> applyNotes(change)
+            "reminders" -> applyReminders(change)
+            "subs" -> applySubs(change)
+            "habit_logs" -> applyHabitLogs(change)
+            "attachments" -> applyAttachments(change)
+            else -> ApplyOutcome.APPLIED
+        }
+    }
+
+    private fun localMeta(table: String, uuid: String): Pair<Long, Long>? = readAll(
+        "SELECT updated_at, deleted FROM $table WHERE uuid = ? LIMIT 1",
+        1,
+        { bindString(0, uuid) },
+    ) { cursor -> (cursor.getLong(0) ?: 0L) to (cursor.getLong(1) ?: 0L) }.firstOrNull()
+
+    private fun shouldApply(table: String, change: SyncChange, allowEqual: Boolean = true): Boolean {
+        val meta = localMeta(table, change.uuid) ?: return true
+        return if (allowEqual) change.updatedAt >= meta.first else change.updatedAt > meta.first
+    }
+
+    private fun shouldApplyAliased(table: String, uuid: String, updatedAt: Long, deleted: Long): Boolean {
+        val meta = localMeta(table, uuid) ?: return true
+        return updatedAt >= meta.first
+    }
+
+    private fun applyLists(c: SyncChange): ApplyOutcome {
+        if (!shouldApply("lists", c)) return ApplyOutcome.STALE
+        val d = c.data
+        val values = listOf(
+            d.text("name"), d.long("color", 0L), d.long("icon", 0L), d.text("grp"),
+            d.long("sort", 0L), d.long("pin", 0L), d.long("default_kind", 0L),
+        )
+        val existing = idOf("lists", c.uuid)
+        if (existing == null) {
+            exec(
+                "INSERT INTO lists (name, color, icon, grp, sort, pin, default_kind, uuid, deleted, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                10,
+            ) {
+                bindString(0, values[0] as String); bindLong(1, values[1] as Long); bindLong(2, values[2] as Long)
+                bindString(3, values[3] as String); bindLong(4, values[4] as Long); bindLong(5, values[5] as Long)
+                bindLong(6, values[6] as Long); bindString(7, c.uuid); bindLong(8, c.deleted); bindLong(9, c.updatedAt)
+            }
+        } else {
+            exec(
+                "UPDATE lists SET name=?, color=?, icon=?, grp=?, sort=?, pin=?, default_kind=?, deleted=?, updated_at=? WHERE _id=?",
+                10,
+            ) {
+                bindString(0, values[0] as String); bindLong(1, values[1] as Long); bindLong(2, values[2] as Long)
+                bindString(3, values[3] as String); bindLong(4, values[4] as Long); bindLong(5, values[5] as Long)
+                bindLong(6, values[6] as Long); bindLong(7, c.deleted); bindLong(8, c.updatedAt); bindLong(9, existing)
+            }
+            if (c.deleted > 0L && c.uuid != SchemaMigrations.UNFILED_LIST_UUID) {
+                val hasAliveNotes = readAll(
+                    "SELECT 1 FROM notes WHERE list_id = ? AND deleted = 0 LIMIT 1",
+                    1,
+                    { bindLong(0, existing) },
+                ) { 1 }.isNotEmpty()
+                if (hasAliveNotes) {
+                    val moveAt = maxOf(clock(), c.updatedAt)
+                    val unfiledId = ensureUnfiledListId(moveAt)
+                    exec(
+                        "UPDATE notes SET list_id = ?, updated_at = MAX(?, updated_at + 1) WHERE list_id = ? AND deleted = 0",
+                        3,
+                    ) {
+                        bindLong(0, unfiledId)
+                        bindLong(1, moveAt)
+                        bindLong(2, existing)
+                    }
+                }
+                val hasAliveTasks = readAll(
+                    "SELECT 1 FROM tasks WHERE list_id = ? AND deleted = 0 LIMIT 1",
+                    1,
+                    { bindLong(0, existing) },
+                ) { 1 }.isNotEmpty()
+                if (hasAliveTasks) {
+                    val moveAt = maxOf(clock(), c.updatedAt)
+                    exec(
+                        "UPDATE tasks SET list_id = NULL, updated_at = MAX(?, updated_at + 1) WHERE list_id = ? AND deleted = 0",
+                        2,
+                    ) {
+                        bindLong(0, moveAt)
+                        bindLong(1, existing)
+                    }
+                }
+            }
+        }
+        return ApplyOutcome.APPLIED
+    }
+
+    private fun applyIdeas(c: SyncChange): ApplyOutcome {
+        if (!shouldApply("ideas", c)) return ApplyOutcome.STALE
+        val content = c.data.text("content")
+        val created = c.data.long("created", c.updatedAt)
+        val existing = idOf("ideas", c.uuid)
+        if (existing == null) {
+            exec("INSERT INTO ideas (content, created, uuid, deleted, updated_at) VALUES (?,?,?,?,?)", 5) {
+                bindString(0, content); bindLong(1, created); bindString(2, c.uuid)
+                bindLong(3, c.deleted); bindLong(4, c.updatedAt)
+            }
+        } else {
+            exec("UPDATE ideas SET content=?, created=?, deleted=?, updated_at=? WHERE _id=?", 5) {
+                bindString(0, content); bindLong(1, created); bindLong(2, c.deleted)
+                bindLong(3, c.updatedAt); bindLong(4, existing)
+            }
+        }
+        return ApplyOutcome.APPLIED
+    }
+
+    private fun applyTasks(c: SyncChange): ApplyOutcome {
+        if (!shouldApply("tasks", c)) return ApplyOutcome.STALE
+        val d = c.data
+        val listId = d.textOrNull("list_uuid")?.let { activeListId(it) }
+        val existing = idOf("tasks", c.uuid)
+        if (existing == null) {
+            exec(
+                "INSERT INTO tasks (title, done, created, due, \"end\", note, priority, completed, list_id, remind, private, uuid, deleted, updated_at) " +
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                14,
+            ) {
+                bindString(0, d.text("title")); bindLong(1, d.long("done", 0L)); bindLong(2, d.long("created", c.updatedAt))
+                bindLong(3, d.longOrNull("due")); bindLong(4, d.longOrNull("end"))
+                bindString(5, d.text("note")); bindLong(6, d.long("priority", 0L))
+                bindLong(7, d.longOrNull("completed")); bindLong(8, listId)
+                bindLong(9, d.longOrNull("remind")); bindLong(10, d.long("private", 0L))
+                bindString(11, c.uuid); bindLong(12, c.deleted); bindLong(13, c.updatedAt)
+            }
+        } else {
+            exec(
+                "UPDATE tasks SET title=?, done=?, created=?, due=?, \"end\"=?, note=?, priority=?, completed=?, list_id=?, remind=?, private=?, deleted=?, updated_at=? WHERE _id=?",
+                14,
+            ) {
+                bindString(0, d.text("title")); bindLong(1, d.long("done", 0L)); bindLong(2, d.long("created", c.updatedAt))
+                bindLong(3, d.longOrNull("due")); bindLong(4, d.longOrNull("end"))
+                bindString(5, d.text("note")); bindLong(6, d.long("priority", 0L))
+                bindLong(7, d.longOrNull("completed")); bindLong(8, listId)
+                bindLong(9, d.longOrNull("remind")); bindLong(10, d.long("private", 0L))
+                bindLong(11, c.deleted); bindLong(12, c.updatedAt); bindLong(13, existing)
+            }
+        }
+        return ApplyOutcome.APPLIED
+    }
+
+    private fun applyHabits(c: SyncChange): ApplyOutcome {
+        if (!shouldApply("habits", c)) return ApplyOutcome.STALE
+        val d = c.data
+        val existing = idOf("habits", c.uuid)
+        if (existing == null) {
+            exec(
+                "INSERT INTO habits (title, description, icon, color, period_tag, freq_type, freq_value, target_count, unit, " +
+                    "remind_time, start_date, archived, sort, created, uuid, deleted, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                17,
+            ) {
+                bindString(0, d.text("title")); bindString(1, d.text("description")); bindLong(2, d.long("icon", 0L))
+                bindLong(3, d.long("color", 0L)); bindLong(4, d.long("period_tag", 0L)); bindLong(5, d.long("freq_type", 1L))
+                bindLong(6, d.long("freq_value", 1L)); bindLong(7, d.long("target_count", 1L)); bindString(8, d.text("unit", "次"))
+                bindLong(9, d.longOrNull("remind_time")); bindLong(10, d.long("start_date", 0L))
+                bindLong(11, d.long("archived", 0L)); bindLong(12, d.long("sort", 0L)); bindLong(13, d.long("created", c.updatedAt))
+                bindString(14, c.uuid); bindLong(15, c.deleted); bindLong(16, c.updatedAt)
+            }
+        } else {
+            exec(
+                "UPDATE habits SET title=?, description=?, icon=?, color=?, period_tag=?, freq_type=?, freq_value=?, target_count=?, " +
+                    "unit=?, remind_time=?, start_date=?, archived=?, sort=?, created=?, deleted=?, updated_at=? WHERE _id=?",
+                17,
+            ) {
+                bindString(0, d.text("title")); bindString(1, d.text("description")); bindLong(2, d.long("icon", 0L))
+                bindLong(3, d.long("color", 0L)); bindLong(4, d.long("period_tag", 0L)); bindLong(5, d.long("freq_type", 1L))
+                bindLong(6, d.long("freq_value", 1L)); bindLong(7, d.long("target_count", 1L)); bindString(8, d.text("unit", "次"))
+                bindLong(9, d.longOrNull("remind_time")); bindLong(10, d.long("start_date", 0L))
+                bindLong(11, d.long("archived", 0L)); bindLong(12, d.long("sort", 0L)); bindLong(13, d.long("created", c.updatedAt))
+                bindLong(14, c.deleted); bindLong(15, c.updatedAt); bindLong(16, existing)
+            }
+        }
+        return ApplyOutcome.APPLIED
+    }
+
+    private fun applyNotes(c: SyncChange): ApplyOutcome {
+        if (!shouldApply("notes", c)) return ApplyOutcome.STALE
+        val d = c.data
+        val listUuid = d.textOrNull("list_uuid")
+        val listId = listUuid?.let { activeListId(it) }
+            ?: ensureUnfiledListId(maxOf(clock(), c.updatedAt))
+        val existing = idOf("notes", c.uuid)
+        if (existing == null) {
+            exec(
+                "INSERT INTO notes (list_id, title, body, url, created, updated, body_format, pin, uuid, deleted, updated_at) " +
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                11,
+            ) {
+                bindLong(0, listId)
+                bindString(1, d.text("title")); bindString(2, d.text("body"))
+                bindString(3, d.textOrNull("url")); bindLong(4, d.long("created", c.updatedAt))
+                bindLong(5, d.long("updated", c.updatedAt)); bindString(6, d.text("body_format", "plain"))
+                bindLong(7, d.long("pin", 0L)); bindString(8, c.uuid); bindLong(9, c.deleted); bindLong(10, c.updatedAt)
+            }
+        } else {
+            exec(
+                "UPDATE notes SET list_id=?, title=?, body=?, url=?, created=?, updated=?, body_format=?, pin=?, deleted=?, updated_at=? WHERE _id=?",
+                11,
+            ) {
+                bindLong(0, listId)
+                bindString(1, d.text("title")); bindString(2, d.text("body"))
+                bindString(3, d.textOrNull("url")); bindLong(4, d.long("created", c.updatedAt))
+                bindLong(5, d.long("updated", c.updatedAt)); bindString(6, d.text("body_format", "plain"))
+                bindLong(7, d.long("pin", 0L)); bindLong(8, c.deleted); bindLong(9, c.updatedAt); bindLong(10, existing)
+            }
+        }
+        return ApplyOutcome.APPLIED
+    }
+
+    private fun applyReminders(c: SyncChange): ApplyOutcome {
+        val taskUuid = c.data.text("task_uuid")
+        val taskId = idOf("tasks", taskUuid) ?: return ApplyOutcome.DEFERRED
+        if (!shouldApply("reminders", c)) return ApplyOutcome.STALE
+        val minutes = c.data.long("minutes", 0L)
+        val snooze = c.data.longOrNull("snooze")
+        val existing = idOf("reminders", c.uuid)
+        if (existing == null) {
+            exec("INSERT INTO reminders (task, minutes, snooze, uuid, deleted, updated_at) VALUES (?,?,?,?,?,?)", 6) {
+                bindLong(0, taskId); bindLong(1, minutes); bindLong(2, snooze)
+                bindString(3, c.uuid); bindLong(4, c.deleted); bindLong(5, c.updatedAt)
+            }
+        } else {
+            exec("UPDATE reminders SET task=?, minutes=?, snooze=?, deleted=?, updated_at=? WHERE _id=?", 6) {
+                bindLong(0, taskId); bindLong(1, minutes); bindLong(2, snooze)
+                bindLong(3, c.deleted); bindLong(4, c.updatedAt); bindLong(5, existing)
+            }
+        }
+        return ApplyOutcome.APPLIED
+    }
+
+    private fun applySubs(c: SyncChange): ApplyOutcome {
+        val taskUuid = c.data.text("task_uuid")
+        val taskId = idOf("tasks", taskUuid) ?: return ApplyOutcome.DEFERRED
+        if (!shouldApply("subs", c)) return ApplyOutcome.STALE
+        val existing = idOf("subs", c.uuid)
+        if (existing == null) {
+            exec("INSERT INTO subs (task, title, done, sort, uuid, deleted, updated_at) VALUES (?,?,?,?,?,?,?)", 7) {
+                bindLong(0, taskId); bindString(1, c.data.text("title")); bindLong(2, c.data.long("done", 0L))
+                bindLong(3, c.data.long("sort", 0L)); bindString(4, c.uuid); bindLong(5, c.deleted); bindLong(6, c.updatedAt)
+            }
+        } else {
+            exec("UPDATE subs SET task=?, title=?, done=?, sort=?, deleted=?, updated_at=? WHERE _id=?", 7) {
+                bindLong(0, taskId); bindString(1, c.data.text("title")); bindLong(2, c.data.long("done", 0L))
+                bindLong(3, c.data.long("sort", 0L)); bindLong(4, c.deleted); bindLong(5, c.updatedAt); bindLong(6, existing)
+            }
+        }
+        return ApplyOutcome.APPLIED
+    }
+
+    private fun applyHabitLogs(c: SyncChange): ApplyOutcome {
+        val habitUuid = c.data.text("habit_uuid")
+        val habitId = idOf("habits", habitUuid) ?: return ApplyOutcome.DEFERRED
+        val logDate = c.data.long("log_date", 0L)
+        val remoteCount = c.data.long("count", 0L)
+        val memo = c.data.text("memo")
+        val created = c.data.long("created", c.updatedAt)
+
+        // 先按 uuid 找，再按业务唯一键 (habit, log_date) 找（不同设备同日生成的 uuid 不同）
+        var existingRow = readAll(
+            "SELECT _id, uuid, updated_at, count, deleted FROM habit_logs WHERE uuid = ? LIMIT 1",
+            1,
+            { bindString(0, c.uuid) },
+        ) { cursor -> HabitLogMeta(cursor.getLong(0) ?: 0L, cursor.getString(1) ?: "", cursor.getLong(2) ?: 0L, cursor.getLong(3) ?: 0L, cursor.getLong(4) ?: 0L) }
+            .firstOrNull()
+        if (existingRow == null) {
+            existingRow = readAll(
+                "SELECT _id, uuid, updated_at, count, deleted FROM habit_logs WHERE habit = ? AND log_date = ? LIMIT 1",
+                2,
+                { bindLong(0, habitId); bindLong(1, logDate) },
+            ) { cursor -> HabitLogMeta(cursor.getLong(0) ?: 0L, cursor.getString(1) ?: "", cursor.getLong(2) ?: 0L, cursor.getLong(3) ?: 0L, cursor.getLong(4) ?: 0L) }
+                .firstOrNull()
+        }
+        if (existingRow == null) {
+            exec("INSERT INTO habit_logs (habit, habit_uuid, log_date, count, memo, created, uuid, deleted, updated_at) VALUES (?,?,?,?,?,?,?,?,?)", 9) {
+                bindLong(0, habitId); bindString(1, habitUuid); bindLong(2, logDate); bindLong(3, remoteCount)
+                bindString(4, memo); bindLong(5, created); bindString(6, c.uuid); bindLong(7, c.deleted); bindLong(8, c.updatedAt)
+            }
+            return ApplyOutcome.APPLIED
+        }
+
+        val delta = c.updatedAt - existingRow.updatedAt
+        val takeRemote = delta >= 0L
+        if (!takeRemote) return ApplyOutcome.STALE
+        // 同一自然日并发打卡：取 MAX(count) 防漏计次；本地计数更大时抬高时间戳以便本轮回推
+        val mergedCount = if (delta == 0L) maxOf(remoteCount, existingRow.count) else remoteCount
+        val finalUpdatedAt = if (delta == 0L && mergedCount > remoteCount) c.updatedAt + 1L else c.updatedAt
+        exec("UPDATE habit_logs SET habit=?, habit_uuid=?, log_date=?, count=?, memo=?, created=?, uuid=?, deleted=?, updated_at=? WHERE _id=?", 10) {
+            bindLong(0, habitId); bindString(1, habitUuid); bindLong(2, logDate); bindLong(3, mergedCount)
+            bindString(4, memo); bindLong(5, created); bindString(6, c.uuid)
+            bindLong(7, c.deleted); bindLong(8, finalUpdatedAt); bindLong(9, existingRow.id)
+        }
+        return ApplyOutcome.APPLIED
+    }
+
+    private fun applyAttachments(c: SyncChange): ApplyOutcome {
+        val noteUuid = c.data.textOrNull("note_uuid")
+        val ideaUuid = c.data.textOrNull("idea_uuid")
+        val noteId = noteUuid?.let { idOf("notes", it) }
+        val ideaId = ideaUuid?.let { idOf("ideas", it) }
+        if (noteUuid != null && noteId == null) return ApplyOutcome.DEFERRED
+        if (ideaUuid != null && ideaId == null) return ApplyOutcome.DEFERRED
+        if (!shouldApply("attachments", c)) return ApplyOutcome.STALE
+        val d = c.data
+        val existing = idOf("attachments", c.uuid)
+        if (existing == null) {
+            exec(
+                "INSERT INTO attachments (note, idea, path, mime, size, duration, sort, sha256, uuid, deleted, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                11,
+            ) {
+                bindLong(0, noteId)
+                bindLong(1, ideaId)
+                bindString(2, d.text("path")); bindString(3, d.text("mime")); bindLong(4, d.long("size", 0L))
+                bindLong(5, d.long("duration", 0L)); bindLong(6, d.long("sort", 0L)); bindString(7, d.text("sha256"))
+                bindString(8, c.uuid); bindLong(9, c.deleted); bindLong(10, c.updatedAt)
+            }
+        } else {
+            exec(
+                "UPDATE attachments SET note=?, idea=?, path=?, mime=?, size=?, duration=?, sort=?, sha256=?, deleted=?, updated_at=? WHERE _id=?",
+                11,
+            ) {
+                bindLong(0, noteId)
+                bindLong(1, ideaId)
+                bindString(2, d.text("path")); bindString(3, d.text("mime")); bindLong(4, d.long("size", 0L))
+                bindLong(5, d.long("duration", 0L)); bindLong(6, d.long("sort", 0L)); bindString(7, d.text("sha256"))
+                bindLong(8, c.deleted); bindLong(9, c.updatedAt); bindLong(10, existing)
+            }
+        }
+        return ApplyOutcome.APPLIED
+    }
+
+    /** 服务端把不同设备同日打卡合并到 canonical uuid 时，本地对齐并删除重复行。 */
+    private fun mergeHabitLogCanonical(clientUuid: String, canonicalUuid: String) {
+        if (clientUuid == canonicalUuid) return
+        val client = idOf("habit_logs", clientUuid) ?: return
+        val canonical = idOf("habit_logs", canonicalUuid)
+        if (canonical == null) {
+            exec("UPDATE habit_logs SET uuid = ? WHERE _id = ?", 2) { bindString(0, canonicalUuid); bindLong(1, client) }
+        } else if (client != canonical) {
+            val clientCount = readAll("SELECT \"count\" FROM habit_logs WHERE _id = ?", 1, { bindLong(0, client) }) {
+                it.getLong(0) ?: 0L
+            }.firstOrNull() ?: 0L
+            val canonicalCount = readAll("SELECT \"count\" FROM habit_logs WHERE _id = ?", 1, { bindLong(0, canonical) }) {
+                it.getLong(0) ?: 0L
+            }.firstOrNull() ?: 0L
+            exec("UPDATE habit_logs SET count = ?, updated_at = ? WHERE _id = ?", 3) {
+                bindLong(0, maxOf(clientCount, canonicalCount)); bindLong(1, clock()); bindLong(2, canonical)
+            }
+            exec("DELETE FROM habit_logs WHERE _id = ?", 1) { bindLong(0, client) }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 本地变更收集（uuid 外键化）
+    // ---------------------------------------------------------------------
+
+    private fun collectLocalChanges(): List<SyncChange> {
+        val result = ArrayList<SyncChange>()
+        result += readAll(
+            "SELECT uuid, updated_at, deleted, name, color, icon, grp, sort, pin, default_kind FROM lists WHERE uuid IS NOT NULL AND uuid <> ''",
+        ) { c ->
+            val data = buildJsonObject {
+                put("name", c.getString(3) ?: ""); put("color", c.getLong(4) ?: 0L); put("icon", c.getLong(5) ?: 0L)
+                put("grp", c.getString(6) ?: ""); put("sort", c.getLong(7) ?: 0L); put("pin", c.getLong(8) ?: 0L)
+                put("default_kind", c.getLong(9) ?: 0L)
+            }
+            SyncChange("lists", 0, c.getString(0) ?: "", c.getLong(1) ?: 0L, c.getLong(2) ?: 0L, data)
+        }
+        result += readAll(
+            "SELECT uuid, updated_at, deleted, content, created FROM ideas WHERE uuid IS NOT NULL AND uuid <> ''",
+        ) { c ->
+            val data = buildJsonObject {
+                put("content", c.getString(3) ?: ""); put("created", c.getLong(4) ?: 0L)
+            }
+            SyncChange("ideas", 0, c.getString(0) ?: "", c.getLong(1) ?: 0L, c.getLong(2) ?: 0L, data)
+        }
+        result += readAll(
+            """
+            SELECT t.uuid, t.updated_at, t.deleted, t.title, t.done, t.created, t.due, t."end", t.note, t.priority,
+                   t.completed, l.uuid AS list_uuid, t.remind, t.private
+            FROM tasks t LEFT JOIN lists l ON l._id = t.list_id
+            WHERE t.uuid IS NOT NULL AND t.uuid <> ''
+            """.trimIndent(),
+        ) { c ->
+            val data = buildJsonObject {
+                put("title", c.getString(3) ?: ""); put("done", c.getLong(4) ?: 0L); put("created", c.getLong(5) ?: 0L)
+                put("due", c.getLong(6)); put("end", c.getLong(7)); put("note", c.getString(8) ?: "")
+                put("priority", c.getLong(9) ?: 0L); put("completed", c.getLong(10)); put("list_uuid", c.getString(11))
+                put("remind", c.getLong(12)); put("private", c.getLong(13) ?: 0L)
+            }
+            SyncChange("tasks", 0, c.getString(0) ?: "", c.getLong(1) ?: 0L, c.getLong(2) ?: 0L, data)
+        }
+        result += readAll(
+            """
+            SELECT r.uuid, r.updated_at, r.deleted, t.uuid AS task_uuid, r.minutes, r.snooze
+            FROM reminders r JOIN tasks t ON t._id = r.task
+            WHERE r.uuid IS NOT NULL AND r.uuid <> ''
+            """.trimIndent(),
+        ) { c ->
+            val data = buildJsonObject {
+                put("task_uuid", c.getString(3) ?: ""); put("minutes", c.getLong(4) ?: 0L); put("snooze", c.getLong(5))
+            }
+            SyncChange("reminders", 0, c.getString(0) ?: "", c.getLong(1) ?: 0L, c.getLong(2) ?: 0L, data)
+        }
+        result += readAll(
+            """
+            SELECT s.uuid, s.updated_at, s.deleted, t.uuid AS task_uuid, s.title, s.done, s.sort
+            FROM subs s JOIN tasks t ON t._id = s.task
+            WHERE s.uuid IS NOT NULL AND s.uuid <> ''
+            """.trimIndent(),
+        ) { c ->
+            val data = buildJsonObject {
+                put("task_uuid", c.getString(3) ?: ""); put("title", c.getString(4) ?: "")
+                put("done", c.getLong(5) ?: 0L); put("sort", c.getLong(6) ?: 0L)
+            }
+            SyncChange("subs", 0, c.getString(0) ?: "", c.getLong(1) ?: 0L, c.getLong(2) ?: 0L, data)
+        }
+        result += readAll(
+            """
+            SELECT uuid, updated_at, deleted, title, description, icon, color, period_tag, freq_type, freq_value,
+                   target_count, unit, remind_time, start_date, archived, sort, created
+            FROM habits WHERE uuid IS NOT NULL AND uuid <> ''
+            """.trimIndent(),
+        ) { c ->
+            val data = buildJsonObject {
+                put("title", c.getString(3) ?: ""); put("description", c.getString(4) ?: ""); put("icon", c.getLong(5) ?: 0L)
+                put("color", c.getLong(6) ?: 0L); put("period_tag", c.getLong(7) ?: 0L); put("freq_type", c.getLong(8) ?: 1L)
+                put("freq_value", c.getLong(9) ?: 1L); put("target_count", c.getLong(10) ?: 1L); put("unit", c.getString(11) ?: "次")
+                put("remind_time", c.getLong(12)); put("start_date", c.getLong(13) ?: 0L); put("archived", c.getLong(14) ?: 0L)
+                put("sort", c.getLong(15) ?: 0L); put("created", c.getLong(16) ?: 0L)
+            }
+            SyncChange("habits", 0, c.getString(0) ?: "", c.getLong(1) ?: 0L, c.getLong(2) ?: 0L, data)
+        }
+        result += readAll(
+            """
+            SELECT uuid, updated_at, deleted, habit_uuid, log_date, count, memo, created
+            FROM habit_logs WHERE uuid IS NOT NULL AND uuid <> ''
+            """.trimIndent(),
+        ) { c ->
+            val data = buildJsonObject {
+                put("habit_uuid", c.getString(3) ?: ""); put("log_date", c.getLong(4) ?: 0L)
+                put("count", c.getLong(5) ?: 0L); put("memo", c.getString(6) ?: ""); put("created", c.getLong(7) ?: 0L)
+            }
+            SyncChange("habit_logs", 0, c.getString(0) ?: "", c.getLong(1) ?: 0L, c.getLong(2) ?: 0L, data)
+        }
+        result += readAll(
+            """
+            SELECT n.uuid, n.updated_at, n.deleted, l.uuid AS list_uuid, n.title, n.body, n.url, n.created, n.updated,
+                   n.body_format, n.pin
+            FROM notes n LEFT JOIN lists l ON l._id = n.list_id
+            WHERE n.uuid IS NOT NULL AND n.uuid <> ''
+            """.trimIndent(),
+        ) { c ->
+            val data = buildJsonObject {
+                put("list_uuid", c.getString(3)); put("title", c.getString(4) ?: ""); put("body", c.getString(5) ?: "")
+                put("url", c.getString(6)); put("created", c.getLong(7) ?: 0L); put("updated", c.getLong(8) ?: 0L)
+                put("body_format", c.getString(9) ?: "plain"); put("pin", c.getLong(10) ?: 0L)
+            }
+            SyncChange("notes", 0, c.getString(0) ?: "", c.getLong(1) ?: 0L, c.getLong(2) ?: 0L, data)
+        }
+        result += readAll(
+            """
+            SELECT a.uuid, a.updated_at, a.deleted, n.uuid AS note_uuid, i.uuid AS idea_uuid,
+                   a.path, a.mime, a.size, a.duration, a.sort, a.sha256
+            FROM attachments a LEFT JOIN notes n ON n._id = a.note LEFT JOIN ideas i ON i._id = a.idea
+            WHERE a.uuid IS NOT NULL AND a.uuid <> ''
+            """.trimIndent(),
+        ) { c ->
+            val data = buildJsonObject {
+                put("note_uuid", c.getString(3)); put("idea_uuid", c.getString(4)); put("path", c.getString(5) ?: "")
+                put("mime", c.getString(6) ?: ""); put("size", c.getLong(7) ?: 0L); put("duration", c.getLong(8) ?: 0L)
+                put("sort", c.getLong(9) ?: 0L); put("sha256", c.getString(10) ?: "")
+            }
+            SyncChange("attachments", 0, c.getString(0) ?: "", c.getLong(1) ?: 0L, c.getLong(2) ?: 0L, data)
+        }
+        return result
+    }
+
+    // ---------------------------------------------------------------------
+    // 媒体同步
+    // ---------------------------------------------------------------------
+
+    private fun refreshAttachmentHashes(now: Long) {
+        val attachments = db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
+        for (att in attachments) {
+            if (att.sha256.isNotBlank()) continue
+            val file = mediaDir.resolve(att.path)
+            if (!file.isFile) continue
+            val hash = runCatching { NoteUtils.sha256(file) }.getOrNull() ?: continue
+            db.yiqi.attachmentsQueries.setAttachmentSha256(hash, now, att._id)
+        }
+    }
+
+    private fun syncMedia(current: SyncSession): Pair<Int, Int> {
+        val attachments = db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
+        val localByHash = HashMap<String, File>()
+        for (att in attachments) {
+            if (att.sha256.isBlank()) continue
+            val file = mediaDir.resolve(att.path)
+            if (file.isFile && localByHash[att.sha256] == null) localByHash[att.sha256] = file
+        }
+        if (attachments.isEmpty()) return 0 to 0
+
+        // 上行：只上传服务端尚未持有的内容
+        var uploaded = 0
+        val uploadHashes = attachments
+            .filter { it.deleted == 0L && it.sha256.isNotBlank() }
+            .map { it.sha256 }
+            .filter { localByHash.containsKey(it) }
+            .distinct()
+        if (uploadHashes.isNotEmpty()) {
+            val existsResp = ensureOk(
+                request(
+                    current.serverUrl,
+                    current,
+                    "POST",
+                    "/api/v1/media/exists",
+                    buildJsonObject { put("sha256s", buildJsonArray { uploadHashes.forEach { add(JsonPrimitive(it)) } }) },
+                ),
+            )
+            val missing = existsResp.array("missing").mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            for (hash in missing) {
+                val file = localByHash[hash] ?: continue
+                val bytes = runCatching { file.readBytes() }.getOrNull() ?: continue
+                runCatching {
+                    ensureOk(
+                        request(
+                            current.serverUrl,
+                            current,
+                            "PUT",
+                            "/api/v1/media/$hash",
+                            raw = bytes,
+                            contentType = "application/octet-stream",
+                        ),
+                    )
+                    uploaded++
+                }
+            }
+        }
+
+        // 下行：本地缺失的附件按 SHA-256 下载并校验
+        var downloaded = 0
+        val missingOnDisk = attachments
+            .filter { it.deleted == 0L && it.sha256.isNotBlank() }
+            .filter { !mediaDir.resolve(it.path).isFile }
+            .distinctBy { it.sha256 }
+        for (att in missingOnDisk) {
+            val bytes = runCatching {
+                val resp = request(current.serverUrl, current, "GET", "/api/v1/media/${att.sha256}")
+                if (resp.status !in 200..299) throw SyncException(resp.status, "media_error", "媒体下载失败")
+                resp.rawBody ?: ByteArray(0)
+            }.getOrNull() ?: continue
+            val actual = sha256Hex(bytes)
+            if (actual != att.sha256) continue
+            val target = uniqueMediaTarget(mediaDir, att.path, att.sha256)
+            runCatching {
+                target.parentFile?.mkdirs()
+                target.writeBytes(bytes)
+                if (target != mediaDir.resolve(att.path)) {
+                    val rel = target.relativeTo(mediaDir).invariantSeparatorsPath
+                    exec("UPDATE attachments SET path = ?, updated_at = ? WHERE _id = ?", 3) {
+                        bindString(0, rel); bindLong(1, clock()); bindLong(2, att._id)
+                    }
+                }
+                downloaded++
+            }
+        }
+        return uploaded to downloaded
+    }
+
+    private fun createPreSyncBackup(dir: File, now: Long): String {
+        dir.mkdirs()
+        val stamp = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
+            .format(Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()))
+        val file = File(dir, "pre-sync-$stamp.zip")
+        file.outputStream().use { out ->
+            Backup.exportTo(out, db) { name -> mediaDir.resolve(name).takeIf { it.isFile }?.readBytes() }
+        }
+        return file.absolutePath
+    }
+
+    private fun hasLocalData(): Boolean {
+        for (table in SYNC_TABLES) {
+            val count = readAll("SELECT COUNT(*) FROM $table") { it.getLong(0) ?: 0L }.firstOrNull() ?: 0L
+            if (count > 0L) return true
+        }
+        return false
+    }
+
+    private fun uniqueMediaTarget(mediaDir: File, relPath: String, sha256: String): File {
+        val candidate = mediaDir.resolve(relPath)
+        if (!candidate.isFile) return candidate
+        if (runCatching { sha256Hex(candidate.readBytes()) }.getOrNull() == sha256) return candidate
+        val dot = relPath.lastIndexOf('.')
+        val base = if (dot > 0) relPath.substring(0, dot) else relPath
+        val ext = if (dot > 0) relPath.substring(dot) else ""
+        var n = 1
+        while (true) {
+            val name = "$base-sync$n$ext"
+            val f = mediaDir.resolve(name)
+            if (!f.isFile) return f
+            n++
+        }
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+
+    // ---------------------------------------------------------------------
+    // HTTP / 序列化基础设施
+    // ---------------------------------------------------------------------
+
+    private class HttpResponse(
+        val status: Int,
+        val body: String,
+        val rawBody: ByteArray? = null,
+    )
+
+    private fun request(
+        baseUrl: String,
+        current: SyncSession?,
+        method: String,
+        path: String,
+        jsonBody: JsonObject? = null,
+        raw: ByteArray? = null,
+        contentType: String = "application/json",
+        authorized: Boolean = true,
+    ): HttpResponse {
+        var attempt = 0
+        while (true) {
+            val url = URL(baseUrl.trimEnd('/') + path)
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                connectTimeout = 15_000
+                readTimeout = 60_000
+                instanceFollowRedirects = false
+                if (authorized) {
+                    val token = (session ?: current)?.accessToken
+                    if (token != null) setRequestProperty("Authorization", "Bearer $token")
+                }
+                if (jsonBody != null || raw != null) {
+                    doOutput = true
+                    setRequestProperty("Content-Type", contentType)
+                }
+            }
+            val payload = raw ?: jsonBody?.toString()?.toByteArray(StandardCharsets.UTF_8)
+            try {
+                if (payload != null) {
+                    conn.setFixedLengthStreamingMode(payload.size)
+                    conn.outputStream.use { it.write(payload) }
+                }
+                val status = conn.responseCode
+                val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+                val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
+                val resp = HttpResponse(status, String(bytes, StandardCharsets.UTF_8), bytes)
+                if (status == 401 && authorized && attempt == 0) {
+                    attempt++
+                    val refreshed = runCatching { refreshSession() }.getOrNull()
+                    if (refreshed != null) continue
+                }
+                return resp
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    private fun ensureOk(resp: HttpResponse): JsonObject {
+        val body = resp.body
+        if (resp.status in 200..299) {
+            return if (body.isBlank()) JsonObject(emptyMap()) else runCatching { Json.parseToJsonElement(body).jsonObject }.getOrElse { JsonObject(emptyMap()) }
+        }
+        var code = "http_${resp.status}"
+        var message = body.take(300)
+        runCatching {
+            val obj = Json.parseToJsonElement(body).jsonObject
+            code = obj.string("error", code)
+            message = obj.string("message", message)
+        }
+        throw SyncException(resp.status, code, message.ifBlank { "HTTP ${resp.status}" })
+    }
+
+    private fun normalizeBaseUrl(raw: String): String {
+        val error = SyncServerUrl.validationError(raw)
+        if (error != null) throw SyncException(0, "invalid_server", error)
+        return SyncServerUrl.normalize(raw)
+    }
+
+    private fun loadSessionFile(): SyncSession? = runCatching {
+        if (!sessionFile.isFile) return null
+        SyncSession.fromJson(Json.parseToJsonElement(sessionFile.readText(StandardCharsets.UTF_8)).jsonObject)
+    }.getOrNull()
+
+    private fun saveSessionFile(value: SyncSession) {
+        stateDir.mkdirs()
+        sessionFile.writeText(json.encodeToString(JsonObject.serializer(), value.toJson()), StandardCharsets.UTF_8)
+    }
+
+    private fun loadStateFile(): SyncState = runCatching {
+        if (!stateFile.isFile) return SyncState()
+        SyncState.fromJson(Json.parseToJsonElement(stateFile.readText(StandardCharsets.UTF_8)).jsonObject)
+    }.getOrDefault(SyncState())
+
+    private fun saveStateFile(value: SyncState) {
+        stateDir.mkdirs()
+        stateFile.writeText(json.encodeToString(JsonObject.serializer(), value.toJson()), StandardCharsets.UTF_8)
+    }
+
+    // ---------------------------------------------------------------------
+    // SQLDelight 轻量封装
+    // ---------------------------------------------------------------------
+
+    private fun idOf(table: String, uuid: String): Long? = readAll(
+        "SELECT _id FROM $table WHERE uuid = ? LIMIT 1",
+        1,
+        { bindString(0, uuid) },
+    ) { it.getLong(0) }.firstOrNull()
+
+    private fun activeListId(uuid: String): Long? = readAll(
+        "SELECT _id FROM lists WHERE uuid = ? AND deleted = 0 LIMIT 1",
+        1,
+        { bindString(0, uuid) },
+    ) { it.getLong(0) }.firstOrNull()
+
+    private fun ensureUnfiledListId(now: Long): Long {
+        val existing = readAll(
+            "SELECT _id, deleted, updated_at FROM lists WHERE uuid = ? LIMIT 1",
+            1,
+            { bindString(0, SchemaMigrations.UNFILED_LIST_UUID) },
+        ) { Triple(it.getLong(0) ?: 0L, it.getLong(1) ?: 0L, it.getLong(2) ?: 0L) }.firstOrNull()
+        if (existing != null) {
+            val (id, deleted, updatedAt) = existing
+            if (deleted != 0L) {
+                val resurrectedAt = maxOf(now, updatedAt + 1L)
+                exec("UPDATE lists SET deleted = 0, updated_at = ? WHERE _id = ?", 2) {
+                    bindLong(0, resurrectedAt)
+                    bindLong(1, id)
+                }
+            }
+            return id
+        }
+        db.yiqi.listsQueries.insertList(
+            name = "未分类",
+            color = 0xFF8E8E93L,
+            icon = 0L,
+            default_kind = 2L,
+            uuid = SchemaMigrations.UNFILED_LIST_UUID,
+            updated_at = now,
+        )
+        return idOf("lists", SchemaMigrations.UNFILED_LIST_UUID)!!
+    }
+
+    private fun <T> readAll(
+        sql: String,
+        parameters: Int = 0,
+        binders: (SqlPreparedStatement.() -> Unit)? = null,
+        map: (SqlCursor) -> T,
+    ): List<T> = db.driver.executeQuery(
+        identifier = null,
+        sql = sql,
+        mapper = { cursor ->
+            val out = ArrayList<T>()
+            while (cursor.next().value) out += map(cursor)
+            QueryResult.Value(out)
+        },
+        parameters = parameters,
+        binders = binders,
+    ).value
+
+    private fun exec(sql: String, parameters: Int = 0, binders: SqlPreparedStatement.() -> Unit) {
+        db.driver.execute(null, sql, parameters, binders)
+    }
+
+    private data class HabitLogMeta(val id: Long, val uuid: String, val updatedAt: Long, val count: Long, val deleted: Long)
+
+    companion object {
+        private const val PUSH_BATCH = 200
+
+        private val SYNC_TABLES = listOf(
+            "lists", "ideas", "tasks", "reminders", "subs",
+            "habits", "habit_logs", "notes", "attachments",
+        )
+
+        /** 落库顺序：父表先于子表，避免外键 uuid 解析失败。 */
+        private val TABLE_PRIORITY = mapOf(
+            "lists" to 0,
+            "ideas" to 1,
+            "tasks" to 2,
+            "habits" to 3,
+            "notes" to 4,
+            "reminders" to 5,
+            "subs" to 6,
+            "habit_logs" to 7,
+            "attachments" to 8,
+        )
+    }
+}
+
+/** 已登录会话（持久化到 `sync-session.json`）。 */
+data class SyncSession(
+    val serverUrl: String = "",
+    val accountId: String = "",
+    val email: String = "",
+    val deviceId: String = "",
+    val deviceName: String = "",
+    val accessToken: String = "",
+    val refreshToken: String = "",
+    val expiresAt: Long = 0L,
+) {
+    fun toJson(): JsonObject = buildJsonObject {
+        put("serverUrl", serverUrl)
+        put("accountId", accountId)
+        put("email", email)
+        put("deviceId", deviceId)
+        put("deviceName", deviceName)
+        put("accessToken", accessToken)
+        put("refreshToken", refreshToken)
+        put("expiresAt", expiresAt)
+    }
+
+    companion object {
+        fun fromJson(o: JsonObject): SyncSession = SyncSession(
+            serverUrl = o.string("serverUrl"),
+            accountId = o.string("accountId"),
+            email = o.string("email"),
+            deviceId = o.string("deviceId"),
+            deviceName = o.string("deviceName"),
+            accessToken = o.string("accessToken"),
+            refreshToken = o.string("refreshToken"),
+            expiresAt = o.long("expiresAt"),
+        )
+    }
+}
+
+/** 增量游标与同步状态（持久化到 `sync-state.json`）。 */
+data class SyncState(
+    val lastPulledSeq: Long = 0L,
+    val lastPushedAt: Long = 0L,
+    val lastSyncAt: Long = 0L,
+    val lastSyncResult: String = "",
+    /** 每行已同步的服务端修订号：`table:uuid -> updated_at`，用于精确增量推送。 */
+    val pushed: Map<String, Long> = emptyMap(),
+    val deferred: List<SyncChange> = emptyList(),
+) {
+    fun toJson(): JsonObject = buildJsonObject {
+        put("lastPulledSeq", lastPulledSeq)
+        put("lastPushedAt", lastPushedAt)
+        put("lastSyncAt", lastSyncAt)
+        put("lastSyncResult", lastSyncResult)
+        put("pushed", buildJsonObject { pushed.forEach { (k, v) -> put(k, v) } })
+        put("deferred", buildJsonArray { deferred.forEach { add(it.toJson()) } })
+    }
+
+    companion object {
+        fun fromJson(o: JsonObject): SyncState = SyncState(
+            lastPulledSeq = o.long("lastPulledSeq"),
+            lastPushedAt = o.long("lastPushedAt"),
+            lastSyncAt = o.long("lastSyncAt"),
+            lastSyncResult = o.string("lastSyncResult"),
+            pushed = (o["pushed"] as? JsonObject)?.mapNotNull { (k, v) ->
+                (v as? JsonPrimitive)?.contentOrNull?.toLongOrNull()?.let { k to it }
+            }?.toMap().orEmpty(),
+            deferred = o.array("deferred").mapNotNull { (it as? JsonObject)?.let(SyncChange::fromJson) },
+        )
+    }
+}
+
+/** 单行同步变更（传输外键均为 uuid，不含本地自增 _id）。 */
+data class SyncChange(
+    val table: String,
+    val serverSeq: Long = 0L,
+    val uuid: String,
+    val updatedAt: Long,
+    val deleted: Long = 0L,
+    val data: JsonObject = JsonObject(emptyMap()),
+) {
+    fun toJson(): JsonObject = buildJsonObject {
+        put("table", table)
+        put("uuid", uuid)
+        put("updated_at", updatedAt)
+        put("deleted", deleted)
+        put("data", data)
+    }
+
+    companion object {
+        fun fromJson(o: JsonObject): SyncChange = SyncChange(
+            table = o.string("table"),
+            serverSeq = o.long("server_seq"),
+            uuid = o.string("uuid"),
+            updatedAt = o.long("updated_at"),
+            deleted = o.long("deleted"),
+            data = o["data"] as? JsonObject ?: JsonObject(emptyMap()),
+        )
+    }
+}
+
+/** 同步结果（用于设置页展示）。 */
+data class SyncResult(
+    val pulled: Int,
+    val pushed: Int,
+    val rejected: Int,
+    val uploadedMedia: Int,
+    val downloadedMedia: Int,
+    val preSyncBackup: String?,
+    val lastSeq: Long,
+    val syncedAt: Long,
+    val deferred: Int,
+    val lastSyncResult: String = "",
+)
+
+data class SyncDevice(
+    val deviceId: String,
+    val deviceName: String,
+    val lastSyncAt: Long,
+    val current: Boolean,
+)
+
+class SyncException(
+    val status: Int,
+    val code: String,
+    message: String,
+) : Exception(message)
+
+// -------------------------------------------------------------------------
+// JSON 小工具
+// -------------------------------------------------------------------------
+
+internal fun JsonObject.string(name: String, default: String = ""): String =
+    (this[name] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.contentOrNull ?: default
+
+internal fun JsonObject.text(name: String, default: String = ""): String = string(name, default)
+
+internal fun JsonObject.textOrNull(name: String): String? =
+    (this[name] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() }
+
+internal fun JsonObject.long(name: String, default: Long = 0L): Long =
+    (this[name] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: default
+
+internal fun JsonObject.longOrNull(name: String): Long? =
+    (this[name] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+
+internal fun JsonObject.bool(name: String, default: Boolean = false): Boolean =
+    (this[name] as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull() ?: default
+
+internal fun JsonObject.array(name: String): JsonArray = (this[name] as? JsonArray) ?: JsonArray(emptyList())

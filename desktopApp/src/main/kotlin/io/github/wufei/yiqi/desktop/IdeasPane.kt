@@ -13,6 +13,7 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -22,13 +23,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -55,13 +61,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -80,10 +87,10 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.wufei.yiqi.db.Attachments
+import io.github.wufei.yiqi.db.Ideas
 import io.github.wufei.yiqi.db.Lists
-import io.github.wufei.yiqi.db.Notes
-import io.github.wufei.yiqi.db.Tasks
 import io.github.wufei.yiqi.notes.IdeaActions
+import io.github.wufei.yiqi.notes.NoteUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -95,52 +102,23 @@ import kotlinx.datetime.atTime
 import kotlinx.datetime.plus
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
+import java.util.UUID
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 
-private sealed class UnifiedIdeaItem {
-    abstract val created: Long
-    abstract val stableKey: String
-    abstract val displayTitle: String
-    abstract val displaySubtitle: String
-    /** 仅无附件想法与无日期待办允许转成/操作待办（完成/排期/优先级）；带附件记事须避免转待办导致附件变孤儿。 */
-    abstract val canConvertToTask: Boolean
-
-    data class TaskItem(
-        val task: Tasks,
-        val subProgress: Pair<Int, Int>?,
-    ) : UnifiedIdeaItem() {
-        override val created: Long get() = task.created
-        override val stableKey: String get() = "idea-task-${task._id}"
-        override val displayTitle: String get() = task.title
-        override val displaySubtitle: String get() = task.note.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
-        override val canConvertToTask: Boolean get() = true
-    }
-
-    data class NoteItem(
-        val note: Notes,
-        val attachments: List<Attachments>,
-    ) : UnifiedIdeaItem() {
-        override val created: Long get() = note.created
-        override val stableKey: String get() = "idea-note-${note._id}"
-        override val displayTitle: String
-            get() {
-                val combined = listOf(note.title, note.body).filter { it.isNotBlank() }.joinToString("\n")
-                return combined.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().ifBlank { "（图片/附件想法）" }
-            }
-        override val displaySubtitle: String
-            get() {
-                val combined = listOf(note.title, note.body).filter { it.isNotBlank() }.joinToString("\n")
-                return combined.lineSequence().drop(1).firstOrNull { it.isNotBlank() }.orEmpty()
-            }
-        override val canConvertToTask: Boolean get() = attachments.isEmpty()
-    }
-}
+private data class PendingTaskConversion(
+    val idea: Ideas,
+    val dueMillis: Long,
+    val label: String?,
+    val openEditor: Boolean,
+)
 
 /**
- * 想法页（方案 A：想法 = 无日期待办）：
- * 统一承载未完成的无日期待办 `tasks(due=null, done=0)` 与未归类/带附件的想法 `notes(list_id=null)`。
- * 支持顶部 Enter 秒记 + Ctrl+V 贴图、左侧圆圈勾选直达「已完成」、一键排期（今天/明天/选日期）、点击编辑详情及一键转为 Markdown 记事。
+ * 想法页（Stage E/F 独立 `ideas` 表 + `attachments.idea`）：
+ * 承载纯文字灵感、Ctrl+V 贴图/文件与原生麦克风语音速记，支持一键三向转化：
+ * - 转待办（今天 / 明天 / 选日期 / 完整编辑器，含附件丢弃确认）
+ * - 转习惯（预填内容打开习惯编辑器）
+ * - 归入记事（保留全部图片/视频/录音附件并转为 Markdown 记事）
  */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -152,41 +130,29 @@ fun IdeasPane(
     searchFocus: FocusRequester,
     quickAddFocus: FocusRequester,
     focusSignal: Long,
-    onOpenTask: (Long) -> Unit,
-    onConvertToTask: (Notes) -> Unit,
+    openIdeaId: Long? = null,
+    onConsumedOpenIdea: () -> Unit = {},
+    onConvertToTask: (idea: Ideas, dueMillis: Long, allowDropAttachments: Boolean) -> Unit,
+    onConvertToHabit: (Ideas) -> Unit,
+    onOpenNote: (Long) -> Unit,
+    onModalStateChange: (Boolean) -> Unit = {},
 ) {
     val db = DesktopApp.db
     val scope = rememberCoroutineScope()
     val dissolve = LocalDissolveController.current
 
-    val subCountsByTask = remember(version) {
-        db.yiqi.subsQueries.selectAllSubs().executeAsList()
-            .groupBy { it.task }
-            .mapValues { (_, list) -> list.count { it.done != 0L } to list.size }
+    val attsByIdea = remember(version) {
+        db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
+            .filter { it.deleted == 0L && it.idea != null }
+            .groupBy { it.idea!! }
     }
-    val attsByNote = remember(version) {
-        db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList().groupBy { it.note }
+    val ideas = remember(version) {
+        db.yiqi.ideasQueries.selectAliveIdeas().executeAsList()
     }
-    val unifiedItems = remember(version) {
-        val noDateTasks = db.yiqi.tasksQueries.selectAllTasks().executeAsList()
-            .filter { it.deleted == 0L && it.done == 0L && it.due == null }
-            .map { t -> UnifiedIdeaItem.TaskItem(t, subCountsByTask[t._id]) }
-        val legacyIdeas = db.yiqi.notesQueries.selectAllNotes().executeAsList()
-            .filter { it.deleted == 0L && it.list_id == null }
-            .map { n -> UnifiedIdeaItem.NoteItem(n, attsByNote[n._id].orEmpty()) }
-        (noDateTasks + legacyIdeas).sortedByDescending { it.created }
-    }
-    val filtered = remember(unifiedItems, searchQuery) {
+    val filtered = remember(ideas, searchQuery) {
         val q = searchQuery.trim()
-        if (q.isEmpty()) unifiedItems
-        else unifiedItems.filter { item ->
-            when (item) {
-                is UnifiedIdeaItem.TaskItem ->
-                    item.task.title.contains(q, ignoreCase = true) || item.task.note.contains(q, ignoreCase = true)
-                is UnifiedIdeaItem.NoteItem ->
-                    item.note.title.contains(q, ignoreCase = true) || item.note.body.contains(q, ignoreCase = true)
-            }
-        }
+        if (q.isEmpty()) ideas
+        else ideas.filter { it.content.contains(q, ignoreCase = true) }
     }
     val noteLists = remember(version) {
         db.yiqi.listsQueries.selectAllLists().executeAsList()
@@ -195,25 +161,44 @@ fun IdeasPane(
     }
 
     var input by remember { mutableStateOf("") }
-    var pendingAttachments by remember { mutableStateOf<List<Triple<String, String, Long>>>(emptyList()) }
+    var pendingAttachments by remember { mutableStateOf<List<StagedDesktopMedia>>(emptyList()) }
     var pasteHint by remember { mutableStateOf("") }
     var statusNotice by remember { mutableStateOf("") }
-    var editingIdeaNote by remember { mutableStateOf<Notes?>(null) }
-    var deletingItem by remember { mutableStateOf<UnifiedIdeaItem?>(null) }
-    var schedulingItem by remember { mutableStateOf<UnifiedIdeaItem?>(null) }
-    val listState = rememberLazyListState()
+    var lastArchivedNoteId by remember { mutableStateOf<Long?>(null) }
+    var editingIdea by remember { mutableStateOf<Ideas?>(null) }
+    var deletingIdea by remember { mutableStateOf<Ideas?>(null) }
+    var pickingDateIdea by remember { mutableStateOf<Ideas?>(null) }
+    var confirmDropConversion by remember { mutableStateOf<PendingTaskConversion?>(null) }
+    var attachmentDeleteTarget by remember { mutableStateOf<Pair<Ideas, Attachments>?>(null) }
+    val audioRecorder = remember { WindowsAudioRecorder() }
+    val listState = rememberLazyStaggeredGridState()
+
+    val localModalOpen = editingIdea != null || deletingIdea != null || pickingDateIdea != null ||
+        confirmDropConversion != null || attachmentDeleteTarget != null
+    LaunchedEffect(localModalOpen) { onModalStateChange(localModalOpen) }
+    DisposableEffect(Unit) { onDispose { onModalStateChange(false) } }
+
+    LaunchedEffect(openIdeaId) {
+        val id = openIdeaId ?: return@LaunchedEffect
+        val target = ideas.firstOrNull { it._id == id }
+        if (target != null) editingIdea = target
+        onConsumedOpenIdea()
+    }
 
     LaunchedEffect(statusNotice) {
         if (statusNotice.isNotBlank()) {
-            delay(2600)
+            delay(3200)
             statusNotice = ""
+            lastArchivedNoteId = null
         }
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            pendingAttachments.forEach { (path, _, _) ->
-                runCatching { DesktopApp.mediaDir.resolve(path).delete() }
+            audioRecorder.cancel()
+            pendingAttachments.forEach { m ->
+                runCatching { DesktopApp.mediaDir.resolve(m.path).delete() }
+                WindowsMedia.evictMediaCache(m.path)
             }
         }
     }
@@ -227,7 +212,7 @@ fun IdeasPane(
 
     fun pasteIdeaMedia() {
         scope.launch(Dispatchers.Swing) {
-            val imported = withContext(Dispatchers.IO) { WindowsMedia.importClipboardMedia() }
+            val imported = withContext(Dispatchers.IO) { WindowsMedia.importClipboardMediaWithMeta() }
             if (imported.isNotEmpty()) {
                 pendingAttachments = pendingAttachments + imported
                 pasteHint = "已粘贴 ${imported.size} 个附件，按 Enter 一并记录"
@@ -235,15 +220,42 @@ fun IdeasPane(
         }
     }
 
+    fun finishRecordingToPending() {
+        val take = audioRecorder.stop(save = true)
+        if (take != null) {
+            pendingAttachments = pendingAttachments + StagedDesktopMedia(
+                path = take.relPath,
+                mime = "audio/wav",
+                size = take.size,
+                duration = take.durationMs,
+                sha256 = take.sha256,
+            )
+            pasteHint = "已录制语音 ${WindowsAudio.formatAudioTime(take.durationMs)}，按 Enter 或点击 ✓ 记录"
+        } else if (audioRecorder.errorHint.isNotBlank()) {
+            pasteHint = audioRecorder.errorHint
+        }
+    }
+
     val submitIdea = {
+        if (audioRecorder.recording) {
+            finishRecordingToPending()
+        }
         val text = input.trim()
         if (text.isNotEmpty() || pendingAttachments.isNotEmpty()) {
             val now = System.currentTimeMillis()
-            val toSave = pendingAttachments.map { (path, mime, len) ->
-                val size = if (len > 0L) len else DesktopApp.mediaDir.resolve(path).takeIf { it.isFile }?.length() ?: 0L
-                Triple(path, mime, size)
+            val toSave = pendingAttachments.map { m ->
+                val file = DesktopApp.mediaDir.resolve(m.path)
+                val size = if (m.size > 0L) m.size else file.takeIf { it.isFile }?.length() ?: 0L
+                val hash = m.sha256.ifBlank { runCatching { NoteUtils.sha256(file) }.getOrDefault("") }
+                IdeaActions.IdeaAttachmentInput(
+                    path = m.path,
+                    mime = m.mime,
+                    size = size,
+                    duration = m.duration,
+                    sha256 = hash,
+                )
             }
-            IdeaActions.createQuickIdea(db, text, toSave, now)
+            IdeaActions.createIdea(db, text, toSave, now)
             pendingAttachments = emptyList()
             pasteHint = ""
             input = ""
@@ -263,62 +275,72 @@ fun IdeasPane(
         return local(now).date.plus(DatePeriod(days = 1)).atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds()
     }
 
-    fun completeItem(item: UnifiedIdeaItem) {
-        if (!item.canConvertToTask) return
+    fun executeQuickTaskConversion(idea: Ideas, dueMillis: Long, label: String, allowDrop: Boolean) {
         val now = System.currentTimeMillis()
-        when (item) {
-            is UnifiedIdeaItem.TaskItem -> IdeaActions.completeNoDateTask(db, item.task._id, now)
-            is UnifiedIdeaItem.NoteItem -> IdeaActions.completeIdeaNoteAsTask(db, item.note, now) ?: return
-        }
-        statusNotice = "已完成，已移入「待办 → 已完成」"
-        DesktopApp.bump()
-    }
-
-    fun scheduleItem(item: UnifiedIdeaItem, dueMillis: Long, label: String) {
-        if (!item.canConvertToTask) return
-        val now = System.currentTimeMillis()
-        when (item) {
-            is UnifiedIdeaItem.TaskItem -> IdeaActions.scheduleNoDateTask(db, item.task._id, dueMillis, now)
-            is UnifiedIdeaItem.NoteItem -> IdeaActions.scheduleIdeaNoteToTask(db, item.note, dueMillis, now) ?: return
-        }
-        statusNotice = "已排期到$label，移入待办日程"
-        DesktopApp.bump()
-    }
-
-    fun setItemPriority(item: UnifiedIdeaItem, priority: Long) {
-        if (!item.canConvertToTask) return
-        val now = System.currentTimeMillis()
-        when (item) {
-            is UnifiedIdeaItem.TaskItem -> {
-                val t = item.task
-                db.yiqi.tasksQueries.updateOneOff(t.title, t.note, priority, t.due, t.end, t.list_id, now, t._id)
+        val atts = attsByIdea[idea._id].orEmpty()
+        val taskId = IdeaActions.convertIdeaToTask(
+            db = db,
+            ideaId = idea._id,
+            dueMillis = dueMillis,
+            allowDropAttachments = allowDrop,
+            nowMillis = now,
+        )
+        if (taskId != null) {
+            if (allowDrop && atts.isNotEmpty()) {
+                atts.forEach { DesktopAudioPlayer.stopIfMatches(DesktopApp.mediaDir.resolve(it.path)) }
+                WindowsMedia.deleteUnusedMediaFiles(db, atts.map { it.path })
             }
-            is UnifiedIdeaItem.NoteItem -> {
-                IdeaActions.promoteIdeaNotePriority(db, item.note, priority, now) ?: return
+            statusNotice = "已排期到$label，移入待办日程"
+            lastArchivedNoteId = null
+            DesktopApp.bump()
+        }
+    }
+
+    fun requestTaskConversion(idea: Ideas, dueMillis: Long, label: String?, openEditor: Boolean) {
+        if (IdeaActions.canConvertIdeaToTask(db, idea._id)) {
+            if (openEditor) {
+                onConvertToTask(idea, dueMillis, false)
+            } else {
+                executeQuickTaskConversion(idea, dueMillis, label ?: dateHead(dueMillis), allowDrop = false)
             }
+        } else {
+            confirmDropConversion = PendingTaskConversion(idea, dueMillis, label, openEditor)
         }
-        DesktopApp.bump()
     }
 
-    fun archiveItemToNotes(item: UnifiedIdeaItem, targetList: Lists) {
+    fun archiveIdeaToNotes(idea: Ideas, targetList: Lists) {
         val now = System.currentTimeMillis()
-        when (item) {
-            is UnifiedIdeaItem.TaskItem -> IdeaActions.archiveTaskToNote(db, item.task, targetList._id, now)
-            is UnifiedIdeaItem.NoteItem -> IdeaActions.archiveIdeaNoteToNote(db, item.note, targetList._id, now)
+        val noteId = IdeaActions.archiveIdeaToNote(db, idea._id, targetList._id, now)
+        if (noteId != null) {
+            lastArchivedNoteId = noteId
+            statusNotice = "已转为 Markdown 记事并归入「${targetList.name}」"
+            DesktopApp.bump()
         }
-        statusNotice = "已转为 Markdown 记事并归入「${targetList.name}」"
-        DesktopApp.bump()
     }
 
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        Column(Modifier.widthIn(max = 960.dp).fillMaxSize().padding(20.dp)) {
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        val gridColumns = when {
+            maxWidth < 720.dp -> 1
+            maxWidth < 1160.dp -> 2
+            else -> 3
+        }
+        Column(Modifier.widthIn(max = 1320.dp).fillMaxSize().padding(20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text("想法", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.width(8.dp))
-                Text("${unifiedItems.size}", fontSize = 14.sp, color = MaterialTheme.colorScheme.outline)
+                if (ideas.isNotEmpty()) {
+                    Spacer(Modifier.width(8.dp))
+                    Text("${ideas.size}", fontSize = 14.sp, color = MaterialTheme.colorScheme.outline)
+                }
                 if (statusNotice.isNotBlank()) {
                     Spacer(Modifier.width(12.dp))
                     Text(statusNotice, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                    lastArchivedNoteId?.let { noteId ->
+                        TextButton(
+                            onClick = { onOpenNote(noteId) },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier.height(26.dp),
+                        ) { Text("查看记事", fontSize = 12.sp) }
+                    }
                 }
                 Spacer(Modifier.weight(1f))
                 DesktopSearchBox(
@@ -342,19 +364,65 @@ fun IdeasPane(
                                 submitIdea()
                                 true
                             }
-                            ev.isCtrlPressed && ev.key == Key.V && WindowsMedia.hasClipboardMedia() -> {
-                                pasteIdeaMedia()
-                                true
+                            ev.isCtrlPressed && ev.key == Key.V &&
+                                (WindowsMedia.hasClipboardMedia() || (ev.isShiftPressed && WindowsMedia.hasClipboardText())) -> {
+                                if (ev.isShiftPressed) {
+                                    val text = WindowsMedia.readClipboardText()
+                                    if (!text.isNullOrEmpty()) {
+                                        input = input + text
+                                        true
+                                    } else false
+                                } else if (WindowsMedia.preferClipboardText()) {
+                                    WindowsMedia.readClipboardText()?.let { input = input + it }
+                                    true
+                                } else {
+                                    pasteIdeaMedia()
+                                    true
+                                }
                             }
                             else -> false
                         }
                     } else false
                 },
-                placeholder = { Text("记个想法…（回车秒记，支持 Ctrl+V 贴图，Shift+Enter 换行）") },
+                placeholder = { Text("记个想法…（回车秒记，支持 Ctrl+V 贴图、语音录音，Shift+Enter 换行）") },
                 trailingIcon = {
-                    IconButton(onClick = submitIdea) { Icon(Icons.Filled.Check, "记录") }
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 4.dp)) {
+                        DesktopTooltip(if (audioRecorder.recording) "停止录音" else "语音记录") {
+                            IconButton(
+                                onClick = {
+                                    if (audioRecorder.recording) {
+                                        finishRecordingToPending()
+                                    } else {
+                                        DesktopAudioPlayer.stop()
+                                        if (!audioRecorder.start() && audioRecorder.errorHint.isNotBlank()) {
+                                            pasteHint = audioRecorder.errorHint
+                                        }
+                                    }
+                                },
+                            ) {
+                                Icon(
+                                    IcMic,
+                                    if (audioRecorder.recording) "停止录音" else "语音记录",
+                                    tint = if (audioRecorder.recording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                        DesktopTooltip("记录想法", "Enter") {
+                            IconButton(onClick = submitIdea) {
+                                Icon(Icons.Filled.Check, "记录")
+                            }
+                        }
+                    }
                 },
             )
+            if (audioRecorder.recording) {
+                Spacer(Modifier.height(8.dp))
+                NoteRecordingBanner(
+                    recorder = audioRecorder,
+                    onStopAndAttach = { finishRecordingToPending() },
+                    onCancel = { audioRecorder.cancel() },
+                )
+            }
             if (pendingAttachments.isNotEmpty() || pasteHint.isNotBlank()) {
                 Spacer(Modifier.height(6.dp))
                 FlowRow(
@@ -362,8 +430,7 @@ fun IdeasPane(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    pendingAttachments.forEach { item ->
-                        val (path, _, _) = item
+                    pendingAttachments.forEach { m ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.clip(RoundedCornerShape(8.dp))
@@ -371,7 +438,7 @@ fun IdeasPane(
                                 .padding(start = 8.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
                         ) {
                             Text(
-                                path,
+                                m.path,
                                 fontSize = 11.5.sp,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 maxLines = 1,
@@ -379,15 +446,18 @@ fun IdeasPane(
                                 modifier = Modifier.widthIn(max = 180.dp),
                             )
                             Spacer(Modifier.width(4.dp))
-                            IconButton(
-                                onClick = {
-                                    runCatching { DesktopApp.mediaDir.resolve(path).delete() }
-                                    pendingAttachments = pendingAttachments.filterNot { it.first == path }
-                                    if (pendingAttachments.isEmpty()) pasteHint = ""
-                                },
-                                modifier = Modifier.size(18.dp),
-                            ) {
-                                Icon(Icons.Filled.Close, "移除附件", modifier = Modifier.size(12.dp))
+                            DesktopTooltip("移除附件") {
+                                IconButton(
+                                    onClick = {
+                                        runCatching { DesktopApp.mediaDir.resolve(m.path).delete() }
+                                        WindowsMedia.evictMediaCache(m.path)
+                                        pendingAttachments = pendingAttachments.filterNot { it.path == m.path }
+                                        if (pendingAttachments.isEmpty()) pasteHint = ""
+                                    },
+                                    modifier = Modifier.size(18.dp),
+                                ) {
+                                    Icon(Icons.Filled.Close, "移除附件", modifier = Modifier.size(12.dp))
+                                }
                             }
                         }
                     }
@@ -395,155 +465,264 @@ fun IdeasPane(
                         Text(
                             pasteHint,
                             fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = if (audioRecorder.errorHint.isNotBlank() && pasteHint == audioRecorder.errorHint) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
                             modifier = Modifier.align(Alignment.CenterVertically),
                         )
                     }
                 }
             }
-            Spacer(Modifier.height(14.dp))
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize().padding(end = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+            Spacer(Modifier.height(12.dp))
+            if (ideas.isNotEmpty() && searchQuery.isBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(Pal.radiusCard),
+                    color = Candy.soft(DomainKind.IDEA, dark).copy(alpha = if (dark) 0.7f else 0.55f),
+                    border = BorderStroke(1.dp, Candy.main(DomainKind.IDEA).copy(alpha = 0.22f)),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    if (unifiedItems.isNotEmpty() && searchQuery.isBlank()) {
-                        item(key = "ideas-welcome-banner") {
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                                ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            "想法有落脚处",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        )
-                                        Spacer(Modifier.height(2.dp))
-                                        Text(
-                                            "共有 ${unifiedItems.size} 条未排期想法：直接勾选完成、一键排期到日程，或归入记事长期保存",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f),
-                                        )
-                                    }
-                                    YiqiMascot(mood = MascotMood.HAPPY, size = 48.dp)
-                                }
-                            }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "灵感暂存池",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Candy.ink(DomainKind.IDEA, dark),
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                "零负担捕获，随时一键转为待办 / 习惯，或归入记事长期保存",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Candy.ink(DomainKind.IDEA, dark).copy(alpha = 0.78f),
+                            )
                         }
+                        YiqiMascot(mood = MascotMood.HAPPY, size = 42.dp)
                     }
-                    items(filtered.size, key = { filtered[it].stableKey }) { i ->
-                        val item = filtered[i]
-                        UnifiedIdeaRow(
-                            modifier = Modifier.dissolveTarget(item.stableKey),
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                LazyVerticalStaggeredGrid(
+                    columns = StaggeredGridCells.Fixed(gridColumns),
+                    state = listState,
+                    modifier = Modifier.fillMaxSize().padding(end = 8.dp),
+                    verticalItemSpacing = 12.dp,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(filtered, key = { "idea-${it._id}" }) { idea ->
+                        val atts = attsByIdea[idea._id].orEmpty()
+                        val dKey = "idea-${idea._id}"
+                        IdeaCard(
+                            modifier = Modifier.dissolveTarget(dKey),
                             dark = dark,
-                            item = item,
+                            idea = idea,
+                            attachments = atts,
                             noteLists = noteLists,
-                            onComplete = { completeItem(item) },
-                            onScheduleToday = { scheduleItem(item, todayQuickDueMillis(), "今天") },
-                            onScheduleTomorrow = { scheduleItem(item, tomorrowQuickDueMillis(), "明天") },
-                            onPickDate = { schedulingItem = item },
-                            onSetPriority = { p -> setItemPriority(item, p) },
-                            onArchiveToList = { targetList -> archiveItemToNotes(item, targetList) },
-                            onOpenEdit = {
-                                when (item) {
-                                    is UnifiedIdeaItem.TaskItem -> onOpenTask(item.task._id)
-                                    is UnifiedIdeaItem.NoteItem -> editingIdeaNote = item.note
-                                }
-                            },
-                            onDelete = { deletingItem = item },
-                            onRemoveAttachment = { att ->
-                                db.yiqi.attachmentsQueries.deleteAttachment(att._id)
-                                WindowsMedia.deleteUnusedMediaFiles(db, listOf(att.path))
-                                DesktopApp.bump()
-                            },
+                            onScheduleToday = { requestTaskConversion(idea, todayQuickDueMillis(), "今天", openEditor = false) },
+                            onScheduleTomorrow = { requestTaskConversion(idea, tomorrowQuickDueMillis(), "明天", openEditor = false) },
+                            onPickDate = { pickingDateIdea = idea },
+                            onOpenTaskEditor = { requestTaskConversion(idea, todayQuickDueMillis(), null, openEditor = true) },
+                            onConvertToHabit = { onConvertToHabit(idea) },
+                            onArchiveToList = { targetList -> archiveIdeaToNotes(idea, targetList) },
+                            onOpenEdit = { editingIdea = idea },
+                            onDelete = { deletingIdea = idea },
+                            onRemoveAttachment = { att -> attachmentDeleteTarget = idea to att },
                         )
                     }
                     if (filtered.isEmpty()) {
                         item {
                             EmptyMascotState(
-                                text = if (searchQuery.isNotBlank()) "没有匹配的想法" else "想法有落脚处，未定日期的事先记在这里",
+                                text = if (searchQuery.isNotBlank()) "没有匹配的想法" else "意有所栖，行有所归，灵光一闪先记在这里",
+                                kind = DomainKind.IDEA,
                             )
                         }
                     }
                 }
-                DesktopVerticalScrollbar(listState)
+                DesktopVerticalScrollbar(listState, gridColumns)
             }
         }
     }
 
-    // 选日期一键排期弹窗
-    schedulingItem?.let { target ->
+    // 选日期转待办弹窗
+    pickingDateIdea?.let { target ->
         val dateState = rememberDatePickerState()
         DatePickerDialog(
-            onDismissRequest = { schedulingItem = null },
+            onDismissRequest = { pickingDateIdea = null },
             confirmButton = {
                 TextButton(onClick = {
                     dateState.selectedDateMillis?.let { picked ->
                         val d = Instant.fromEpochMilliseconds(picked).toLocalDateTime(TimeZone.UTC).date
                         val due = d.atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds()
-                        scheduleItem(target, due, dateHead(due))
+                        requestTaskConversion(target, due, dateHead(due), openEditor = false)
                     }
-                    schedulingItem = null
+                    pickingDateIdea = null
                 }) { Text("确定", maxLines = 1, softWrap = false) }
             },
             dismissButton = {
-                TextButton(onClick = { schedulingItem = null }) { Text("取消", maxLines = 1, softWrap = false) }
+                TextButton(onClick = { pickingDateIdea = null }) { Text("取消", maxLines = 1, softWrap = false) }
             },
         ) { DatePicker(dateState) }
     }
 
-    // 删除确认弹窗
-    deletingItem?.let { target ->
+    // 带附件想法转待办确认弹窗
+    confirmDropConversion?.let { pending ->
+        val attCount = attsByIdea[pending.idea._id].orEmpty().size
         AlertDialog(
-            onDismissRequest = { deletingItem = null },
-            title = { Text("删除想法") },
-            text = { Text("将「${target.displayTitle}」移入回收站？") },
+            onDismissRequest = { confirmDropConversion = null },
+            title = { Text("转为待办将移除附件") },
+            text = { Text("该想法带有 $attCount 个图片/音频/视频附件，待办不支持附件。转为待办将丢弃这些附件；如需保留附件，请使用「归入记事」。") },
             confirmButton = {
                 TextButton(onClick = {
-                    deletingItem = null
-                    val commit = {
-                        val now = System.currentTimeMillis()
-                        when (target) {
-                            is UnifiedIdeaItem.TaskItem -> db.yiqi.tasksQueries.softDeleteTask(now, now, target.task._id)
-                            is UnifiedIdeaItem.NoteItem -> db.yiqi.notesQueries.softDeleteNote(now, now, target.note._id)
-                        }
-                        DesktopApp.bump()
+                    confirmDropConversion = null
+                    if (pending.openEditor) {
+                        onConvertToTask(pending.idea, pending.dueMillis, true)
+                    } else {
+                        executeQuickTaskConversion(
+                            pending.idea,
+                            pending.dueMillis,
+                            pending.label ?: dateHead(pending.dueMillis),
+                            allowDrop = true,
+                        )
                     }
-                    if (dissolve != null) dissolve.trigger(target.stableKey, DissolvePreset.DUST, commit) else commit()
-                }) { Text("删除", color = Pal.danger, maxLines = 1, softWrap = false) }
+                }) { Text("确认丢弃附件并转待办", color = Pal.danger) }
             },
-            dismissButton = { TextButton(onClick = { deletingItem = null }) { Text("取消", maxLines = 1, softWrap = false) } },
+            dismissButton = {
+                TextButton(onClick = { confirmDropConversion = null }) { Text("取消") }
+            },
         )
     }
 
-    // 带附件/遗留想法弹窗编辑（支持直接保存正文，或转为待办详情编辑）
-    editingIdeaNote?.let { idea ->
-        var text by remember(idea) {
-            mutableStateOf(
-                listOf(idea.title, idea.body).filter { it.isNotBlank() }.joinToString("\n")
+    // 删除确认弹窗
+    deletingIdea?.let { target ->
+        val preview = target.content.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().ifBlank { "（附件想法）" }
+        val dKey = "idea-${target._id}"
+        AlertDialog(
+            onDismissRequest = { deletingIdea = null },
+            title = { Text("删除想法") },
+            text = { Text("将「$preview」移入回收站？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deletingIdea = null
+                    val commit = {
+                        val now = System.currentTimeMillis()
+                        IdeaActions.softDeleteIdea(db, target._id, now)
+                        DesktopApp.bump()
+                    }
+                    if (dissolve != null) dissolve.trigger(dKey, DissolvePreset.DUST, commit) else commit()
+                }) { Text("删除", color = Pal.danger, maxLines = 1, softWrap = false) }
+            },
+            dismissButton = { TextButton(onClick = { deletingIdea = null }) { Text("取消", maxLines = 1, softWrap = false) } },
+        )
+    }
+
+    // 附件删除确认：避免卡片上的 × 误触直接清掉磁盘文件
+    attachmentDeleteTarget?.let { (idea, att) ->
+        AlertDialog(
+            onDismissRequest = { attachmentDeleteTarget = null },
+            title = { Text("删除附件") },
+            text = { Text("从这条想法中移除「${att.path.substringAfterLast('/')}」？如果其他记事/想法仍引用该文件，磁盘文件会保留。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    attachmentDeleteTarget = null
+                    val now = System.currentTimeMillis()
+                    db.yiqi.attachmentsQueries.softDeleteAttachment(now, now, att._id)
+                    WindowsMedia.deleteUnusedMediaFiles(db, listOf(att.path))
+                    DesktopApp.bump()
+                }) { Text("删除", color = Pal.danger) }
+            },
+            dismissButton = { TextButton(onClick = { attachmentDeleteTarget = null }) { Text("取消") } },
+        )
+    }
+
+    // 编辑想法弹窗（支持保存正文、增删附件或直接三向转化）
+    editingIdea?.let { idea ->
+        var text by remember(idea._id) { mutableStateOf(idea.content) }
+        val existingAttachments = remember(idea._id) {
+            db.yiqi.attachmentsQueries.selectForIdea(idea._id).executeAsList()
+        }
+        var removedIds by remember(idea._id) { mutableStateOf<Set<Long>>(emptySet()) }
+        var staged by remember(idea._id) { mutableStateOf<List<StagedDesktopMedia>>(emptyList()) }
+        val currentStaged by rememberUpdatedState(staged)
+        DisposableEffect(idea._id) {
+            onDispose {
+                currentStaged.forEach { m ->
+                    runCatching { DesktopApp.mediaDir.resolve(m.path).delete() }
+                    WindowsMedia.evictMediaCache(m.path)
+                }
+            }
+        }
+        val visibleExisting = existingAttachments.filterNot { it._id in removedIds }
+        val stagedAttachments = staged.mapIndexed { idx, m ->
+            Attachments(
+                _id = -(idx + 1L),
+                note = -1L,
+                idea = idea._id,
+                path = m.path,
+                mime = m.mime,
+                size = m.size,
+                duration = m.duration,
+                sort = idx.toLong(),
+                sha256 = m.sha256,
+                deleted = 0L,
+                uuid = null,
+                updated_at = 0L,
             )
         }
-        val save = {
+        val allAttachments = visibleExisting + stagedAttachments
+
+        fun commitEdits() {
             val trimmed = text.trim()
-            if (trimmed.isNotEmpty()) {
-                val now = System.currentTimeMillis()
-                db.yiqi.notesQueries.updateNote(trimmed, "", now, now, idea._id)
-                DesktopApp.bump()
+            if (trimmed.isEmpty() && allAttachments.isEmpty()) return
+            val now = System.currentTimeMillis()
+            val removedPaths = existingAttachments.filter { it._id in removedIds }.map { it.path }
+            db.yiqi.transaction {
+                if (trimmed.isNotEmpty()) {
+                    IdeaActions.updateIdea(db, idea._id, trimmed, now)
+                }
+                removedIds.forEach { id ->
+                    db.yiqi.attachmentsQueries.softDeleteAttachment(now, now, id)
+                }
+                val baseSort = (existingAttachments.maxOfOrNull { it.sort } ?: -1L) + 1L
+                staged.forEachIndexed { idx, m ->
+                    val file = DesktopApp.mediaDir.resolve(m.path)
+                    val size = if (m.size > 0L) m.size else file.takeIf { it.isFile }?.length() ?: 0L
+                    val hash = m.sha256.ifBlank { runCatching { NoteUtils.sha256(file) }.getOrDefault("") }
+                    db.yiqi.attachmentsQueries.insertIdeaAttachment(
+                        idea._id,
+                        m.path,
+                        m.mime,
+                        size,
+                        m.duration,
+                        baseSort + idx,
+                        hash,
+                        UUID.randomUUID().toString(),
+                        now,
+                    )
+                }
             }
-            editingIdeaNote = null
+            removedPaths.takeIf { it.isNotEmpty() }?.let { WindowsMedia.deleteUnusedMediaFiles(db, it) }
+            staged = emptyList()
+            removedIds = emptySet()
+            DesktopApp.bump()
+        }
+
+        val save = {
+            commitEdits()
+            editingIdea = null
         }
         AlertDialog(
-            onDismissRequest = { editingIdeaNote = null },
+            onDismissRequest = { editingIdea = null },
             title = { Text("编辑想法") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.heightIn(max = 430.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     OutlinedTextField(
                         value = text,
                         onValueChange = { text = it },
@@ -557,36 +736,84 @@ fun IdeasPane(
                         minLines = 4,
                         placeholder = { Text("想法内容（Ctrl+Enter 保存）") },
                     )
-                    if (attsByNote[idea._id].isNullOrEmpty()) {
+                    if (allAttachments.isNotEmpty()) {
+                        NoteMediaBlock(
+                            attachments = allAttachments,
+                            compact = false,
+                            onRemove = { att ->
+                                if (att._id > 0L) {
+                                    removedIds = removedIds + att._id
+                                } else {
+                                    runCatching { DesktopApp.mediaDir.resolve(att.path).delete() }
+                                    WindowsMedia.evictMediaCache(att.path)
+                                    staged = staged.filterNot { it.path == att.path }
+                                }
+                            },
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            scope.launch(Dispatchers.Swing) {
+                                val files = WindowsMedia.pickOpenFiles("选择附件", null)
+                                if (files.isNotEmpty()) {
+                                    val imported = withContext(Dispatchers.IO) {
+                                        files.filter { it.isFile }.map { WindowsMedia.importMediaWithMeta(it) }
+                                    }
+                                    staged = staged + imported
+                                }
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                    ) { Text("添加附件…", fontSize = 12.sp) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(
                             onClick = {
-                                editingIdeaNote = null
-                                onConvertToTask(idea)
+                                val updated = text.trim()
+                                commitEdits()
+                                editingIdea = null
+                                requestTaskConversion(idea.copy(content = updated.ifEmpty { idea.content }), todayQuickDueMillis(), null, openEditor = true)
                             },
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                         ) {
-                            Text("在完整待办编辑器中打开（可设重复/子任务/时间）", fontSize = 12.sp)
+                            Text("转待办并编辑…", fontSize = 12.sp)
+                        }
+                        TextButton(
+                            onClick = {
+                                val updated = text.trim()
+                                commitEdits()
+                                editingIdea = null
+                                onConvertToHabit(idea.copy(content = updated.ifEmpty { idea.content }))
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text("转为习惯…", fontSize = 12.sp)
                         }
                     }
                 }
             },
             confirmButton = { TextButton(onClick = save) { Text("保存", maxLines = 1, softWrap = false) } },
-            dismissButton = { TextButton(onClick = { editingIdeaNote = null }) { Text("取消", maxLines = 1, softWrap = false) } },
+            dismissButton = { TextButton(onClick = { editingIdea = null }) { Text("取消", maxLines = 1, softWrap = false) } },
         )
     }
 }
 
+/**
+ * 大屏瀑布流想法卡片：标题 + 摘要 + 附件 + 底部糖果色流转胶囊。
+ * 与 Android 端一致：想法身份色为暖阳黄，转待办/转习惯/归入记事各用自己的域色。
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun UnifiedIdeaRow(
+private fun IdeaCard(
     modifier: Modifier,
     dark: Boolean,
-    item: UnifiedIdeaItem,
+    idea: Ideas,
+    attachments: List<Attachments>,
     noteLists: List<Lists>,
-    onComplete: () -> Unit,
     onScheduleToday: () -> Unit,
     onScheduleTomorrow: () -> Unit,
     onPickDate: () -> Unit,
-    onSetPriority: (Long) -> Unit,
+    onOpenTaskEditor: () -> Unit,
+    onConvertToHabit: () -> Unit,
     onArchiveToList: (Lists) -> Unit,
     onOpenEdit: () -> Unit,
     onDelete: () -> Unit,
@@ -596,21 +823,25 @@ private fun UnifiedIdeaRow(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val focused by interaction.collectIsFocusedAsState()
+    var showTaskMenu by remember { mutableStateOf(false) }
     var showArchiveMenu by remember { mutableStateOf(false) }
     var contextMenuOpen by remember { mutableStateOf(false) }
     var menuOffset by remember { mutableStateOf(DpOffset.Zero) }
 
-    val allowTaskActions = item.canConvertToTask
-    val priority = (item as? UnifiedIdeaItem.TaskItem)?.task?.priority ?: 0L
-    val subProgress = (item as? UnifiedIdeaItem.TaskItem)?.subProgress
-    val attachments = (item as? UnifiedIdeaItem.NoteItem)?.attachments.orEmpty()
+    val lines = remember(idea.content) {
+        idea.content.replace("\r\n", "\n").lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+    }
+    val displayTitle = lines.firstOrNull() ?: "（图片 / 录音想法）"
+    val displaySubtitle = lines.drop(1).joinToString(" ").take(160)
+    val shape = RoundedCornerShape(Pal.radiusCard)
 
     Box(modifier.fillMaxWidth()) {
         Surface(
             modifier = Modifier.fillMaxWidth()
+                .hoverLift(hovered, shape)
                 .hoverable(interaction)
                 .focusable(interactionSource = interaction)
-                .pointerInput(item.stableKey) {
+                .pointerInput(idea._id) {
                     awaitPointerEventScope {
                         while (true) {
                             val ev = awaitPointerEvent()
@@ -624,10 +855,10 @@ private fun UnifiedIdeaRow(
                         }
                     }
                 },
-            shape = RoundedCornerShape(14.dp),
+            shape = shape,
             color = if (hovered) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surface,
             border = if (hovered || focused) {
-                BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                BorderStroke(1.5.dp, Candy.main(DomainKind.IDEA).copy(alpha = 0.5f))
             } else {
                 Pal.softCardBorder(MaterialTheme.colorScheme)
             },
@@ -635,174 +866,131 @@ private fun UnifiedIdeaRow(
             Column(
                 modifier = Modifier.fillMaxWidth()
                     .clickable(interactionSource = interaction, indication = null, onClick = onOpenEdit)
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                    .padding(14.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.Top,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    // 1. 左侧：可转待办条目展示完成圆圈勾选框；带附件记事隐藏勾选框改为只读灵感图标
-                    Box(Modifier.padding(top = 2.dp).size(19.dp), contentAlignment = Alignment.Center) {
-                        if (allowTaskActions) {
-                            Box(
-                                Modifier.size(19.dp)
-                                    .background(Color.Transparent, CircleShape)
-                                    .border(
-                                        if (priority == 3L) 2.5.dp else 2.dp,
-                                        Pal.priorityRing(priority, dark),
-                                        CircleShape,
-                                    )
-                                    .clickable(onClick = onComplete),
-                            )
-                        } else {
-                            Icon(
-                                IcIdea,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                                tint = MaterialTheme.colorScheme.outline,
-                            )
-                        }
+                Row(verticalAlignment = Alignment.Top, modifier = Modifier.fillMaxWidth()) {
+                    Box(
+                        Modifier.size(30.dp).clip(RoundedCornerShape(10.dp))
+                            .background(Candy.soft(DomainKind.IDEA, dark)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(IcIdea, null, Modifier.size(17.dp), tint = Candy.ink(DomainKind.IDEA, dark))
                     }
                     Spacer(Modifier.width(10.dp))
-
-                    // 2. 中间标题与次要元信息
                     Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            displayTitle,
+                            fontSize = 15.sp,
+                            lineHeight = 22.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 5,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (displaySubtitle.isNotBlank()) {
+                            Spacer(Modifier.height(3.dp))
                             Text(
-                                item.displayTitle,
-                                fontSize = 14.5.sp,
-                                lineHeight = 21.sp,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 2,
+                                displaySubtitle,
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
                             )
-                            if (priority >= 2L) {
-                                val pColor = Pal.priorityRing(priority, dark)
-                                Box(
-                                    Modifier.clip(RoundedCornerShape(6.dp))
-                                        .background(pColor.copy(alpha = if (dark) 0.2f else 0.12f))
-                                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                                ) {
-                                    Text(
-                                        if (priority == 3L) "高" else "中",
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = pColor,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                            }
                         }
-                        val hasMeta = item.displaySubtitle.isNotBlank() || (subProgress != null && subProgress.second > 0) || attachments.isNotEmpty()
-                        if (hasMeta) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(top = 2.dp),
-                            ) {
-                                if (subProgress != null && subProgress.second > 0) {
-                                    Text(
-                                        "子任务 ${subProgress.first}/${subProgress.second}",
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
+                        Spacer(Modifier.height(5.dp))
+                        Text(
+                            buildString {
+                                append(dateHead(idea.created))
+                                append(" ")
+                                append(timeOf(idea.created))
                                 if (attachments.isNotEmpty()) {
-                                    Text(
-                                        mediaSummaryLabel(attachments),
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
+                                    append(" · ")
+                                    append(mediaSummaryLabel(attachments))
                                 }
-                                if (item.displaySubtitle.isNotBlank()) {
-                                    Text(
-                                        item.displaySubtitle,
-                                        fontSize = 11.5.sp,
-                                        color = MaterialTheme.colorScheme.outline,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
+                            },
+                            fontSize = 10.5.sp,
+                            color = MaterialTheme.colorScheme.outline,
+                            maxLines = 1,
+                        )
                     }
-
-                    Spacer(Modifier.width(8.dp))
-
-                    // 3. 右侧一键排期与归入记事操作区（带附件记事隐藏排期入口，保留归入记事与删除）
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        if (allowTaskActions) {
-                            IdeaActionChip("今天", onClick = onScheduleToday)
-                            IdeaActionChip("明天", onClick = onScheduleTomorrow)
-                            IdeaActionChip("选日期", onClick = onPickDate)
-                        }
-                        Box {
-                            IdeaActionChip("归入记事", onClick = { showArchiveMenu = true })
-                            DesktopContextMenu(
-                                expanded = showArchiveMenu,
-                                offset = DpOffset.Zero,
-                                onDismissRequest = { showArchiveMenu = false },
-                            ) {
-                                noteLists.forEach { l ->
-                                    DesktopMenuItem(l.name, icon = listIcon(l.icon)) {
-                                        showArchiveMenu = false
-                                        onArchiveToList(l)
-                                    }
-                                }
-                            }
-                        }
-                        Box(Modifier.size(26.dp), contentAlignment = Alignment.Center) {
-                            if (hovered || focused || contextMenuOpen) {
-                                IconButton(onClick = onDelete, modifier = Modifier.size(26.dp)) {
-                                    Icon(
-                                        Icons.Filled.Delete,
-                                        "删除",
-                                        modifier = Modifier.size(15.dp),
-                                        tint = MaterialTheme.colorScheme.outline,
-                                    )
-                                }
+                    if (hovered || focused || contextMenuOpen) {
+                        DesktopTooltip("删除想法") {
+                            IconButton(onClick = onDelete, modifier = Modifier.size(26.dp)) {
+                                Icon(
+                                    Icons.Filled.Delete,
+                                    "删除",
+                                    modifier = Modifier.size(15.dp),
+                                    tint = MaterialTheme.colorScheme.outline,
+                                )
                             }
                         }
                     }
                 }
 
                 if (attachments.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    Box(Modifier.padding(start = 29.dp)) {
-                        NoteMediaBlock(attachments, compact = true, onDeleteInViewer = onRemoveAttachment)
+                    Spacer(Modifier.height(9.dp))
+                    NoteMediaBlock(
+                        attachments,
+                        compact = true,
+                        onDeleteInViewer = onRemoveAttachment,
+                        onRemove = onRemoveAttachment,
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Box {
+                        IdeaActionChip("转待办", DomainKind.TASK, dark) { showTaskMenu = true }
+                        DesktopContextMenu(
+                            expanded = showTaskMenu,
+                            offset = DpOffset.Zero,
+                            onDismissRequest = { showTaskMenu = false },
+                        ) {
+                            DesktopMenuItem("今天", Icons.Filled.DateRange) { showTaskMenu = false; onScheduleToday() }
+                            DesktopMenuItem("明天 09:00", Icons.Filled.DateRange) { showTaskMenu = false; onScheduleTomorrow() }
+                            DesktopMenuItem("选择日期…", Icons.Filled.DateRange) { showTaskMenu = false; onPickDate() }
+                            DesktopMenuDivider()
+                            DesktopMenuItem("编辑并转待办…", Icons.Filled.Edit) { showTaskMenu = false; onOpenTaskEditor() }
+                        }
+                    }
+                    IdeaActionChip("转习惯", DomainKind.HABIT, dark, onConvertToHabit)
+                    Box {
+                        IdeaActionChip("归入记事", DomainKind.NOTE, dark) { showArchiveMenu = true }
+                        DesktopContextMenu(
+                            expanded = showArchiveMenu,
+                            offset = DpOffset.Zero,
+                            onDismissRequest = { showArchiveMenu = false },
+                        ) {
+                            noteLists.forEach { l ->
+                                DesktopMenuItem(l.name, icon = listIcon(l.icon)) {
+                                    showArchiveMenu = false
+                                    onArchiveToList(l)
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // 4. 右键菜单：带附件记事隐藏完成/排期/优先级转待办入口，仅保留归入记事清单/编辑/删除
         DesktopContextMenu(
             expanded = contextMenuOpen,
             offset = menuOffset,
             onDismissRequest = { contextMenuOpen = false },
         ) {
-            if (allowTaskActions) {
-                DesktopMenuItem("标记为已完成", Icons.Filled.Check) { contextMenuOpen = false; onComplete() }
-                DesktopMenuDivider()
-                DesktopMenuItem("排期到今天", Icons.Filled.DateRange) { contextMenuOpen = false; onScheduleToday() }
-                DesktopMenuItem("排期到明天 09:00", Icons.Filled.DateRange) { contextMenuOpen = false; onScheduleTomorrow() }
-                DesktopMenuItem("选择日期…", Icons.Filled.DateRange) { contextMenuOpen = false; onPickDate() }
-                DesktopMenuDivider()
-                DesktopMenuItem("高优先级", color = Pal.priorityHigh) { contextMenuOpen = false; onSetPriority(3L) }
-                DesktopMenuItem("中优先级", color = Pal.priorityMid) { contextMenuOpen = false; onSetPriority(2L) }
-                DesktopMenuItem("无优先级") { contextMenuOpen = false; onSetPriority(0L) }
-            }
+            DesktopMenuItem("转为待办 · 今天", Icons.Filled.DateRange) { contextMenuOpen = false; onScheduleToday() }
+            DesktopMenuItem("转为待办 · 明天 09:00", Icons.Filled.DateRange) { contextMenuOpen = false; onScheduleTomorrow() }
+            DesktopMenuItem("转为待办 · 选日期…", Icons.Filled.DateRange) { contextMenuOpen = false; onPickDate() }
+            DesktopMenuItem("编辑并转为待办…", Icons.Filled.Edit) { contextMenuOpen = false; onOpenTaskEditor() }
+            DesktopMenuDivider()
+            DesktopMenuItem("转为习惯…", IcHabit) { contextMenuOpen = false; onConvertToHabit() }
             if (noteLists.isNotEmpty()) {
-                if (allowTaskActions) DesktopMenuDivider()
+                DesktopMenuDivider()
                 noteLists.forEach { l ->
                     DesktopMenuItem("归入记事「${l.name}」", icon = listIcon(l.icon)) {
                         contextMenuOpen = false
@@ -811,37 +999,39 @@ private fun UnifiedIdeaRow(
                 }
             }
             DesktopMenuDivider()
-            DesktopMenuItem("编辑", Icons.Filled.Edit) { contextMenuOpen = false; onOpenEdit() }
+            DesktopMenuItem("编辑想法", Icons.Filled.Edit) { contextMenuOpen = false; onOpenEdit() }
             DesktopMenuItem("删除", Icons.Filled.Delete, color = Pal.danger) { contextMenuOpen = false; onDelete() }
         }
     }
 }
 
 @Composable
-private fun IdeaActionChip(label: String, onClick: () -> Unit) {
+private fun IdeaActionChip(
+    label: String,
+    kind: DomainKind = DomainKind.TASK,
+    dark: Boolean = false,
+    onClick: () -> Unit,
+) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(
-                if (hovered) MaterialTheme.colorScheme.secondaryContainer
-                else MaterialTheme.colorScheme.surfaceContainerLow,
-            )
+            .clip(RoundedCornerShape(Pal.radiusCapsule))
+            .background(Candy.soft(kind, dark).copy(alpha = if (hovered) 1f else 0.72f))
             .border(
                 1.dp,
-                if (hovered) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                RoundedCornerShape(8.dp),
+                Candy.main(kind).copy(alpha = if (hovered) 0.55f else 0.28f),
+                RoundedCornerShape(Pal.radiusCapsule),
             )
             .hoverable(interaction)
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 10.dp, vertical = 4.dp),
     ) {
         Text(
             label,
             fontSize = 11.5.sp,
-            color = if (hovered) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = if (hovered) FontWeight.SemiBold else FontWeight.Medium,
+            color = Candy.ink(kind, dark),
             maxLines = 1,
             softWrap = false,
         )
@@ -850,15 +1040,45 @@ private fun IdeaActionChip(label: String, onClick: () -> Unit) {
 
 /** 通用空态占位：小栖 + 温柔文案。 */
 @Composable
-fun EmptyMascotState(text: String, mood: MascotMood = MascotMood.IDLE) {
+fun EmptyMascotState(
+    text: String,
+    mood: MascotMood = MascotMood.IDLE,
+    kind: DomainKind? = null,
+    hint: String? = null,
+) {
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.3f
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
         modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
     ) {
-        YiqiMascot(mood = mood, size = 80.dp)
+        Box(contentAlignment = Alignment.Center) {
+            YiqiMascot(mood = mood, size = 80.dp)
+            if (kind != null) {
+                val icon = when (kind) {
+                    DomainKind.IDEA -> IcIdea
+                    DomainKind.TASK -> IcToday
+                    DomainKind.HABIT -> IcHabit
+                    DomainKind.NOTE -> IcNote
+                }
+                Box(
+                    Modifier.align(Alignment.BottomEnd).offset(x = (-2).dp, y = (-2).dp)
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Candy.soft(kind, dark))
+                        .border(1.5.dp, Candy.main(kind).copy(alpha = 0.35f), RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(icon, null, Modifier.size(16.dp), tint = Candy.main(kind))
+                }
+            }
+        }
         Spacer(Modifier.height(12.dp))
         Text(text, fontSize = 14.sp, color = MaterialTheme.colorScheme.outline)
+        if (!hint.isNullOrBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(hint, fontSize = 12.sp, color = MaterialTheme.colorScheme.outline.copy(alpha = 0.8f))
+        }
     }
 }
 

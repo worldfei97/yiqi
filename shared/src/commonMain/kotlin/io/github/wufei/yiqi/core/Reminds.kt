@@ -1,6 +1,8 @@
 package io.github.wufei.yiqi.core
 
 import io.github.wufei.yiqi.db.Db
+import io.github.wufei.yiqi.db.currentTimeMillis
+import io.github.wufei.yiqi.db.randomUuid
 
 /** 提醒 = 任务时刻前多少分钟，可选一次性贪睡（snooze）。旧版 Reminds.java 的 Kotlin 平移。 */
 object Reminds {
@@ -10,11 +12,27 @@ object Reminds {
     fun load(db: Db, task: Long): List<Int> =
         db.yiqi.remindersQueries.selectMinutesForTask(task).executeAsList().map { it.toInt() }
 
-    /** 整组替换提醒偏移（编辑器保存路径）。 */
-    fun replace(db: Db, task: Long, minutes: List<Int>) {
+    /** 整组替换提醒偏移（编辑器保存路径）：软删旧行保留墓碑，新行补齐 UUID 与时间戳。 */
+    fun replace(
+        db: Db,
+        task: Long,
+        minutes: List<Int>,
+        nowMillis: Long = currentTimeMillis(),
+    ) {
         val yiqi = db.yiqi
-        yiqi.remindersQueries.deleteForTask(task)
-        minutes.forEach { yiqi.remindersQueries.insertForTask(task, it.toLong()) }
+        yiqi.transaction {
+            yiqi.remindersQueries.softDeleteForTask(nowMillis, nowMillis, task)
+            minutes.forEach {
+                yiqi.remindersQueries.insertReminderFull(
+                    task = task,
+                    minutes = it.toLong(),
+                    snooze = null,
+                    deleted = 0L,
+                    uuid = randomUuid(),
+                    updated_at = nowMillis,
+                )
+            }
+        }
     }
 
     /** 规则的偏移表以逗号分隔存放。 */

@@ -30,9 +30,11 @@ object Markdown {
     private val headingRegex = Regex("^(#{1,6})\\s+(.+)$")
     private val listRegex = Regex("^(?:[-+*]|\\d+[.)])\\s+(.*)$")
     private val taskPrefixRegex = Regex("^\\[([ xX])](?:\\s+(.*))?$")
-    private val imageRegex = Regex("^!\\[([^]]*)]\\(([^)]+)\\)$")
+    // 允许目标路径中出现成对括号（如「截图 (1).png」），Markdown 链接/图片目标才不会被截断。
+    private val linkTargetPattern = "(?:[^()]|\\([^()]*\\))+"
+    private val imageRegex = Regex("^!\\[([^]]*)]\\(($linkTargetPattern)\\)$")
     private val ruleRegex = Regex("^([-*_])(?:\\s*\\1){2,}$")
-    private val inlineLinkRegex = Regex("^\\[([^]]+)]\\(([^)]+)\\)")
+    private val inlineLinkRegex = Regex("^\\[([^]]+)]\\(($linkTargetPattern)\\)")
     private val inlineDelimiters = listOf("**", "__", "~~", "`", "*", "_")
     private val tableSepCellRegex = Regex("^:?-{2,}:?$")
 
@@ -355,7 +357,7 @@ object Markdown {
         if (source.isEmpty() || relPath.isEmpty()) return source
         val useCrLf = "\r\n" in source
         val normalized = source.replace("\r\n", "\n")
-        val inlineImgRegex = Regex("!\\[[^]]*]\\(([^)]+)\\)")
+        val inlineImgRegex = Regex("!\\[[^]]*]\\(($linkTargetPattern)\\)")
         val keptLines = mutableListOf<String>()
         var removedStandalone = false
         for (line in normalized.split('\n')) {

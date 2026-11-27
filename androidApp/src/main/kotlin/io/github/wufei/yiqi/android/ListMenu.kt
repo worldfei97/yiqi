@@ -95,9 +95,10 @@ fun ListMenuDialog(list: Lists, onDismiss: () -> Unit, onBump: () -> Unit, onDel
             initialColor = Color(list.color.toInt()),
             initialIcon = list.icon,
             onConfirm = { c, icon ->
+                val now = System.currentTimeMillis()
                 app.db.yiqi.transaction {
-                    app.db.yiqi.listsQueries.setListColor(c.toArgb().toLong(), list._id)
-                    app.db.yiqi.listsQueries.setListIcon(icon, System.currentTimeMillis(), list._id)
+                    app.db.yiqi.listsQueries.setListColor(c.toArgb().toLong(), now, list._id)
+                    app.db.yiqi.listsQueries.setListIcon(icon, now, list._id)
                 }
                 showStyle = false; onBump(); onDismiss()
             },
@@ -118,7 +119,7 @@ fun ListMenuDialog(list: Lists, onDismiss: () -> Unit, onBump: () -> Unit, onDel
                     }
                     onDeleted()
                     showDelete = false; onBump(); onDismiss()
-                }) { Text("删除", color = Pal.danger) }
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { showDelete = false }) { Text("取消") } },
         )
@@ -142,13 +143,13 @@ fun MenuRow(
             .padding(horizontal = 8.dp),
     ) {
         val tint = when {
-            danger -> Pal.danger
+            danger -> MaterialTheme.colorScheme.error
             iconTint != Color.Unspecified -> iconTint
             else -> MaterialTheme.colorScheme.onSurfaceVariant
         }
         Icon(icon, null, Modifier.size(20.dp), tint = tint)
         Spacer(Modifier.width(14.dp))
-        Text(text, fontSize = 15.sp, color = if (danger) Pal.danger else MaterialTheme.colorScheme.onSurface)
+        Text(text, fontSize = 15.sp, color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
     }
 }
 
@@ -159,6 +160,8 @@ fun DraggableListSection(
     selectedKey: String,
     keyPrefix: String,
     dark: Boolean,
+    selectedFill: Color = MaterialTheme.colorScheme.primaryContainer,
+    selectedContent: Color = MaterialTheme.colorScheme.onSecondaryContainer,
     onSelect: (String) -> Unit,
     onMenu: (Lists) -> Unit,
     onDragActiveChange: (Boolean) -> Unit,
@@ -189,11 +192,11 @@ fun DraggableListSection(
                             .onSizeChanged { rowPx = it.height.coerceAtLeast(1) }
                             .padding(horizontal = 12.dp, vertical = 1.dp)
                             .fillMaxWidth().heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .background(
                                 when {
                                     draggingId == id -> MaterialTheme.colorScheme.surfaceVariant
-                                    active -> MaterialTheme.colorScheme.secondaryContainer
+                                    active -> selectedFill
                                     else -> Color.Transparent
                                 },
                             )
@@ -257,12 +260,12 @@ fun DraggableListSection(
                         Text(
                             list.name, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-                            color = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+                            color = if (active) selectedContent else MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.weight(1f),
                         )
                         if (list.pin != 0L) Icon(
                             IcPushPin, "置顶", Modifier.size(14.dp),
-                            tint = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.outline,
+                            tint = if (active) selectedContent else MaterialTheme.colorScheme.outline,
                         )
                     }
                 }

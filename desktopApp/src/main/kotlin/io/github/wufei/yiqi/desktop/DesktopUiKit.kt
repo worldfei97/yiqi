@@ -1,13 +1,16 @@
 package io.github.wufei.yiqi.desktop
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.TooltipArea
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.defaultScrollbarStyle
 import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -24,12 +27,15 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -88,6 +94,7 @@ import com.sun.jna.Native
 import com.sun.jna.platform.win32.User32
 import com.sun.jna.platform.win32.WinDef
 import io.github.wufei.yiqi.notes.IdeaActions
+import io.github.wufei.yiqi.notes.NoteUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -134,6 +141,97 @@ fun BoxScope.DesktopVerticalScrollbar(
     )
 }
 
+/**
+ * 瀑布流（LazyVerticalStaggeredGrid）没有官方 scrollbar 适配器；
+ * 这里按可见卡片的平均高度估算内容高度，保证可拖拽定位。
+ */
+@Composable
+fun BoxScope.DesktopVerticalScrollbar(
+    gridState: LazyStaggeredGridState,
+    lanes: Int,
+    modifier: Modifier = Modifier,
+) {
+    val safeLanes = lanes.coerceAtLeast(1)
+    val style = defaultScrollbarStyle().copy(
+        unhoverColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.28f),
+        hoverColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.58f),
+        thickness = 6.dp,
+    )
+    val adapter = remember(gridState, safeLanes) {
+        object : androidx.compose.foundation.v2.ScrollbarAdapter {
+            private fun averageItemHeight(): Double {
+                val info = gridState.layoutInfo
+                val visible = info.visibleItemsInfo
+                if (visible.isEmpty()) return 1.0
+                return visible.sumOf { it.size.height + info.mainAxisItemSpacing }.toDouble() /
+                    visible.size.toDouble()
+            }
+
+            private fun contentHeight(): Double {
+                val info = gridState.layoutInfo
+                val rows = ((info.totalItemsCount + safeLanes - 1) / safeLanes).coerceAtLeast(1)
+                return rows * averageItemHeight() + info.beforeContentPadding + info.afterContentPadding
+            }
+
+            override val scrollOffset: Double
+                get() = (gridState.firstVisibleItemIndex / safeLanes) * averageItemHeight() +
+                    gridState.firstVisibleItemScrollOffset
+
+            override val contentSize: Double
+                get() = contentHeight()
+
+            override val viewportSize: Double
+                get() {
+                    val info = gridState.layoutInfo
+                    return (info.viewportEndOffset - info.viewportStartOffset).toDouble().coerceAtLeast(1.0)
+                }
+
+            override suspend fun scrollTo(scrollOffset: Double) {
+                val info = gridState.layoutInfo
+                if (info.totalItemsCount <= 0) return
+                val avg = averageItemHeight().coerceAtLeast(1.0)
+                val target = scrollOffset.coerceIn(0.0, (contentSize - viewportSize).coerceAtLeast(0.0))
+                val row = (target / avg).toInt()
+                val index = (row * safeLanes).coerceIn(0, info.totalItemsCount - 1)
+                gridState.scrollToItem(index, (target - row * avg).toInt())
+            }
+        }
+    }
+    VerticalScrollbar(
+        adapter = adapter,
+        style = style,
+        modifier = modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 4.dp, horizontal = 2.dp),
+    )
+}
+
+/** 桌面端悬停提示：IconButton 的 contentDescription 不会自动显示为 Tooltip。 */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun DesktopTooltip(
+    text: String,
+    shortcut: String? = null,
+    content: @Composable () -> Unit,
+) {
+    TooltipArea(
+        tooltip = {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.inverseSurface,
+                contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                shadowElevation = 6.dp,
+            ) {
+                Text(
+                    if (shortcut.isNullOrBlank()) text else "$text  ·  $shortcut",
+                    fontSize = 11.5.sp,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                )
+            }
+        },
+        delayMillis = 500,
+        content = content,
+    )
+}
+
 /** Windows 风格紧凑搜索栏（38dp 高度，与标题与按钮齐平，避免 56dp 移动端大框显得笨重）。 */
 @Composable
 fun DesktopSearchBox(
@@ -145,9 +243,9 @@ fun DesktopSearchBox(
 ) {
     Surface(
         modifier = modifier.height(38.dp),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(Pal.radiusCapsule),
         color = MaterialTheme.colorScheme.surface,
-        border = Pal.softCardBorder(MaterialTheme.colorScheme),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.9f)),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -169,8 +267,10 @@ fun DesktopSearchBox(
                 )
             }
             if (value.isNotEmpty()) {
-                IconButton(onClick = { onValueChange("") }, modifier = Modifier.size(22.dp)) {
-                    Icon(Icons.Filled.Close, "清空", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.outline)
+                DesktopTooltip("清空搜索") {
+                    IconButton(onClick = { onValueChange("") }, modifier = Modifier.size(22.dp)) {
+                        Icon(Icons.Filled.Close, "清空", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.outline)
+                    }
                 }
             }
         }
@@ -290,14 +390,21 @@ fun DesktopToastWindow(
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                if (alert.isTest) "意栖 · 提醒测试" else "意栖 · 待办提醒",
+                                when {
+                                    alert.isSummary -> "意栖 · 错过提醒"
+                                    alert.isTest -> "意栖 · 提醒测试"
+                                    alert.isHabit -> "意栖 · 习惯提醒"
+                                    else -> "意栖 · 待办提醒"
+                                },
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.weight(1f),
                             )
-                            IconButton(onClick = { DesktopApp.dismissActiveToast() }, modifier = Modifier.size(22.dp)) {
-                                Icon(Icons.Filled.Close, "关闭", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.outline)
+                            DesktopTooltip("关闭提醒") {
+                                IconButton(onClick = { DesktopApp.dismissActiveToast() }, modifier = Modifier.size(22.dp)) {
+                                    Icon(Icons.Filled.Close, "关闭", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.outline)
+                                }
                             }
                         }
                         Text(
@@ -305,20 +412,36 @@ fun DesktopToastWindow(
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
+                            maxLines = if (alert.isSummary) 2 else 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Spacer(Modifier.height(4.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            if (!alert.isTest) {
-                                TextButton(onClick = { DesktopApp.completeActiveToast() }) {
-                                    Text("完成", fontSize = 12.sp)
+                            when {
+                                alert.isSummary -> {
+                                    TextButton(onClick = { DesktopApp.dismissActiveToast() }) {
+                                        Text("知道了", fontSize = 12.sp)
+                                    }
                                 }
-                                TextButton(onClick = { DesktopApp.snoozeActiveToast(5) }) {
-                                    Text("5分钟后", fontSize = 12.sp)
+                                alert.isTest -> {
+                                    Text("点击右上角或 18 秒后自动收起", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
                                 }
-                            } else {
-                                Text("点击右上角或 18 秒后自动收起", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                                alert.isHabit -> {
+                                    TextButton(onClick = { DesktopApp.checkInActiveHabitToast() }) {
+                                        Text("打卡 +1", fontSize = 12.sp)
+                                    }
+                                    TextButton(onClick = { DesktopApp.dismissActiveToast() }) {
+                                        Text("知道了", fontSize = 12.sp)
+                                    }
+                                }
+                                else -> {
+                                    TextButton(onClick = { DesktopApp.completeActiveToast() }) {
+                                        Text("完成", fontSize = 12.sp)
+                                    }
+                                    TextButton(onClick = { DesktopApp.snoozeActiveToast(5) }) {
+                                        Text("5分钟后", fontSize = 12.sp)
+                                    }
+                                }
                             }
                         }
                     }
@@ -342,7 +465,7 @@ fun DesktopQuickCaptureWindow(
     onClose: () -> Unit,
 ) {
     val barWidth = 568
-    val barHeight = 224
+    val barHeight = 260
     val pos = remember {
         runCatching {
             val bounds = GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds
@@ -353,15 +476,18 @@ fun DesktopQuickCaptureWindow(
     }
 
     var input by remember { mutableStateOf("") }
-    var pendingAttachments by remember { mutableStateOf<List<Triple<String, String, Long>>>(emptyList()) }
+    var pendingAttachments by remember { mutableStateOf<List<StagedDesktopMedia>>(emptyList()) }
     var pasteHint by remember { mutableStateOf("") }
+    val audioRecorder = remember { WindowsAudioRecorder() }
     val focusRequester = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
+    val attachScroll = rememberScrollState()
 
     fun cleanupStaged() {
-        pendingAttachments.forEach { (path, _, _) ->
-            runCatching { DesktopApp.mediaDir.resolve(path).delete() }
-            WindowsMedia.evictMediaCache(path)
+        audioRecorder.cancel()
+        pendingAttachments.forEach { m ->
+            runCatching { DesktopApp.mediaDir.resolve(m.path).delete() }
+            WindowsMedia.evictMediaCache(m.path)
         }
         pendingAttachments = emptyList()
         pasteHint = ""
@@ -375,7 +501,7 @@ fun DesktopQuickCaptureWindow(
 
     fun pasteMedia() {
         scope.launch(Dispatchers.Swing) {
-            val imported = withContext(Dispatchers.IO) { WindowsMedia.importClipboardMedia() }
+            val imported = withContext(Dispatchers.IO) { WindowsMedia.importClipboardMediaWithMeta() }
             if (imported.isNotEmpty()) {
                 pendingAttachments = pendingAttachments + imported
                 pasteHint = "已粘贴 ${pendingAttachments.size} 个附件"
@@ -383,15 +509,42 @@ fun DesktopQuickCaptureWindow(
         }
     }
 
+    fun stopRecordingToPending() {
+        val take = audioRecorder.stop(save = true)
+        if (take != null) {
+            pendingAttachments = pendingAttachments + StagedDesktopMedia(
+                path = take.relPath,
+                mime = "audio/wav",
+                size = take.size,
+                duration = take.durationMs,
+                sha256 = take.sha256,
+            )
+            pasteHint = "已录制语音 ${WindowsAudio.formatAudioTime(take.durationMs)}"
+        } else if (audioRecorder.errorHint.isNotBlank()) {
+            pasteHint = audioRecorder.errorHint
+        }
+    }
+
     fun submitAndClose() {
+        if (audioRecorder.recording) {
+            stopRecordingToPending()
+        }
         val text = input.trim()
         if (text.isEmpty() && pendingAttachments.isEmpty()) return
         val now = System.currentTimeMillis()
-        val toSave = pendingAttachments.map { (path, mime, len) ->
-            val size = if (len > 0L) len else DesktopApp.mediaDir.resolve(path).takeIf { it.isFile }?.length() ?: 0L
-            Triple(path, mime, size)
+        val toSave = pendingAttachments.map { m ->
+            val file = DesktopApp.mediaDir.resolve(m.path)
+            val size = if (m.size > 0L) m.size else file.takeIf { it.isFile }?.length() ?: 0L
+            val hash = m.sha256.ifBlank { runCatching { NoteUtils.sha256(file) }.getOrDefault("") }
+            IdeaActions.IdeaAttachmentInput(
+                path = m.path,
+                mime = m.mime,
+                size = size,
+                duration = m.duration,
+                sha256 = hash,
+            )
         }
-        IdeaActions.createQuickIdea(DesktopApp.db, text, toSave, now)
+        IdeaActions.createIdea(DesktopApp.db, text, toSave, now)
         pendingAttachments = emptyList()
         pasteHint = ""
         input = ""
@@ -467,8 +620,10 @@ fun DesktopQuickCaptureWindow(
                         ) {
                             Text("打开主窗", fontSize = 12.sp, maxLines = 1, softWrap = false)
                         }
-                        IconButton(onClick = ::closeWithCleanup, modifier = Modifier.size(26.dp)) {
-                            Icon(Icons.Filled.Close, "关闭", modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.outline)
+                        DesktopTooltip("关闭速记", "Esc") {
+                            IconButton(onClick = ::closeWithCleanup, modifier = Modifier.size(26.dp)) {
+                                Icon(Icons.Filled.Close, "关闭", modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.outline)
+                            }
                         }
                     }
 
@@ -489,9 +644,21 @@ fun DesktopQuickCaptureWindow(
                                             submitAndClose()
                                             true
                                         }
-                                        ev.isCtrlPressed && ev.key == Key.V && WindowsMedia.hasClipboardMedia() -> {
-                                            pasteMedia()
-                                            true
+                                        ev.isCtrlPressed && ev.key == Key.V &&
+                                            (WindowsMedia.hasClipboardMedia() || (ev.isShiftPressed && WindowsMedia.hasClipboardText())) -> {
+                                            if (ev.isShiftPressed) {
+                                                val text = WindowsMedia.readClipboardText()
+                                                if (!text.isNullOrEmpty()) {
+                                                    input = input + text
+                                                    true
+                                                } else false
+                                            } else if (WindowsMedia.preferClipboardText()) {
+                                                WindowsMedia.readClipboardText()?.let { input = input + it }
+                                                true
+                                            } else {
+                                                pasteMedia()
+                                                true
+                                            }
                                         }
                                         ev.key == Key.Escape -> {
                                             closeWithCleanup()
@@ -505,19 +672,27 @@ fun DesktopQuickCaptureWindow(
                     )
 
                     // 粘贴附件胶囊行（有附件时展示）
-                    if (pendingAttachments.isNotEmpty()) {
+                    if (pendingAttachments.isNotEmpty() || pasteHint.isNotBlank()) {
+                        Box(Modifier.fillMaxWidth().heightIn(max = 88.dp)) {
+                        Column(Modifier.fillMaxSize().verticalScroll(attachScroll)) {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(
-                                pasteHint.ifBlank { "已粘贴 ${pendingAttachments.size} 个附件" },
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.align(Alignment.CenterVertically),
-                            )
-                            pendingAttachments.forEach { (path, _, _) ->
+                            if (pasteHint.isNotBlank() || pendingAttachments.isNotEmpty()) {
+                                Text(
+                                    pasteHint.ifBlank { "已附加 ${pendingAttachments.size} 个附件" },
+                                    fontSize = 11.sp,
+                                    color = if (audioRecorder.errorHint.isNotBlank() && pasteHint == audioRecorder.errorHint) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                    modifier = Modifier.align(Alignment.CenterVertically),
+                                )
+                            }
+                            pendingAttachments.forEach { m ->
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.clip(RoundedCornerShape(7.dp))
@@ -525,42 +700,74 @@ fun DesktopQuickCaptureWindow(
                                         .padding(start = 7.dp, end = 3.dp, top = 2.dp, bottom = 2.dp),
                                 ) {
                                     Text(
-                                        path,
+                                        m.path,
                                         fontSize = 11.sp,
                                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.widthIn(max = 140.dp),
                                     )
-                                    IconButton(
-                                        onClick = {
-                                            runCatching { DesktopApp.mediaDir.resolve(path).delete() }
-                                            WindowsMedia.evictMediaCache(path)
-                                            pendingAttachments = pendingAttachments.filterNot { it.first == path }
-                                            pasteHint = if (pendingAttachments.isEmpty()) "" else "已粘贴 ${pendingAttachments.size} 个附件"
-                                        },
-                                        modifier = Modifier.size(16.dp),
-                                    ) {
-                                        Icon(Icons.Filled.Close, "移除附件", modifier = Modifier.size(11.dp))
+                                    DesktopTooltip("移除附件") {
+                                        IconButton(
+                                            onClick = {
+                                                runCatching { DesktopApp.mediaDir.resolve(m.path).delete() }
+                                                WindowsMedia.evictMediaCache(m.path)
+                                                pendingAttachments = pendingAttachments.filterNot { it.path == m.path }
+                                                pasteHint = if (pendingAttachments.isEmpty()) "" else "已附加 ${pendingAttachments.size} 个附件"
+                                            },
+                                            modifier = Modifier.size(16.dp),
+                                        ) {
+                                            Icon(Icons.Filled.Close, "移除附件", modifier = Modifier.size(11.dp))
+                                        }
                                     }
                                 }
                             }
                         }
+                        }
+                        DesktopVerticalScrollbar(attachScroll)
+                        }
                     }
 
-                    // 底部快捷键提示 + 记录按钮
+                    // 底部快捷键提示 + 语音按钮 + 记录按钮
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            "Enter 记录 · Shift+Enter 换行 · Ctrl+V 贴图 · Esc 关闭",
+                            if (audioRecorder.recording) {
+                                "正在录音 ${WindowsAudio.formatAudioTime(audioRecorder.elapsedMs)} · 点击麦克风完成"
+                            } else {
+                                "Enter 记录 · Shift+Enter 换行 · Ctrl+V 贴图 · Esc 关闭"
+                            },
                             fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.outline,
+                            color = if (audioRecorder.recording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(6.dp))
+                        DesktopTooltip(if (audioRecorder.recording) "停止录音" else "开始语音记录") {
+                            IconButton(
+                                onClick = {
+                                    if (audioRecorder.recording) {
+                                        stopRecordingToPending()
+                                    } else {
+                                        DesktopAudioPlayer.stop()
+                                        if (!audioRecorder.start() && audioRecorder.errorHint.isNotBlank()) {
+                                            pasteHint = audioRecorder.errorHint
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    IcMic,
+                                    if (audioRecorder.recording) "停止录音" else "语音录音",
+                                    modifier = Modifier.size(18.dp),
+                                    tint = if (audioRecorder.recording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(6.dp))
                         Button(
-                            enabled = input.isNotBlank() || pendingAttachments.isNotEmpty(),
+                            enabled = input.isNotBlank() || pendingAttachments.isNotEmpty() || audioRecorder.recording,
                             onClick = ::submitAndClose,
                             shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),

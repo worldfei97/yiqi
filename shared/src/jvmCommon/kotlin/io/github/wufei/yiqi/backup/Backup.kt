@@ -1,7 +1,13 @@
+@file:OptIn(ExperimentalTime::class)
+
 package io.github.wufei.yiqi.backup
 
 import io.github.wufei.yiqi.db.Attachments
+import io.github.wufei.yiqi.db.DataMigrator
 import io.github.wufei.yiqi.db.Db
+import io.github.wufei.yiqi.db.Habit_logs
+import io.github.wufei.yiqi.db.Habits
+import io.github.wufei.yiqi.db.Ideas
 import io.github.wufei.yiqi.db.Lists
 import io.github.wufei.yiqi.db.Notes
 import io.github.wufei.yiqi.db.Reminders
@@ -9,9 +15,9 @@ import io.github.wufei.yiqi.db.Series
 import io.github.wufei.yiqi.db.Subs
 import io.github.wufei.yiqi.db.Tags
 import io.github.wufei.yiqi.db.Tasks
-import kotlinx.datetime.Instant
-import kotlinx.datetime.LocalDateTime
+import io.github.wufei.yiqi.notes.NoteUtils
 import kotlinx.datetime.TimeZone
+import kotlinx.datetime.number
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -29,7 +35,6 @@ import kotlinx.serialization.json.put
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
-import java.io.InputStream
 import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 import java.util.Base64
@@ -37,27 +42,42 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import kotlin.time.ExperimentalTime
+import kotlin.time.Instant
 
 /**
- * 完整备份：data.json + 全部被引用的媒体文件（ZIP：`data.json + media/`，`app=yiqi`）。
- * 旧版 schema 8/9/10/11 的 JSON 仍可读——动态插行，缺的新列（uuid/updated_at/墓碑）落默认值。
- * 安全副本（pre-import zip）与设置节的落盘是平台层的事，分别由调用方与 settings 节承担。
+ * 完整备份：data.json + 全部被引用的媒体文件（ZIP：`data.json + media/`，`app=yiqi`，`schema=14`）。
+ * 旧版 schema <= 13 的 ZIP/JSON 仍可读——动态插行后自动运行 `DataMigrator.migrate` 完成四域数据归位。
  */
 object Backup {
     const val MIME = "application/zip"
     const val APP = "yiqi"
     const val FORMAT = 1L
-    const val SCHEMA = 13L
+    const val SCHEMA = 14L
     private const val BLOB_PREFIX = "\u0001b64:"
     private val COLUMN = Regex("[A-Za-z_][A-Za-z0-9_]*")
-    val TABLES = listOf("lists", "series", "tasks", "reminders", "subs", "tags", "notes", "attachments")
-    val CLEAR_ORDER = listOf("attachments", "notes", "reminders", "subs", "tags", "tasks", "series", "lists")
+    val TABLES = listOf(
+        "lists", "ideas", "habits", "habit_logs", "series",
+        "tasks", "reminders", "subs", "tags", "notes", "attachments",
+    )
+    val CLEAR_ORDER = listOf(
+        "attachments", "habit_logs", "habits", "ideas", "notes",
+        "reminders", "subs", "tags", "tasks", "series", "lists",
+    )
 
-    class Result(val tasks: Int, val notes: Int, val safety: String?, val settings: JsonObject?)
+    class Result(
+        val tasks: Int,
+        val notes: Int,
+        val safety: String?,
+        val settings: JsonObject?,
+        val ideas: Int = 0,
+        val habits: Int = 0,
+    )
 
     fun fileName(nowMillis: Long): String {
         val t = Instant.fromEpochMilliseconds(nowMillis).toLocalDateTime(TimeZone.currentSystemDefault())
-        return "yiqi-backup-" + "%04d%02d%02d-%02d%02d%02d".format(t.year, t.monthNumber, t.dayOfMonth, t.hour, t.minute, t.second) + ".zip"
+        return "yiqi-backup-" + "%04d%02d%02d-%02d%02d%02d".format(
+            t.year, t.month.number, t.day, t.hour, t.minute, t.second,
+        ) + ".zip"
     }
 
     /** 导出。媒体内容经 mediaLoader 注入（平台层负责把附件名读成字节），读不到的条目跳过。 */
@@ -99,27 +119,52 @@ object Backup {
             File(staging, safeName(name)).writeBytes(content)
         }
 
+        val nowMillis = System.currentTimeMillis()
         var tasks = 0
         var notes = 0
+        var ideas = 0
+        var habits = 0
         db.yiqi.transaction {
             CLEAR_ORDER.forEach { table -> db.driver.execute(null, "DELETE FROM $table", 0, null) }
             for (table in TABLES) {
                 val rows = tables[table] as? JsonArray ?: continue
-                var alive = 0
                 for (row in rows) {
-                    val obj = row.jsonObject
-                    insertRow(db, table, obj)
-                    if ((table == "tasks" || table == "notes") && (obj.lng("deleted") ?: 0L) == 0L) alive++
+                    insertRow(db, table, row.jsonObject)
                 }
-                if (table == "tasks") tasks = alive
-                if (table == "notes") notes = alive
             }
             // 旧备份可能带「跟随输入」清单；现在每个清单只服务一种内容
             db.driver.execute(null, "UPDATE lists SET default_kind=1 WHERE default_kind=0", 0, null)
+
+            if (schema <= 13L) {
+                DataMigrator.migrate(db, nowMillis)
+            }
+
+            // 为缺失 sha256 的导入附件补全内容指纹（若随包带有媒体字节）
+            db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList().forEach { att ->
+                if (att.sha256.isBlank()) {
+                    val mediaBytes = runCatching { payload.media[safeName(att.path)] }.getOrNull()
+                    if (mediaBytes != null) {
+                        val digest = NoteUtils.sha256(mediaBytes)
+                        db.yiqi.attachmentsQueries.setAttachmentSha256(digest, nowMillis, att._id)
+                    }
+                }
+            }
+
+            tasks = db.yiqi.tasksQueries.countAliveTasks().executeAsOne().toInt()
+            notes = db.yiqi.notesQueries.selectAllNotes().executeAsList().count { it.deleted == 0L }
+            ideas = db.yiqi.ideasQueries.countAliveIdeas().executeAsOne().toInt()
+            habits = db.yiqi.habitsQueries.countAliveHabits().executeAsOne().toInt()
         }
 
         replaceMedia(mediaDir, staging)
-        return Result(tasks, notes, safety, root["settings"] as? JsonObject)
+        return Result(
+            tasks = tasks,
+            notes = notes,
+            safety = safety,
+            settings = root["settings"] as? JsonObject,
+            ideas = ideas,
+            habits = habits,
+        )
     }
 
     private class Payload(val root: JsonObject, val media: MutableMap<String, ByteArray>)
@@ -154,6 +199,9 @@ object Backup {
         put("exported", System.currentTimeMillis())
         put("tables", buildJsonObject {
             put("lists", JsonArray(db.yiqi.listsQueries.selectAllLists().executeAsList().map(::listJson)))
+            put("ideas", JsonArray(db.yiqi.ideasQueries.selectAllIdeas().executeAsList().map(::ideaJson)))
+            put("habits", JsonArray(db.yiqi.habitsQueries.selectAllHabits().executeAsList().map(::habitJson)))
+            put("habit_logs", JsonArray(db.yiqi.habit_logsQueries.selectAllLogs().executeAsList().map(::habitLogJson)))
             put("series", JsonArray(db.yiqi.seriesQueries.selectAllSeries().executeAsList().map(::seriesJson)))
             put("tasks", JsonArray(db.yiqi.tasksQueries.selectAllTasks().executeAsList().map(::taskJson)))
             put("reminders", JsonArray(db.yiqi.remindersQueries.selectAllReminders().executeAsList().map(::reminderJson)))
@@ -169,6 +217,28 @@ object Backup {
         put("_id", r._id); put("name", r.name); put("color", r.color); put("icon", r.icon)
         put("grp", r.grp); put("sort", r.sort); put("pin", r.pin); put("default_kind", r.default_kind)
         put("uuid", r.uuid); put("deleted", r.deleted); put("updated_at", r.updated_at)
+    }
+
+    private fun ideaJson(r: Ideas): JsonObject = buildJsonObject {
+        put("_id", r._id); put("content", r.content); put("created", r.created)
+        put("deleted", r.deleted); put("uuid", r.uuid); put("updated_at", r.updated_at)
+    }
+
+    private fun habitJson(r: Habits): JsonObject = buildJsonObject {
+        put("_id", r._id); put("title", r.title); put("description", r.description)
+        put("icon", r.icon); put("color", r.color); put("period_tag", r.period_tag)
+        put("freq_type", r.freq_type); put("freq_value", r.freq_value)
+        put("target_count", r.target_count); put("unit", r.unit)
+        put("remind_time", r.remind_time); put("start_date", r.start_date)
+        put("archived", r.archived); put("sort", r.sort); put("created", r.created)
+        put("deleted", r.deleted); put("uuid", r.uuid); put("updated_at", r.updated_at)
+    }
+
+    private fun habitLogJson(r: Habit_logs): JsonObject = buildJsonObject {
+        put("_id", r._id); put("habit", r.habit); put("habit_uuid", r.habit_uuid)
+        put("log_date", r.log_date); put("count", r.count); put("memo", r.memo)
+        put("created", r.created); put("deleted", r.deleted)
+        put("uuid", r.uuid); put("updated_at", r.updated_at)
     }
 
     private fun seriesJson(r: Series): JsonObject = buildJsonObject {
@@ -189,17 +259,17 @@ object Backup {
 
     private fun reminderJson(r: Reminders): JsonObject = buildJsonObject {
         put("_id", r._id); put("task", r.task); put("minutes", r.minutes); put("snooze", r.snooze)
-        put("uuid", r.uuid); put("updated_at", r.updated_at)
+        put("deleted", r.deleted); put("uuid", r.uuid); put("updated_at", r.updated_at)
     }
 
     private fun subJson(r: Subs): JsonObject = buildJsonObject {
         put("_id", r._id); put("task", r.task); put("title", r.title); put("done", r.done); put("sort", r.sort)
-        put("uuid", r.uuid); put("updated_at", r.updated_at)
+        put("deleted", r.deleted); put("uuid", r.uuid); put("updated_at", r.updated_at)
     }
 
     private fun tagJson(r: Tags): JsonObject = buildJsonObject {
         put("_id", r._id); put("task", r.task); put("tag", r.tag)
-        put("uuid", r.uuid); put("updated_at", r.updated_at)
+        put("deleted", r.deleted); put("uuid", r.uuid); put("updated_at", r.updated_at)
     }
 
     private fun noteJson(r: Notes): JsonObject = buildJsonObject {
@@ -211,8 +281,9 @@ object Backup {
     }
 
     private fun attachmentJson(r: Attachments): JsonObject = buildJsonObject {
-        put("_id", r._id); put("note", r.note); put("path", r.path); put("mime", r.mime)
+        put("_id", r._id); put("note", r.note); put("idea", r.idea); put("path", r.path); put("mime", r.mime)
         put("size", r.size); put("duration", r.duration); put("sort", r.sort)
+        put("sha256", r.sha256); put("deleted", r.deleted)
         put("uuid", r.uuid); put("updated_at", r.updated_at)
     }
 

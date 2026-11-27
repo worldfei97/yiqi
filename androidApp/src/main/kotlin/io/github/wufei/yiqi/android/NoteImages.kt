@@ -3,6 +3,8 @@ package io.github.wufei.yiqi.android
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.os.Build
 import android.util.LruCache
 import androidx.compose.foundation.Image
@@ -69,7 +71,7 @@ import java.io.File
 import kotlin.math.roundToInt
 
 private const val MAX_THUMBNAILS = 5
-private const val THUMBNAIL_SIZE = 480
+internal const val THUMBNAIL_SIZE = 480
 private const val PREVIEW_SIZE = 2048
 
 @Composable
@@ -124,7 +126,8 @@ internal fun NoteImageViewer(files: List<File>, initialImage: Int, onDelete: (In
     var pendingDelete by remember { mutableStateOf<Int?>(null) }
     var zoomed by remember { mutableStateOf(false) }
     LaunchedEffect(current) { zoomed = false }
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        DialogSystemBars(darkBackground = true)
         Column(Modifier.fillMaxSize().background(Color.Black).navigationBarsPadding()) {
             Row(
                 Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp),
@@ -220,7 +223,7 @@ private val thumbnails = object : LruCache<ThumbnailKey, Bitmap>(16 * 1024 * 102
 }
 
 @Composable
-private fun noteImage(file: File, limit: Int): State<Result<ImageBitmap>?> =
+internal fun noteImage(file: File, limit: Int): State<Result<ImageBitmap>?> =
     produceState<Result<ImageBitmap>?>(null, file, limit) {
         value = withContext(Dispatchers.IO) {
             runCatching {
@@ -251,5 +254,37 @@ private fun decodeImage(file: File, limit: Int): Bitmap {
     val largestSide = maxOf(bounds.outWidth, bounds.outHeight)
     var sample = 1
     while (largestSide / sample > limit) sample *= 2
-    return requireNotNull(BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample }))
+    val decoded = requireNotNull(BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample }))
+    return rotateForExif(file, decoded)
+}
+
+/** Android 8.x 的 BitmapFactory 不读取 EXIF 方向，竖拍图会横置；这里手动旋转。 */
+@Suppress("DEPRECATION")
+private fun rotateForExif(file: File, bitmap: Bitmap): Bitmap {
+    val orientation = runCatching {
+        ExifInterface(file.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+    val matrix = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.setScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> {
+            matrix.setRotate(90f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+        ExifInterface.ORIENTATION_TRANSVERSE -> {
+            matrix.setRotate(-90f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(-90f)
+        else -> return bitmap
+    }
+    val rotated = runCatching {
+        Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    }.getOrNull()
+    if (rotated == null || rotated === bitmap) return bitmap
+    bitmap.recycle()
+    return rotated
 }

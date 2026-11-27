@@ -1,0 +1,355 @@
+package io.github.wufei.yiqi.desktop
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import io.github.wufei.yiqi.db.Habits
+import io.github.wufei.yiqi.db.Ideas
+import io.github.wufei.yiqi.db.Notes
+import io.github.wufei.yiqi.db.Tasks
+import io.github.wufei.yiqi.notes.Markdown
+import io.github.wufei.yiqi.notes.NoteUtils
+import kotlinx.coroutines.delay
+
+private sealed interface SearchRow {
+    data class Header(val title: String, val count: Int) : SearchRow
+    data class TaskRow(val task: Tasks) : SearchRow
+    data class IdeaRow(val idea: Ideas) : SearchRow
+    data class HabitRow(val habit: Habits) : SearchRow
+    data class NoteRow(val note: Notes) : SearchRow
+}
+
+private fun SearchRow.key(): String? = when (this) {
+    is SearchRow.Header -> null
+    is SearchRow.TaskRow -> "t-${task._id}"
+    is SearchRow.IdeaRow -> "i-${idea._id}"
+    is SearchRow.HabitRow -> "h-${habit._id}"
+    is SearchRow.NoteRow -> "n-${note._id}"
+}
+
+/**
+ * 全局搜索：支持 ↑/↓ 选择、Enter 打开、Esc/Ctrl+K 关闭；
+ * 想法结果直接打开对应编辑弹窗，而不是只切到想法页。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun DesktopGlobalSearchDialog(
+    onOpenTask: (Long) -> Unit,
+    onOpenHabit: (Long) -> Unit,
+    onOpenNote: (Long) -> Unit,
+    onOpenIdea: (Long) -> Unit,
+    onClose: () -> Unit,
+) {
+    val db = DesktopApp.db
+    var query by remember { mutableStateOf("") }
+    var domainFilter by remember { mutableIntStateOf(0) }
+    val focus = remember { FocusRequester() }
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.3f
+    LaunchedEffect(Unit) {
+        delay(50)
+        runCatching { focus.requestFocus() }
+    }
+    val q = query.trim()
+    val result = remember(q) {
+        if (q.isEmpty()) NoteUtils.GlobalSearchResult()
+        else NoteUtils.searchAcrossDomains(db, q, limitPerGroup = 20)
+    }
+    val showIdeas = domainFilter == 0 || domainFilter == 1
+    val showTasks = domainFilter == 0 || domainFilter == 2
+    val showHabits = domainFilter == 0 || domainFilter == 3
+    val showNotes = domainFilter == 0 || domainFilter == 4
+
+    val rows = remember(q, domainFilter, result) {
+        buildList {
+            if (q.isEmpty()) return@buildList
+            if (showTasks && result.tasks.isNotEmpty()) {
+                add(SearchRow.Header("待办", result.tasks.size))
+                result.tasks.forEach { add(SearchRow.TaskRow(it)) }
+            }
+            if (showIdeas && result.ideas.isNotEmpty()) {
+                add(SearchRow.Header("想法", result.ideas.size))
+                result.ideas.forEach { add(SearchRow.IdeaRow(it)) }
+            }
+            if (showHabits && result.habits.isNotEmpty()) {
+                add(SearchRow.Header("习惯", result.habits.size))
+                result.habits.forEach { add(SearchRow.HabitRow(it)) }
+            }
+            if (showNotes && result.notes.isNotEmpty()) {
+                add(SearchRow.Header("记事", result.notes.size))
+                result.notes.forEach { add(SearchRow.NoteRow(it)) }
+            }
+        }
+    }
+    val selectableKeys = remember(rows) { rows.mapNotNull { it.key() } }
+    var selectedKey by remember(q, domainFilter) { mutableStateOf<String?>(null) }
+    LaunchedEffect(selectableKeys) {
+        if (selectedKey !in selectableKeys) selectedKey = selectableKeys.firstOrNull()
+    }
+    val listState = rememberLazyListState()
+    LaunchedEffect(selectedKey) {
+        val key = selectedKey ?: return@LaunchedEffect
+        val idx = rows.indexOfFirst { it.key() == key }
+        if (idx >= 0) listState.animateScrollToItem(idx)
+    }
+
+    fun moveSelection(delta: Int) {
+        val keys = selectableKeys
+        if (keys.isEmpty()) return
+        val current = keys.indexOf(selectedKey)
+        val next = if (current < 0) {
+            if (delta > 0) 0 else keys.lastIndex
+        } else {
+            (current + delta).coerceIn(0, keys.lastIndex)
+        }
+        selectedKey = keys[next]
+    }
+
+    fun activate(key: String?) {
+        if (key == null) return
+        onClose()
+        when {
+            key.startsWith("t-") -> onOpenTask(key.removePrefix("t-").toLongOrNull() ?: return)
+            key.startsWith("i-") -> onOpenIdea(key.removePrefix("i-").toLongOrNull() ?: return)
+            key.startsWith("h-") -> onOpenHabit(key.removePrefix("h-").toLongOrNull() ?: return)
+            key.startsWith("n-") -> onOpenNote(key.removePrefix("n-").toLongOrNull() ?: return)
+        }
+    }
+
+    fun keyHandler(ev: androidx.compose.ui.input.key.KeyEvent): Boolean {
+        if (ev.type != KeyEventType.KeyDown) return false
+        return when {
+            ev.key == Key.DirectionDown -> {
+                moveSelection(1)
+                true
+            }
+            ev.key == Key.DirectionUp -> {
+                moveSelection(-1)
+                true
+            }
+            ev.key == Key.Enter -> {
+                activate(selectedKey)
+                true
+            }
+            ev.key == Key.Escape || (ev.isCtrlPressed && ev.key == Key.K) -> {
+                onClose()
+                true
+            }
+            else -> false
+        }
+    }
+
+    Dialog(onDismissRequest = onClose) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = Pal.softCardBorder(MaterialTheme.colorScheme),
+            tonalElevation = 8.dp,
+            modifier = Modifier.onPreviewKeyEvent { keyHandler(it) },
+        ) {
+            Column(Modifier.width(560.dp).heightIn(max = 600.dp).padding(20.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus).onPreviewKeyEvent { keyHandler(it) },
+                    placeholder = { Text("全局搜索想法、待办、习惯、记事…") },
+                    singleLine = true,
+                    leadingIcon = { Icon(Icons.Filled.Search, null, Modifier.size(18.dp)) },
+                )
+                Spacer(Modifier.height(10.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    listOf(
+                        0 to "全部",
+                        1 to "想法${if (q.isNotEmpty()) " (${result.ideas.size})" else ""}",
+                        2 to "待办${if (q.isNotEmpty()) " (${result.tasks.size})" else ""}",
+                        3 to "习惯${if (q.isNotEmpty()) " (${result.habits.size})" else ""}",
+                        4 to "记事${if (q.isNotEmpty()) " (${result.notes.size})" else ""}",
+                    ).forEach { (idx, label) ->
+                        val active = domainFilter == idx
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (active) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceContainerLow,
+                                )
+                                .clickable { domainFilter = idx }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                label,
+                                fontSize = 12.sp,
+                                fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                                color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Box(Modifier.weight(1f, fill = false).fillMaxWidth()) {
+                    if (q.isEmpty()) {
+                        Text(
+                            "输入关键词即可同时检索四域内容",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    } else if (rows.isEmpty()) {
+                        EmptyMascotState("没有找到「$q」")
+                    } else {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxWidth().padding(end = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            itemsIndexed(rows) { _, row ->
+                                when (row) {
+                                    is SearchRow.Header -> Text(
+                                        "${row.title} (${row.count})",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.outline,
+                                        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                                    )
+                                    is SearchRow.TaskRow -> {
+                                        val t = row.task
+                                        SearchResultRow(
+                                            selected = selectedKey == row.key(),
+                                            onClick = { activate(row.key()) },
+                                        ) {
+                                            Box(Modifier.size(8.dp).background(Pal.priority(t.priority), CircleShape))
+                                            Spacer(Modifier.width(10.dp))
+                                            Text(t.title, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            if (t.due != null) {
+                                                Text(dateHead(t.due!!), fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                                            }
+                                        }
+                                    }
+                                    is SearchRow.IdeaRow -> {
+                                        val idea = row.idea
+                                        val preview = idea.content.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().ifBlank { "（附件想法）" }
+                                        SearchResultRow(
+                                            selected = selectedKey == row.key(),
+                                            onClick = { activate(row.key()) },
+                                        ) {
+                                            Icon(IcIdea, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
+                                            Spacer(Modifier.width(10.dp))
+                                            Text(preview, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    is SearchRow.HabitRow -> {
+                                        val h = row.habit
+                                        SearchResultRow(
+                                            selected = selectedKey == row.key(),
+                                            onClick = { activate(row.key()) },
+                                        ) {
+                                            Icon(listIcon(h.icon), null, Modifier.size(16.dp), tint = Pal.paint(Color(h.color.toInt()), dark))
+                                            Spacer(Modifier.width(10.dp))
+                                            Text(h.title, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            if (h.archived != 0L) {
+                                                Text("已归档", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                                            }
+                                        }
+                                    }
+                                    is SearchRow.NoteRow -> {
+                                        val n = row.note
+                                        val plainBody = if (n.body_format == Markdown.FORMAT) Markdown.plainText(n.body) else n.body
+                                        val preview = n.title.ifBlank { plainBody.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty() }.ifBlank { "（空记事）" }
+                                        SearchResultRow(
+                                            selected = selectedKey == row.key(),
+                                            onClick = { activate(row.key()) },
+                                        ) {
+                                            Icon(IcNote, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
+                                            Spacer(Modifier.width(10.dp))
+                                            Text(preview, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    DesktopVerticalScrollbar(listState)
+                }
+                Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
+                    Text("↑↓ 选择 · Enter 打开", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = onClose) { Text("关闭", maxLines = 1, softWrap = false) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchResultRow(
+    selected: Boolean,
+    onClick: () -> Unit,
+    content: @Composable RowScope.() -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        content = content,
+    )
+}

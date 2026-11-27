@@ -11,6 +11,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -36,9 +37,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -51,13 +52,11 @@ import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SheetValue
@@ -85,6 +84,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -138,7 +138,9 @@ fun NotesScreen(
         NoteUtils.sortNotes(raw, sortMode)
     }
     val atts = remember(dataVersion) {
-        app.db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList().groupBy { it.note }
+        app.db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
+            .filter { it.deleted == 0L && it.note != null }
+            .groupBy { it.note!! }
     }
     var deleteFor by remember { mutableStateOf<Notes?>(null) }
     var menuFor by remember { mutableStateOf<Notes?>(null) }
@@ -149,12 +151,11 @@ fun NotesScreen(
         // 与待办页同构：外层 Scaffold 已消费系统栏 inset，这里置零避免 FAB 被导航条 inset 抬高
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = { openNote(-1L) },
-                shape = androidx.compose.foundation.shape.CircleShape,
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-            ) { Icon(Icons.Filled.Add, "新建记事") }
+            ToyFab(
+                container = Toy.macaronCoral,
+                content = Toy.macaronCoralDeep,
+                description = "新建记事",
+            ) { openNote(-1L) }
         },
     ) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
@@ -171,10 +172,31 @@ fun NotesScreen(
                             NoteUtils.SORT_TITLE -> "标题"
                             else -> "更新"
                         }
-                        TextButton(
-                            onClick = { showSortMenu = true },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        ) { Text("排序:$sortShort", fontSize = 13.sp, maxLines = 1, softWrap = false) }
+                        if (notes.isNotEmpty()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                                    .clickable { showSortMenu = true }
+                                    .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                            ) {
+                                Text(
+                                    "排序·$sortShort",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                                Icon(
+                                    Icons.Filled.KeyboardArrowDown,
+                                    null,
+                                    Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                         DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
                             listOf(
                                 NoteUtils.SORT_UPDATED to "按更新时间",
@@ -204,12 +226,14 @@ fun NotesScreen(
             )
             if (notes.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        YiqiMascot(mood = MascotMood.IDLE, size = 88.dp)
-                        Spacer(Modifier.height(10.dp))
-                        Text("长期保留的信息放在这里", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 32.dp)) {
+                        NoteMascot(size = 104.dp)
+                        Spacer(Modifier.height(12.dp))
+                        Text("长期保留的信息放在这里", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
                         Spacer(Modifier.height(4.dp))
                         Text("支持图文、录音和视频附件", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(4.dp))
+                        Text("点右下角 + 新建第一篇记事", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             } else {
@@ -288,9 +312,9 @@ fun NotesScreen(
                             }
                             .padding(horizontal = 8.dp, vertical = 12.dp),
                     ) {
-                        Icon(Icons.Filled.Delete, null, Modifier.size(20.dp), tint = Pal.danger)
+                        Icon(Icons.Filled.Delete, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.error)
                         Spacer(Modifier.width(12.dp))
-                        Text("删除记事", fontSize = 15.sp, color = Pal.danger)
+                        Text("删除记事", fontSize = 15.sp, color = MaterialTheme.colorScheme.error)
                     }
                 }
             },
@@ -338,8 +362,8 @@ internal fun orderedMediaAttachments(attachments: List<Attachments>, mimePrefix:
         .sortedWith(compareBy<Attachments> { it.sort }.thenBy { it._id })
 
 internal fun App.deleteNoteAttachment(attachment: Attachments) {
-    db.yiqi.attachmentsQueries.deleteAttachment(attachment._id)
-    File(mediaDir, attachment.path).delete()
+    val now = System.currentTimeMillis()
+    db.yiqi.attachmentsQueries.softDeleteAttachment(now, now, attachment._id)
 }
 
 /** 滑动删除记事：确认后软删进回收站。 */
@@ -359,7 +383,7 @@ private fun DeleteNoteDialog(n: Notes, onBump: () -> Unit, onDismiss: () -> Unit
                     onBump()
                 }
                 if (dissolve != null) dissolve.trigger("note-${n._id}", DissolvePreset.SHATTER, commit) else commit()
-            }) { Text("删除", color = Pal.danger) }
+            }) { Text("删除", color = MaterialTheme.colorScheme.error) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
@@ -395,10 +419,10 @@ private fun NoteCard(
         backgroundContent = {
             if (LocalDissolveController.current?.isHidden("note-${n._id}") != true) {
                 Box(
-                    Modifier.fillMaxSize().background(Pal.danger, RoundedCornerShape(20.dp)),
+                    Modifier.fillMaxSize().background(MaterialTheme.colorScheme.error, RoundedCornerShape(20.dp)),
                     contentAlignment = Alignment.CenterEnd,
                 ) {
-                    Icon(Icons.Filled.Delete, "删除", Modifier.padding(horizontal = 24.dp), tint = Color.White)
+                    Icon(Icons.Filled.Delete, "删除", Modifier.padding(horizontal = 24.dp), tint = MaterialTheme.colorScheme.onError)
                 }
             }
         },
@@ -406,6 +430,7 @@ private fun NoteCard(
         Card(
             modifier = Modifier.fillMaxWidth()
                 .dissolvable("note-${n._id}")
+                .toyShadow(RoundedCornerShape(20.dp), 2.dp)
                 .clip(RoundedCornerShape(20.dp))
                 .combinedClickable(onClick = onOpen, onLongClick = onLongMenu),
             shape = RoundedCornerShape(20.dp),
@@ -512,18 +537,54 @@ private fun noteDate(updated: Long): String {
 /** 新建暂存的附件：文件已落盘 mediaDir，待保存时随笔记入库。 */
 internal data class StagedFile(val name: String, val mime: String, val duration: Long)
 
-/** 编辑器附件动作：图标 + 小字标签，与卡片附件芯片同一套图标语言。 */
+/** 编辑器附件动作：糖果色底托 + 图标与小字标签，与四个域的空状态色板呼应。 */
 @Composable
-internal fun AttachAction(icon: ImageVector, label: String, danger: Boolean = false, onClick: () -> Unit) {
+internal fun AttachAction(
+    icon: ImageVector,
+    label: String,
+    fill: Color,
+    ink: Color,
+    danger: Boolean = false,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.4f
+    val shape = RoundedCornerShape(16.dp)
+    val bg = when {
+        danger -> MaterialTheme.colorScheme.errorContainer.copy(alpha = if (dark) 0.32f else 0.85f)
+        dark -> fill.copy(alpha = 0.20f)
+        else -> fill.copy(alpha = 0.7f)
+    }
+    val fg = when {
+        danger -> MaterialTheme.colorScheme.error
+        dark -> fill
+        else -> ink
+    }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.heightIn(min = 52.dp).clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+        modifier = modifier.heightIn(min = 56.dp).clip(shape)
+            .background(bg)
+            .then(
+                if (dark && !danger) Modifier.border(1.dp, fill.copy(alpha = 0.45f), shape)
+                else Modifier,
+            )
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 8.dp, vertical = 8.dp),
     ) {
-        Icon(icon, null, Modifier.size(20.dp), tint = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+        Icon(
+            icon,
+            null,
+            Modifier.size(22.dp),
+            tint = fg,
+        )
         Spacer(Modifier.height(4.dp))
-        Text(label, style = MaterialTheme.typography.labelMedium, color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            label,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import io.github.wufei.yiqi.core.HabitMath
 import io.github.wufei.yiqi.core.ReminderScanner
 
 /**
@@ -30,10 +31,16 @@ class KeepAliveService : Service() {
         }
 
         val notification = buildGuardNotification(app)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(GUARD_NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        } else {
-            startForeground(GUARD_NOTIF_ID, notification)
+        val started = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(GUARD_NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(GUARD_NOTIF_ID, notification)
+            }
+        }.isSuccess
+        if (!started) {
+            stopSelf()
+            return START_NOT_STICKY
         }
         return START_STICKY
     }
@@ -58,7 +65,7 @@ class KeepAliveService : Service() {
 
     private fun buildGuardNotification(app: App): Notification {
         val now = System.currentTimeMillis()
-        val pendingCount = runCatching {
+        val pendingTaskCount = runCatching {
             val rows = app.db.yiqi.remindersQueries.selectAllReminders().executeAsList()
             rows.count { r ->
                 val task = app.db.yiqi.tasksQueries.selectTaskById(r.task).executeAsOneOrNull() ?: return@count false
@@ -66,6 +73,16 @@ class KeepAliveService : Service() {
                 trigger > now
             }
         }.getOrDefault(0)
+        val pendingHabitCount = runCatching {
+            val logsByHabit = app.db.yiqi.habit_logsQueries.selectAllLogs().executeAsList()
+                .filter { it.deleted == 0L }
+                .groupBy { it.habit }
+            app.db.yiqi.habitsQueries.selectActiveHabits().executeAsList().count { h ->
+                h.remind_time != null &&
+                    HabitMath.nextReminderTriggerMillis(h, logsByHabit[h._id].orEmpty(), now, Ui.zone) != null
+            }
+        }.getOrDefault(0)
+        val pendingCount = pendingTaskCount + pendingHabitCount
 
         val openPi = PendingIntent.getActivity(
             this,
@@ -77,9 +94,9 @@ class KeepAliveService : Service() {
         )
 
         val text = if (pendingCount > 0) {
-            "后台运行中，共有 $pendingCount 条待办等待准时提醒"
+            "后台运行中，共有 $pendingCount 条待办与习惯等待准时提醒"
         } else {
-            "后台运行中，保障待办到点准时强提醒"
+            "后台运行中，保障待办与习惯到点准时强提醒"
         }
 
         return NotificationCompat.Builder(this, App.CHANNEL_GUARD)

@@ -169,6 +169,20 @@ val IcDone: ImageVector = smartVector("IcDone").apply {
     )
 }.build()
 
+/** 习惯：圆环 + 三级渐高坚持柱（体现周期积累与连续打卡）。 */
+val IcHabit: ImageVector = smartVector("IcHabit").apply {
+    addPath(
+        pathData = PathBuilder().apply {
+            circle(12f, 12f, 9.2f)
+            circle(12f, 12f, 7.2f)
+        }.nodes,
+        fill = SolidColorBlack, pathFillType = PathFillType.EvenOdd,
+    )
+    addPath(pathData = PathBuilder().apply { roundRect(7.6f, 12.6f, 9.6f, 16.4f, 0.9f) }.nodes, fill = SolidColorBlack)
+    addPath(pathData = PathBuilder().apply { roundRect(11.0f, 9.8f, 13.0f, 16.4f, 0.9f) }.nodes, fill = SolidColorBlack)
+    addPath(pathData = PathBuilder().apply { roundRect(14.4f, 7.2f, 16.4f, 16.4f, 0.9f) }.nodes, fill = SolidColorBlack)
+}.build()
+
 /** 样式：水滴（取色）。 */
 val IcDroplet: ImageVector = smartVector("IcDroplet").apply {
     addPath(
@@ -232,19 +246,18 @@ val IcMic: ImageVector = smartVector("IcMic").apply {
     addPath(pathData = PathBuilder().apply { roundRect(8.8f, 20.4f, 15.2f, 21.4f, 0.5f) }.nodes, fill = SolidColorBlack)
 }.build()
 
-/** 拍照：相机（机身 + 顶盖 + 镜头环）。 */
+/** 拍照：相机（机身 + 顶盖 + 镜头环 + 闪光灯孔）。 */
 val IcCamera: ImageVector = smartVector("IcCamera").apply {
     addPath(
         pathData = PathBuilder().apply {
-            roundRect(3f, 6.5f, 21f, 19f, 2.5f)
-            roundRect(8.5f, 4f, 15.5f, 8f, 1.5f)
-        }.nodes,
-        fill = SolidColorBlack,
-    )
-    addPath(
-        pathData = PathBuilder().apply {
-            circle(12f, 12.75f, 3.9f)
-            circle(12f, 12.75f, 2.1f)
+            // 机身与顶盖不再重叠，避免 EvenOdd 在交叠处挖出透明缝
+            roundRect(2.8f, 7f, 21.2f, 19.2f, 2.6f)
+            roundRect(8.8f, 4.2f, 15.2f, 7f, 1.2f)
+            // 镜头外圈与内圈形成透明环形，内圈实心作为镜片
+            circle(12f, 13.4f, 4.1f)
+            circle(12f, 13.4f, 2.2f)
+            // 右上闪光灯小孔
+            circle(18.3f, 9.6f, 0.9f)
         }.nodes,
         fill = SolidColorBlack, pathFillType = PathFillType.EvenOdd,
     )

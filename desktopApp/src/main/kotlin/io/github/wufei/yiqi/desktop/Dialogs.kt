@@ -34,6 +34,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -54,6 +55,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
@@ -63,6 +65,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import io.github.wufei.yiqi.db.Lists
 import io.github.wufei.yiqi.notes.Markdown
+import io.github.wufei.yiqi.notes.NoteUtils
 import kotlinx.coroutines.delay
 import java.util.UUID
 import kotlin.math.PI
@@ -71,46 +74,44 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 
-/** 跨「想法（含无日期待办）+ 待办 + 记事」全局搜索弹窗（Ctrl+K）。 */
+/** 旧版全局搜索弹窗：保留用于兼容历史调用，主界面已切换到 [DesktopGlobalSearchDialog]。 */
+@Deprecated("Use DesktopGlobalSearchDialog")
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GlobalSearchDialog(
     onOpenTask: (Long) -> Unit,
-    onOpenIdeaTask: (Long) -> Unit = onOpenTask,
+    onOpenHabit: (Long) -> Unit,
     onOpenNote: (Long) -> Unit,
     onJumpIdea: () -> Unit,
     onClose: () -> Unit,
 ) {
     val db = DesktopApp.db
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.3f
     var query by remember { mutableStateOf("") }
+    var domainFilter by remember { mutableIntStateOf(0) } // 0 全部, 1 想法, 2 待办, 3 习惯, 4 记事
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         delay(50)
         runCatching { focus.requestFocus() }
     }
-    val allTasks = remember { db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L } }
-    val allNotes = remember { db.yiqi.notesQueries.selectAllNotes().executeAsList().filter { it.deleted == 0L } }
     val q = query.trim()
-    val hitIdeaTasks = remember(q) {
-        if (q.isEmpty()) emptyList()
-        else allTasks.filter { it.due == null && it.done == 0L && (it.title.contains(q, true) || it.note.contains(q, true)) }.take(15)
+    val result = remember(q) {
+        if (q.isEmpty()) NoteUtils.GlobalSearchResult()
+        else NoteUtils.searchAcrossDomains(db, q, limitPerGroup = 20)
     }
-    val hitIdeaNotes = remember(q) {
-        if (q.isEmpty()) emptyList()
-        else allNotes.filter { it.list_id == null && (it.title.contains(q, true) || it.body.contains(q, true)) }.take(15)
+
+    val showIdeas = domainFilter == 0 || domainFilter == 1
+    val showTasks = domainFilter == 0 || domainFilter == 2
+    val showHabits = domainFilter == 0 || domainFilter == 3
+    val showNotes = domainFilter == 0 || domainFilter == 4
+
+    val visibleEmpty = when (domainFilter) {
+        1 -> result.ideas.isEmpty()
+        2 -> result.tasks.isEmpty()
+        3 -> result.habits.isEmpty()
+        4 -> result.notes.isEmpty()
+        else -> result.ideas.isEmpty() && result.tasks.isEmpty() && result.habits.isEmpty() && result.notes.isEmpty()
     }
-    val hitTasks = remember(q) {
-        if (q.isEmpty()) emptyList()
-        else allTasks.filter { (it.due != null || it.done != 0L) && (it.title.contains(q, true) || it.note.contains(q, true)) }.take(20)
-    }
-    val hitNotes = remember(q) {
-        if (q.isEmpty()) emptyList()
-        else allNotes.filter { n ->
-            if (n.list_id == null) return@filter false
-            val searchableBody = if (n.body_format == Markdown.FORMAT) Markdown.plainText(n.body) else n.body
-            n.title.contains(q, true) || searchableBody.contains(q, true)
-        }.take(20)
-    }
-    val totalIdeasHit = hitIdeaTasks.size + hitIdeaNotes.size
 
     Dialog(onDismissRequest = onClose) {
         Surface(
@@ -119,28 +120,63 @@ fun GlobalSearchDialog(
             border = Pal.softCardBorder(MaterialTheme.colorScheme),
             tonalElevation = 8.dp,
         ) {
-            Column(Modifier.width(560.dp).heightIn(max = 580.dp).padding(20.dp)) {
+            Column(Modifier.width(560.dp).heightIn(max = 600.dp).padding(20.dp)) {
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                    placeholder = { Text("全局搜索想法、待办、记事…") },
+                    placeholder = { Text("全局搜索想法、待办、习惯、记事…") },
                     singleLine = true,
                     leadingIcon = { Icon(Icons.Filled.Search, null, Modifier.size(18.dp)) },
                 )
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    listOf(
+                        0 to "全部",
+                        1 to "想法${if (q.isNotEmpty()) " (${result.ideas.size})" else ""}",
+                        2 to "待办${if (q.isNotEmpty()) " (${result.tasks.size})" else ""}",
+                        3 to "习惯${if (q.isNotEmpty()) " (${result.habits.size})" else ""}",
+                        4 to "记事${if (q.isNotEmpty()) " (${result.notes.size})" else ""}",
+                    ).forEach { (idx, label) ->
+                        val active = domainFilter == idx
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (active) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceContainerLow,
+                                )
+                                .clickable { domainFilter = idx }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                label,
+                                fontSize = 12.sp,
+                                fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                                color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
                 val searchScroll = rememberScrollState()
                 Box(Modifier.weight(1f, fill = false).fillMaxWidth()) {
                     Column(Modifier.fillMaxWidth().verticalScroll(searchScroll).padding(end = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (q.isEmpty()) {
-                            Text("输入关键词即可同时检索三域内容", fontSize = 13.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(12.dp))
-                        } else if (totalIdeasHit == 0 && hitTasks.isEmpty() && hitNotes.isEmpty()) {
+                            Text("输入关键词即可同时检索四域内容", fontSize = 13.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(12.dp))
+                        } else if (visibleEmpty) {
                             EmptyMascotState("没有找到「$q」")
                         } else {
-                            if (hitTasks.isNotEmpty()) {
-                                Text("待办 (${hitTasks.size})", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.outline)
-                                hitTasks.forEach { t ->
+                            if (showTasks && result.tasks.isNotEmpty()) {
+                                Text("待办 (${result.tasks.size})", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.outline)
+                                result.tasks.forEach { t ->
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
@@ -154,22 +190,10 @@ fun GlobalSearchDialog(
                                     }
                                 }
                             }
-                            if (totalIdeasHit > 0) {
-                                Text("想法 ($totalIdeasHit)", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 6.dp))
-                                hitIdeaTasks.forEach { t ->
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                            .clickable { onClose(); onOpenIdeaTask(t._id) }
-                                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    ) {
-                                        Icon(IcIdea, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
-                                        Spacer(Modifier.width(10.dp))
-                                        Text(t.title, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                }
-                                hitIdeaNotes.forEach { n ->
-                                    val preview = n.title.ifBlank { n.body }.lineSequence().firstOrNull().orEmpty()
+                            if (showIdeas && result.ideas.isNotEmpty()) {
+                                Text("想法 (${result.ideas.size})", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 6.dp))
+                                result.ideas.forEach { idea ->
+                                    val preview = idea.content.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().ifBlank { "（附件想法）" }
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
@@ -182,9 +206,27 @@ fun GlobalSearchDialog(
                                     }
                                 }
                             }
-                            if (hitNotes.isNotEmpty()) {
-                                Text("记事 (${hitNotes.size})", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 6.dp))
-                                hitNotes.forEach { n ->
+                            if (showHabits && result.habits.isNotEmpty()) {
+                                Text("习惯 (${result.habits.size})", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 6.dp))
+                                result.habits.forEach { h ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                            .clickable { onClose(); onOpenHabit(h._id) }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    ) {
+                                        Icon(listIcon(h.icon), null, Modifier.size(16.dp), tint = Pal.paint(Color(h.color.toInt()), dark))
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(h.title, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (h.archived != 0L) {
+                                            Text("已归档", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                                        }
+                                    }
+                                }
+                            }
+                            if (showNotes && result.notes.isNotEmpty()) {
+                                Text("记事 (${result.notes.size})", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 6.dp))
+                                result.notes.forEach { n ->
                                     val plainBody = if (n.body_format == Markdown.FORMAT) Markdown.plainText(n.body) else n.body
                                     val preview = n.title.ifBlank { plainBody.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty() }.ifBlank { "（空记事）" }
                                     Row(
@@ -211,7 +253,7 @@ fun GlobalSearchDialog(
     }
 }
 
-/** 桌面强提醒独立置顶窗的内容（含小栖闹钟态、贪睡 5/15 分钟、标记完成）。 */
+/** 桌面强提醒独立置顶窗的内容（含小栖闹钟态、待办贪睡/完成与习惯打卡 +1）。 */
 @Composable
 fun ReminderAlertContent(alert: ReminderAlert) {
     Surface(
@@ -225,7 +267,12 @@ fun ReminderAlertContent(alert: ReminderAlert) {
             YiqiMascot(mood = MascotMood.ALARM, size = 76.dp)
             Spacer(Modifier.height(10.dp))
             Text(
-                if (alert.isTest) "强提醒测试" else "待办提醒",
+                when {
+                    alert.isSummary -> "错过提醒"
+                    alert.isTest -> "强提醒测试"
+                    alert.isHabit -> "习惯提醒"
+                    else -> "待办提醒"
+                },
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.Medium,
@@ -248,15 +295,25 @@ fun ReminderAlertContent(alert: ReminderAlert) {
             }
             Spacer(Modifier.height(18.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!alert.isTest) {
-                    OutlinedButton(onClick = { DesktopApp.snoozeActiveAlert(5) }) { Text("5分钟后") }
-                    OutlinedButton(onClick = { DesktopApp.snoozeActiveAlert(15) }) { Text("15分钟后") }
-                    Button(onClick = { DesktopApp.completeActiveAlert() }) { Text("标记完成") }
-                } else {
-                    Button(onClick = { DesktopApp.dismissActiveAlert() }) { Text("测试正常，关闭") }
+                when {
+                    alert.isSummary -> {
+                        Button(onClick = { DesktopApp.dismissActiveAlert() }) { Text("知道了") }
+                    }
+                    alert.isTest -> {
+                        Button(onClick = { DesktopApp.dismissActiveAlert() }) { Text("测试正常，关闭") }
+                    }
+                    alert.isHabit -> {
+                        Button(onClick = { DesktopApp.checkInActiveHabitAlert() }) { Text("打卡 +1") }
+                        OutlinedButton(onClick = { DesktopApp.dismissActiveAlert() }) { Text("知道了") }
+                    }
+                    else -> {
+                        OutlinedButton(onClick = { DesktopApp.snoozeActiveAlert(5) }) { Text("5分钟后") }
+                        OutlinedButton(onClick = { DesktopApp.snoozeActiveAlert(15) }) { Text("15分钟后") }
+                        Button(onClick = { DesktopApp.completeActiveAlert() }) { Text("标记完成") }
+                    }
                 }
             }
-            if (!alert.isTest) {
+            if (!alert.isTest && !alert.isHabit && !alert.isSummary) {
                 Spacer(Modifier.height(6.dp))
                 TextButton(onClick = { DesktopApp.dismissActiveAlert() }) { Text("知道了") }
             }
@@ -267,7 +324,7 @@ fun ReminderAlertContent(alert: ReminderAlert) {
 /** 预设 8 色 + HSV 色轮 + 明度滑块 + HEX 自定义色选择器（对齐 Android ListStyle.kt）。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ColorPickerSection(
+internal fun ColorPickerSection(
     selectedArgb: Int,
     onSelect: (Int) -> Unit,
 ) {
@@ -419,6 +476,52 @@ private fun hsvToArgb(h: Float, s: Float, v: Float): Int {
     return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
 }
 
+/** 柔和无框填充输入框，统一主界面与弹窗的手账质感。 */
+@Composable
+internal fun softFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = Color.Transparent,
+    unfocusedBorderColor = Color.Transparent,
+    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+)
+
+/** 固定 6 列图标网格：行距一致，避免 FlowRow 在窄弹窗里换行错位。 */
+@Composable
+private fun ListIconPicker(selected: Int, chosenColor: Int, onSelect: (Int) -> Unit) {
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.3f
+    val paintedColor = Pal.paint(Color(chosenColor), dark)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        listIcons.chunked(6).forEachIndexed { rowIndex, row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEachIndexed { col, vec ->
+                    val idx = rowIndex * 6 + col
+                    val active = idx == selected
+                    Box(
+                        Modifier.size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (active) paintedColor.copy(alpha = 0.16f)
+                                else MaterialTheme.colorScheme.surfaceContainer
+                            )
+                            .then(
+                                if (active) Modifier.border(1.5.dp, paintedColor.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                                else Modifier
+                            )
+                            .clickable { onSelect(idx) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            vec, null, Modifier.size(20.dp),
+                            tint = if (active) paintedColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                repeat(6 - row.size) { Spacer(Modifier.size(40.dp)) }
+            }
+        }
+    }
+}
+
 /** 新建记事清单（支持色轮选色 + 20 图标 + 可选 onCreated 回调用于编辑页内建清单）。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -434,22 +537,18 @@ fun NewListDialog(
         title = { Text("新建记事清单") },
         text = {
             Column(Modifier.width(420.dp).heightIn(max = 500.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(name, { name = it }, shape = RoundedCornerShape(14.dp), placeholder = { Text("清单名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    name,
+                    { name = it },
+                    shape = RoundedCornerShape(16.dp),
+                    placeholder = { Text("清单名称") },
+                    singleLine = true,
+                    colors = softFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 ColorPickerSection(selectedArgb = chosenColor, onSelect = { chosenColor = it })
                 Text("图标", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listIcons.forEachIndexed { idx, vec ->
-                        val active = idx == iconIdx
-                        Box(
-                            Modifier.size(32.dp).clip(RoundedCornerShape(8.dp))
-                                .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                                .clickable { iconIdx = idx },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(vec, null, Modifier.size(18.dp), tint = if (active) Color(chosenColor) else MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
+                ListIconPicker(selected = iconIdx, chosenColor = chosenColor, onSelect = { iconIdx = it })
             }
         },
         confirmButton = {
@@ -486,25 +585,17 @@ fun ListStyleDialog(list: Lists, onClose: () -> Unit) {
             Column(Modifier.width(420.dp).heightIn(max = 500.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 ColorPickerSection(selectedArgb = chosenColor, onSelect = { chosenColor = it })
                 Text("图标", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listIcons.forEachIndexed { idx, vec ->
-                        val active = idx.toLong() == chosenIcon
-                        Box(
-                            Modifier.size(32.dp).clip(RoundedCornerShape(8.dp))
-                                .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                                .clickable { chosenIcon = idx.toLong() },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(vec, null, Modifier.size(18.dp), tint = if (active) Color(chosenColor) else MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
+                ListIconPicker(
+                    selected = chosenIcon.toInt(),
+                    chosenColor = chosenColor,
+                    onSelect = { chosenIcon = it.toLong() },
+                )
             }
         },
         confirmButton = {
             TextButton(onClick = {
                 val now = System.currentTimeMillis()
-                db.yiqi.listsQueries.setListColor(chosenColor.toLong(), list._id)
+                db.yiqi.listsQueries.setListColor(chosenColor.toLong(), now, list._id)
                 db.yiqi.listsQueries.setListIcon(chosenIcon, now, list._id)
                 DesktopApp.bump()
                 onClose()
@@ -525,9 +616,10 @@ fun RenameListDialog(list: Lists, onClose: () -> Unit) {
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 singleLine = true,
                 placeholder = { Text("清单名称") },
+                colors = softFieldColors(),
                 modifier = Modifier.fillMaxWidth(),
             )
         },

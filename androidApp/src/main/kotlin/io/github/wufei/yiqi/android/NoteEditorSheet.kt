@@ -11,9 +11,12 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +36,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -40,6 +44,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -60,6 +65,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
@@ -88,11 +94,13 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -101,13 +109,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.wufei.yiqi.db.Attachments
 import io.github.wufei.yiqi.db.Notes
 import io.github.wufei.yiqi.notes.Markdown
 import io.github.wufei.yiqi.notes.NoteUtils
 import androidx.compose.ui.text.style.TextAlign
 import io.github.wufei.yiqi.notes.MarkdownBody
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
@@ -137,13 +150,25 @@ fun NoteEditorSheet(
     var pinned by remember(noteId) {
         mutableStateOf(restored?.takeIf { it.has("pinned") }?.optBoolean("pinned") ?: ((existing?.pin ?: 0L) != 0L))
     }
+    fun aliveListId(id: Long): Long =
+        if (app.db.yiqi.listsQueries.selectAllLists().executeAsList().any { it._id == id && it.deleted == 0L }) {
+            id
+        } else {
+            app.unfiledListId()
+        }
     var listId: Long by remember(noteId) {
-        mutableStateOf(restored?.optLong("listId") ?: existing?.list_id ?: prefillListId ?: app.unfiledListId())
+        mutableStateOf(
+            aliveListId(restored?.optLong("listId") ?: existing?.list_id ?: prefillListId ?: app.unfiledListId()),
+        )
+    }
+    val originalListId = remember(noteId, dataVersion) {
+        aliveListId(existing?.list_id ?: prefillListId ?: app.unfiledListId())
     }
     var toolsExpanded by rememberSaveable(noteId) { mutableStateOf(false) }
     var showListPick by remember { mutableStateOf(false) }
     var showNewList by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
+    var confirmDelete by remember(noteId) { mutableStateOf(false) }
     var recordHint by remember(noteId) { mutableStateOf("") }
     val titleFocus = remember { FocusRequester() }
     val bodyFocus = remember { FocusRequester() }
@@ -163,6 +188,8 @@ fun NoteEditorSheet(
     }
     val attachments = originalAttachments.filterNot { it._id in removedIds }
     var saveError by remember { mutableStateOf<String?>(null) }
+    var importing by remember { mutableStateOf(false) }
+    val importScope = rememberCoroutineScope()
     var recording by remember { mutableStateOf(false) }
     var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var recordFile by remember { mutableStateOf<File?>(null) }
@@ -202,11 +229,20 @@ fun NoteEditorSheet(
     fun startRecording() {
         val f = File(app.mediaDir, UUID.randomUUID().toString() + ".m4a")
         val r = if (android.os.Build.VERSION.SDK_INT >= 31) MediaRecorder(app) else @Suppress("DEPRECATION") MediaRecorder()
-        r.setAudioSource(MediaRecorder.AudioSource.MIC)
-        r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-        r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-        r.setOutputFile(f.absolutePath)
-        r.prepare(); r.start()
+        val started = runCatching {
+            r.setAudioSource(MediaRecorder.AudioSource.MIC)
+            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            r.setOutputFile(f.absolutePath)
+            r.prepare()
+            r.start()
+        }
+        if (started.isFailure) {
+            runCatching { r.release() }
+            f.delete()
+            recordHint = "无法开始录音，请稍后再试"
+            return
+        }
         recorder = r; recordFile = f; recordStart = System.currentTimeMillis(); recording = true
     }
 
@@ -234,29 +270,38 @@ fun NoteEditorSheet(
             return
         }
         val now = System.currentTimeMillis()
-        val removedPaths = originalAttachments.filter { it._id in removedIds }.map { it.path }
+        val stagedShaByName = staged.associate { it.name to NoteUtils.sha256(File(app.mediaDir, it.name)) }
         val result = runCatching {
+            val effectiveListId = aliveListId(listId)
             app.db.yiqi.transaction {
                 val targetId = existing?._id
                     ?: app.db.yiqi.notesQueries.selectNoteIdByUuid(newNoteUuid).executeAsOneOrNull()
                     ?: run {
-                        app.db.yiqi.notesQueries.insertNote(listId, title.trim(), body, null, now, now, newNoteUuid, now)
+                        app.db.yiqi.notesQueries.insertNote(effectiveListId, title.trim(), body, null, now, now, newNoteUuid, now)
                         app.db.yiqi.notesQueries.selectNoteIdByUuid(newNoteUuid).executeAsOne()
                     }
                 app.db.yiqi.notesQueries.updateNote(title.trim(), body, now, now, targetId)
                 app.db.yiqi.notesQueries.setNoteFormat(bodyFormat, now, targetId)
-                app.db.yiqi.notesQueries.setNoteList(listId, now, targetId)
+                app.db.yiqi.notesQueries.setNoteList(effectiveListId, now, targetId)
                 app.db.yiqi.notesQueries.setNotePin(if (pinned) 1L else 0L, now, targetId)
                 val saved = app.db.yiqi.attachmentsQueries.selectForNote(targetId).executeAsList()
                 saved.filter { it._id in removedIds }.forEach {
-                    app.db.yiqi.attachmentsQueries.deleteAttachment(it._id)
+                    app.db.yiqi.attachmentsQueries.softDeleteAttachment(now, now, it._id)
                 }
-                val savedPaths = saved.mapTo(HashSet()) { it.path }
+                val savedPaths = saved.filterNot { it._id in removedIds }.mapTo(HashSet()) { it.path }
                 val nextSort = (saved.maxOfOrNull { it.sort } ?: -1L) + 1L
                 staged.filter { it.name !in savedPaths }.forEachIndexed { index, attachment ->
                     val file = File(app.mediaDir, attachment.name)
-                    app.db.yiqi.attachmentsQueries.insertAttachment(
-                        targetId, attachment.name, attachment.mime, file.length(), attachment.duration, nextSort + index,
+                    app.db.yiqi.attachmentsQueries.insertNoteAttachment(
+                        note = targetId,
+                        path = attachment.name,
+                        mime = attachment.mime,
+                        size = file.length(),
+                        duration = attachment.duration,
+                        sort = nextSort + index,
+                        sha256 = stagedShaByName[attachment.name].orEmpty(),
+                        uuid = UUID.randomUUID().toString(),
+                        updated_at = now,
                     )
                 }
             }
@@ -267,7 +312,6 @@ fun NoteEditorSheet(
         }
         staged = emptyList()
         draft.clear()
-        runCatching { NoteUtils.deleteUnusedMediaFiles(app.db, app.mediaDir, removedPaths) }
         onBump()
         onClose()
     }
@@ -292,40 +336,64 @@ fun NoteEditorSheet(
     }
     DisposableEffect(noteId) { onDispose { retainDraftOnDispose() } }
 
+    // 切到后台时立即收尾录音并落草稿，避免 MediaRecorder 在后台继续占用麦克风。
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) retainDraftOnDispose()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     /** 任意外部内容 → 复制进 mediaDir → 已有笔记直接入库，新建则进暂存。 */
     fun importUri(uri: android.net.Uri, mimeHint: String?) {
-        val mime = mimeHint ?: context.contentResolver.getType(uri) ?: "application/octet-stream"
-        val fallbackExt = when {
-            mime.startsWith("image/") -> ".jpg"
-            mime.startsWith("video/") -> ".mp4"
-            mime.startsWith("audio/") -> ".m4a"
-            mime == "application/pdf" -> ".pdf"
-            mime.startsWith("text/") -> ".txt"
-            else -> ".bin"
-        }
-        val rawName = runCatching {
-            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                if (c.moveToFirst()) c.getString(0) else null
+        if (importing) return
+        importing = true
+        importScope.launch {
+            var destination: File? = null
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val mime = mimeHint ?: context.contentResolver.getType(uri) ?: "application/octet-stream"
+                    val fallbackExt = when {
+                        mime.startsWith("image/") -> ".jpg"
+                        mime.startsWith("video/") -> ".mp4"
+                        mime.startsWith("audio/") -> ".m4a"
+                        mime == "application/pdf" -> ".pdf"
+                        mime.startsWith("text/") -> ".txt"
+                        else -> ".bin"
+                    }
+                    val rawName = runCatching {
+                        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                            if (c.moveToFirst()) c.getString(0) else null
+                        }
+                    }.getOrNull()?.let { File(it).name }?.replace(Regex("[\\\\/:*?\"<>|]"), "_")?.trim()
+                    val candidate = when {
+                        rawName.isNullOrBlank() -> UUID.randomUUID().toString() + fallbackExt
+                        rawName.contains('.') -> rawName
+                        else -> rawName + fallbackExt
+                    }
+                    val name = uniqueMediaName(app.mediaDir, candidate)
+                    val dst = File(app.mediaDir, name)
+                    destination = dst
+                    val input = context.contentResolver.openInputStream(uri) ?: error("无法读取所选文件")
+                    input.use { ins -> dst.outputStream().use { ins.copyTo(it) } }
+                    StagedFile(name, mime, 0)
+                }
             }
-        }.getOrNull()?.let { File(it).name }?.replace(Regex("[\\\\/:*?\"<>|]"), "_")?.trim()
-        val candidate = when {
-            rawName.isNullOrBlank() -> UUID.randomUUID().toString() + fallbackExt
-            rawName.contains('.') -> rawName
-            else -> rawName + fallbackExt
+            outcome.onSuccess { staged = staged + it }
+                .onFailure {
+                    destination?.delete()
+                    saveError = "导入附件失败：${it.message ?: "无法读取文件"}"
+                }
+            importing = false
         }
-        val name = uniqueMediaName(app.mediaDir, candidate)
-        val dst = File(app.mediaDir, name)
-        context.contentResolver.openInputStream(uri)?.use { ins -> dst.outputStream().use { ins.copyTo(it) } } ?: return
-        staged = staged + StagedFile(name, mime, 0)
     }
 
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         uri?.let { importUri(it, null) }
     }
     val pickVideo = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        uri?.let { importUri(it, null) }
-    }
-    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { importUri(it, null) }
     }
 
@@ -346,7 +414,13 @@ fun NoteEditorSheet(
     fun takePhoto() {
         val f = File(app.mediaDir, UUID.randomUUID().toString() + ".jpg")
         cameraPath = f.absolutePath
-        takePicture.launch(FileProvider.getUriForFile(context, "io.github.wufei.yiqi.fileprovider", f))
+        runCatching {
+            takePicture.launch(FileProvider.getUriForFile(context, "io.github.wufei.yiqi.fileprovider", f))
+        }.onFailure {
+            cameraPath = null
+            f.delete()
+            saveError = "无法打开相机，请检查系统相机应用"
+        }
     }
 
     val recordPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -394,7 +468,7 @@ fun NoteEditorSheet(
     val canSave = existing != null || title.isNotBlank() || body.isNotBlank() || attachments.isEmpty().not() || staged.isNotEmpty() || recording
     val hasDraft = title != existing?.title.orEmpty() || body != existing?.body.orEmpty() ||
         bodyFormat != (existing?.body_format ?: Markdown.FORMAT) ||
-        (listId != (existing?.list_id ?: prefillListId ?: app.unfiledListId())) || staged.isNotEmpty() || recording ||
+        (listId != originalListId) || staged.isNotEmpty() || recording ||
         removedIds.isNotEmpty() || pinned != ((existing?.pin ?: 0L) != 0L)
     val draftValue = draftPayload()
     SideEffect { draft.write(if (hasDraft) draftValue else null) }
@@ -413,6 +487,7 @@ fun NoteEditorSheet(
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         containerColor = MaterialTheme.colorScheme.surface,
+        dragHandle = { ToySheetDragHandle() },
     ) {
         val sheetScroll = rememberScrollState()
         val consumeSheetScroll = remember {
@@ -437,7 +512,12 @@ fun NoteEditorSheet(
             BackHandler {
                 if (currentHasDraft) confirmExit = true else onClose()
             }
-            EditorHeading(if (existing == null) "新建记事" else "编辑记事")
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Box(Modifier.weight(1f)) {
+                    EditorHeading(if (existing == null) "新建记事" else "编辑记事")
+                }
+                SheetPeekMascot()
+            }
             if (restored != null) Text(
                 "已恢复上次草稿", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -448,16 +528,44 @@ fun NoteEditorSheet(
                     .nestedScroll(consumeSheetScroll)
                     .verticalScroll(sheetScroll),
             ) {
-                OutlinedTextField(
-                    title, { title = it },
-                    modifier = Modifier.fillMaxWidth().focusRequester(titleFocus),
-                    shape = RoundedCornerShape(12.dp),
-                    label = { Text("标题") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                    keyboardActions = KeyboardActions(onNext = { bodyFocus.requestFocus() }),
-                )
-                Spacer(Modifier.height(12.dp))
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = if (dark) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f) else Toy.inputFill,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    BasicTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        modifier = Modifier.fillMaxWidth().focusRequester(titleFocus),
+                        textStyle = TextStyle(
+                            fontSize = 18.sp,
+                            lineHeight = 24.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        ),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            imeAction = if (reading && bodyFormat == Markdown.FORMAT) ImeAction.Done else ImeAction.Next,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onNext = { if (!reading) runCatching { bodyFocus.requestFocus() } },
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        decorationBox = { inner ->
+                            Box(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                                if (title.isEmpty()) {
+                                    Text(
+                                        "给这篇记事起个名字…",
+                                        fontSize = 17.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                    )
+                                }
+                                inner()
+                            }
+                        },
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
                 if (reading && bodyFormat == Markdown.FORMAT) {
                     MarkdownBody(
                         source = body,
@@ -474,15 +582,53 @@ fun NoteEditorSheet(
                             )
                         } else Text("附件不可用 · $path")
                     }
-                } else OutlinedTextField(
-                    body, { body = it },
-                    modifier = Modifier.fillMaxWidth().focusRequester(bodyFocus),
-                    shape = RoundedCornerShape(12.dp),
-                    label = { Text(if (bodyFormat == Markdown.FORMAT) "正文 (Markdown)" else "正文") },
-                    minLines = 6,
-                    maxLines = 8,
-                )
-                EditorSection("格式与更多操作", toolsExpanded) { toolsExpanded = !toolsExpanded }
+                } else Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = if (dark) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f) else Toy.inputFill,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    BasicTextField(
+                        value = body,
+                        onValueChange = { body = it },
+                        modifier = Modifier.fillMaxWidth().focusRequester(bodyFocus),
+                        textStyle = TextStyle(
+                            fontSize = 15.sp,
+                            lineHeight = 22.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        ),
+                        minLines = 6,
+                        maxLines = 12,
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        decorationBox = { inner ->
+                            Box(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                                if (body.isEmpty()) {
+                                    Text(
+                                        if (bodyFormat == Markdown.FORMAT) "用 Markdown 写点什么…" else "写点什么…",
+                                        fontSize = 15.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                    )
+                                }
+                                inner()
+                            }
+                        },
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    NoteToolPill(
+                        label = "格式与更多操作",
+                        active = toolsExpanded,
+                        icon = Icons.Filled.Edit,
+                    ) { toolsExpanded = !toolsExpanded }
+                    // Markdown 阅读/编辑切换常驻在操作行，不再藏进折叠区
+                    if (bodyFormat == Markdown.FORMAT) {
+                        MarkdownReadingPill(reading = reading) { reading = !reading }
+                    }
+                }
                 if (toolsExpanded) {
                     if (bodyFormat == Markdown.FORMAT) MarkdownQuickBar(
                         reading = reading,
@@ -497,18 +643,6 @@ fun NoteEditorSheet(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                     ) {
-                        if (bodyFormat == Markdown.FORMAT) {
-                            TextButton(
-                                onClick = { reading = false },
-                                enabled = reading,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            ) { Text("编辑", fontSize = 13.sp) }
-                            TextButton(
-                                onClick = { reading = true },
-                                enabled = !reading,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            ) { Text("阅读", fontSize = 13.sp) }
-                        }
                         TextButton(
                             onClick = {
                                 if (bodyFormat == Markdown.FORMAT) {
@@ -561,7 +695,7 @@ fun NoteEditorSheet(
                         .padding(vertical = 12.dp, horizontal = 2.dp),
                 ) {
                     Text("清单", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.width(12.dp))
+                    Spacer(Modifier.width(8.dp))
                     Icon(
                         listIcon(selectedList?.icon ?: 0L), null, Modifier.size(16.dp),
                         tint = selectedList?.let { Pal.paint(Color(it.color.toInt()), dark) } ?: MaterialTheme.colorScheme.onSurfaceVariant,
@@ -575,25 +709,28 @@ fun NoteEditorSheet(
                     Text("›", fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Spacer(Modifier.height(8.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    AttachAction(IcCamera, "拍照") { takePhoto() }
-                    AttachAction(IcImage, "图片") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    AttachAction(IcCamera, "拍照", fill = Toy.sunny, ink = Toy.sunnyDeep, modifier = Modifier.weight(1f)) { takePhoto() }
+                    AttachAction(IcImage, "图片", fill = Toy.mint, ink = Toy.mintDeep, modifier = Modifier.weight(1f)) {
                         pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     }
-                    AttachAction(Icons.Filled.PlayArrow, "视频") {
+                    AttachAction(Icons.Filled.PlayArrow, "视频", fill = Toy.lavender, ink = Toy.lavenderDeep, modifier = Modifier.weight(1f)) {
                         pickVideo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
                     }
-                    AttachAction(IcMic, if (recording) "停止录音" else "录音", danger = recording) {
+                    AttachAction(
+                        IcMic,
+                        if (recording) "停止录音" else "录音",
+                        fill = Toy.sky,
+                        ink = Toy.skyDeep,
+                        danger = recording,
+                        modifier = Modifier.weight(1f),
+                    ) {
                         playback.stop()
                         recordHint = ""
                         if (recording) stopRecording()
                         else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) startRecording()
                         else recordPermission.launch(Manifest.permission.RECORD_AUDIO)
                     }
-                    AttachAction(IcFile, "文件") { pickFile.launch(arrayOf("*/*")) }
                 }
                 if (recordHint.isNotBlank() && !recording) {
                     Text(
@@ -631,18 +768,14 @@ fun NoteEditorSheet(
             HorizontalDivider(Modifier.padding(top = 12.dp, bottom = 8.dp))
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 if (existing != null) {
-                    TextButton(onClick = {
-                        if (recording) stopRecording()
-                        app.db.yiqi.notesQueries.softDeleteNote(System.currentTimeMillis(), System.currentTimeMillis(), existing._id)
-                        abandonStaged(); draft.clear(); onBump(); onClose()
-                    }) {
+                    TextButton(onClick = { confirmDelete = true }) {
                         Icon(Icons.Filled.Delete, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
                         Spacer(Modifier.width(6.dp))
                         Text("删除", color = MaterialTheme.colorScheme.error)
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                Button(enabled = canSave, onClick = ::saveNote) { Text("保存") }
+                ToySavePill(enabled = canSave, onClick = ::saveNote)
             }
             Spacer(Modifier.height(12.dp))
         }
@@ -654,6 +787,23 @@ fun NoteEditorSheet(
             title = { Text("暂时无法保存") },
             text = { Text(message) },
             confirmButton = { TextButton(onClick = { saveError = null }) { Text("继续编辑") } },
+        )
+    }
+
+    if (confirmDelete && existing != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("删除记事") },
+            text = { Text("删掉「${existing.title.ifBlank { "这篇记事" }}」？可在回收站恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    if (recording) stopRecording()
+                    app.db.yiqi.notesQueries.softDeleteNote(System.currentTimeMillis(), System.currentTimeMillis(), existing._id)
+                    abandonStaged(); draft.clear(); onBump(); onClose()
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } },
         )
     }
 
@@ -753,3 +903,31 @@ fun NoteEditorSheet(
     }
 }
 
+
+/** 格式工具的轻量胶囊：替换默认占行的折叠条。 */
+@Composable
+private fun NoteToolPill(
+    label: String,
+    active: Boolean,
+    icon: ImageVector,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(50)
+    val interaction = remember { MutableInteractionSource() }
+    val tint = toyTint(ToyKind.SKY)
+    val fg = if (active) tint.content else MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = Modifier
+            .bouncyPress(interaction, pressedScale = 0.93f)
+            .clip(shape)
+            .background(if (active) tint.fill else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+            .then(if (active) Modifier.border(1.dp, tint.border, shape) else Modifier)
+            .clickable(interactionSource = interaction, indication = LocalIndication.current, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+    ) {
+        Icon(icon, null, Modifier.size(15.dp), tint = fg)
+        Text(label, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = fg)
+    }
+}

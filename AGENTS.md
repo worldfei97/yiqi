@@ -33,9 +33,9 @@
 ## 构建环境
 
 - JDK 17：`C:\Program Files\Eclipse Adoptium\jdk-17.0.20.101-hotspot\`
-- Android SDK：`F:\01-Program\TickTick\.android-sdk`（platform-tools / emulator / build-tools 35 齐全；择机可挪到中立位置如 `F:\20_projects\tools`，挪了记得改这里）
-- 离线 Gradle：`F:\01-Program\TickTick\.tools\gradle-8.9\bin\gradle.bat`，配 `GRADLE_USER_HOME=F:\01-Program\TickTick\.gradle-user` 可完全离线构建
-- 本仓库构建在上述命令后加 `-p "F:\20_projects\yiqi"`；版本组合 Kotlin 2.2.21 / CMP 1.9.0 / AGP 8.7.3 / material3 1.9.0，KMP 依赖已一次性入 `.gradle-user` 缓存，恒可 `--offline`（版本坑见 `docs/phase-a.md`）
+- Android SDK：`F:\20_projects\tools\android-sdk`（platform-tools / emulator / build-tools 35 齐全）
+- 离线 Gradle：`F:\20_projects\tools\gradle-8.9\bin\gradle.bat`，配 `GRADLE_USER_HOME=F:\20_projects\tools\gradle-user` 可完全离线构建
+- 本仓库构建在上述命令后加 `-p "F:\20_projects\yiqi"`；版本组合 Kotlin 2.2.21 / CMP 1.9.0 / AGP 8.7.3 / material3 1.9.0，KMP 依赖已一次性入 `gradle-user` 缓存，恒可 `--offline`（版本坑见 `docs/phase-a.md`）
 - 桌面 MSI 打包的 WiX 在 `F:\20_projects\tools\wix3`（nuget `Wix` 3.11.2 解压，github 资产被网络重置）：`WIX_PATH=F:\20_projects\tools\wix3 JAVA_TOOL_OPTIONS="-Dcompose.desktop.application.downloadWix=false" gradle.bat :desktopApp:packageMsi`（见 `docs/phase-d.md`）
 - 模拟器：AVD「ReminderTest」（Android 15），emulator 在 SDK 目录内
 - 构建命令一律 `--offline`（依赖已在 .gradle-user 缓存）
@@ -47,3 +47,4 @@
 - 仪器测试流程：主包用 `yiqi.keystore` 出 release 覆盖安装保数据（debug 包对 release 机器会 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`）；测试 APK 用同一密钥重签（apksigner）后 `am instrument`。**不要用 AGP 的 connected 任务——它会卸载重装清数据。**
 - adb 脚本一律带 `MSYS_NO_PATHCONV=1`（Git Bash 会改写 /sdcard 路径）；`uiautomator dump` 要等转场动画结束，过渡帧里只有半个界面。
 - 验收截图只在验收当时用，不入仓（`.gitignore` 挡住根目录与 docs 下的 png）；文档里出现的截图文件名仅作记录标识，不是可打开的附件。
+- 涉及到产品定位、产品核心特性、技术栈与模块结构、构建与测试、文档这些内容改变时，需要更新README.md

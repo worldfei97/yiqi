@@ -18,6 +18,7 @@ import com.sun.jna.ptr.PointerByReference
 import com.sun.jna.win32.StdCallLibrary
 import com.sun.jna.win32.W32APIOptions
 import io.github.wufei.yiqi.db.Db
+import io.github.wufei.yiqi.notes.NoteUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
@@ -37,6 +38,14 @@ import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import javax.imageio.ImageIO
+
+data class StagedDesktopMedia(
+    val path: String,
+    val mime: String,
+    val size: Long,
+    val duration: Long = 0L,
+    val sha256: String = "",
+)
 
 /**
  * Windows 原生媒体与文件辅助：
@@ -148,10 +157,14 @@ object WindowsMedia {
     fun deleteUnusedMediaFiles(db: Db, candidatePaths: Collection<String>) {
         if (candidatePaths.isEmpty()) return
         val stillReferenced = db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
+            .filter { it.deleted == 0L }
             .mapTo(HashSet()) { it.path }
         for (path in candidatePaths.distinct()) {
             if (path.isNotBlank() && path !in stillReferenced) {
-                runCatching { DesktopApp.mediaDir.resolve(path).delete() }
+                val file = DesktopApp.mediaDir.resolve(path)
+                // 删除前先停掉可能正在播放的同一音频，避免 Windows 文件句柄被占用或播放器继续读到已删文件
+                DesktopAudioPlayer.stopIfMatches(file)
+                runCatching { file.delete() }
                 evictMediaCache(path)
             }
         }
@@ -319,7 +332,9 @@ object WindowsMedia {
         val file = DesktopApp.mediaDir.resolve(relPath)
         if (!file.exists()) return
         runCatching {
-            ProcessBuilder("explorer.exe", "/select,${file.absolutePath}").start()
+            // 路径含空格时不能把 "/select,C:\..." 拼成一个参数（ProcessBuilder 会整体加引号），
+            // 拆成两个参数让 explorer 自己拼接。
+            ProcessBuilder("explorer.exe", "/select,", file.absolutePath).start()
         }
     }
 
@@ -348,8 +363,50 @@ object WindowsMedia {
         false
     }
 
-    /** 从系统剪贴板导入文件列表或截图到 mediaDir，返回 (relPath, mime, size) 列表。 */
-    fun importClipboardMedia(): List<Triple<String, String, Long>> = try {
+    fun hasClipboardText(): Boolean = try {
+        val cb = Toolkit.getDefaultToolkit().systemClipboard
+        cb.getContents(null)?.isDataFlavorSupported(DataFlavor.stringFlavor) == true
+    } catch (_: Throwable) {
+        false
+    }
+
+    fun readClipboardText(): String? = try {
+        val cb = Toolkit.getDefaultToolkit().systemClipboard
+        val t = cb.getContents(null)
+        if (t?.isDataFlavorSupported(DataFlavor.stringFlavor) == true) {
+            t.getTransferData(DataFlavor.stringFlavor) as? String
+        } else null
+    } catch (_: Throwable) {
+        null
+    }
+
+    /**
+     * Ctrl+V 同时命中文本与图片时的取舍：
+     * - 带文件列表：始终按附件；
+     * - 单行 URL/图片文件名：多为图片自身附带的文本，仍按图片；
+     * - 其他非空文本：优先文本（避免 Word/浏览器富文本被吞）。
+     * 用户仍可用 Ctrl+Shift+V 强制粘贴纯文本。
+     */
+    fun preferClipboardText(): Boolean {
+        if (!hasClipboardText() || !hasClipboardMedia()) return false
+        val cb = Toolkit.getDefaultToolkit().systemClipboard
+        val t = cb.getContents(null) ?: return false
+        if (t.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) return false
+        if (!t.isDataFlavorSupported(DataFlavor.imageFlavor)) return false
+        val text = readClipboardText()?.trim().orEmpty()
+        if (text.isBlank()) return false
+        val singleLine = text.lineSequence().count { it.isNotBlank() } == 1
+        val urlLike = singleLine && (
+            text.startsWith("http://", ignoreCase = true) ||
+                text.startsWith("https://", ignoreCase = true) ||
+                text.matches(Regex(".*\\.(png|jpe?g|gif|webp|bmp)$", RegexOption.IGNORE_CASE))
+            )
+        if (urlLike) return false
+        return true
+    }
+
+    /** 从系统剪贴板导入文件列表或截图到 mediaDir，返回携带 SHA-256 与音频时长的 [StagedDesktopMedia] 列表。 */
+    fun importClipboardMediaWithMeta(): List<StagedDesktopMedia> = try {
         val cb = Toolkit.getDefaultToolkit().systemClipboard
         val t = cb.getContents(null)
         when {
@@ -357,10 +414,7 @@ object WindowsMedia {
             t.isDataFlavorSupported(DataFlavor.javaFileListFlavor) -> {
                 @Suppress("UNCHECKED_CAST")
                 val files = (t.getTransferData(DataFlavor.javaFileListFlavor) as? List<File>).orEmpty()
-                files.filter { it.isFile }.map { f ->
-                    val (name, mime) = DesktopApp.importMediaFile(f)
-                    Triple(name, mime, f.length())
-                }
+                files.filter { it.isFile }.map { f -> importMediaWithMeta(f) }
             }
             t.isDataFlavorSupported(DataFlavor.imageFlavor) -> {
                 val img = t.getTransferData(DataFlavor.imageFlavor) as? Image
@@ -378,7 +432,8 @@ object WindowsMedia {
                     val name = DesktopApp.nextUniqueMediaName("截图-$stamp.png")
                     val dest = DesktopApp.mediaDir.resolve(name)
                     ImageIO.write(buffered, "png", dest)
-                    listOf(Triple(name, "image/png", dest.length()))
+                    val hash = runCatching { NoteUtils.sha256(dest) }.getOrDefault("")
+                    listOf(StagedDesktopMedia(name, "image/png", dest.length(), 0L, hash))
                 }
             }
             else -> emptyList()
@@ -386,6 +441,22 @@ object WindowsMedia {
     } catch (_: Throwable) {
         emptyList()
     }
+
+    /** 导入媒体文件到 mediaDir，同时计算 SHA-256 与音频时长（ms）。 */
+    fun importMediaWithMeta(source: File): StagedDesktopMedia {
+        val (name, mime) = DesktopApp.importMediaFile(source)
+        val dest = DesktopApp.mediaDir.resolve(name)
+        val size = dest.takeIf { it.isFile }?.length() ?: source.length()
+        val sha256 = runCatching { NoteUtils.sha256(dest) }.getOrDefault("")
+        val duration = if (mime.startsWith("audio/")) {
+            runCatching { WindowsAudio.probeDurationMs(dest) }.getOrDefault(0L)
+        } else 0L
+        return StagedDesktopMedia(name, mime, size, duration, sha256)
+    }
+
+    /** 从系统剪贴板导入文件列表或截图到 mediaDir，返回 (relPath, mime, size) 列表。 */
+    fun importClipboardMedia(): List<Triple<String, String, Long>> =
+        importClipboardMediaWithMeta().map { Triple(it.path, it.mime, it.size) }
 
     /** 清理缩略图缓存目录（清空回收站时调用）。 */
     fun clearThumbCache() {

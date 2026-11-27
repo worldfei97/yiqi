@@ -38,6 +38,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -61,6 +63,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,10 +80,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.wufei.yiqi.AppInfo
+import io.github.wufei.yiqi.backup.AutoBackup
 import io.github.wufei.yiqi.backup.Backup
-import io.github.wufei.yiqi.core.Recurrence
 import io.github.wufei.yiqi.db.Notes
+import io.github.wufei.yiqi.db.SchemaMigrations
 import io.github.wufei.yiqi.db.Tasks
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -99,6 +107,12 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
     var showAutoBackups by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
     var importResult by remember { mutableStateOf<String?>(null) }
+    var backupBusy by remember { mutableStateOf(false) }
+    val backupScope = rememberCoroutineScope()
+    var advancedExpanded by rememberSaveable { mutableStateOf(false) }
+    var reminderStyleExpanded by rememberSaveable { mutableStateOf(false) }
+    var permissionExpanded by rememberSaveable { mutableStateOf(false) }
+    var backupExpanded by rememberSaveable { mutableStateOf(false) }
     var resumeTick by remember { mutableIntStateOf(0) }
     var alarmStrong by remember { mutableStateOf(app.prefs.getBoolean(Reminders.PREF_ALARM_STRONG, true)) }
     var alarmDurationSec by remember { mutableIntStateOf(app.prefs.getInt(Reminders.PREF_ALARM_DURATION_SEC, 60)) }
@@ -141,6 +155,13 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
     var ignoringBattery by remember { mutableStateOf(checkIgnoringBattery()) }
     var fullScreenGranted by remember { mutableStateOf(checkFullScreenIntent()) }
     var keepAliveEnabled by remember { mutableStateOf(KeepAliveService.isEnabled(context)) }
+
+    // 权限有缺失时自动展开「系统权限与测试」，避免把待处理项藏在折叠里。
+    LaunchedEffect(exactAlarmGranted, ignoringBattery, fullScreenGranted) {
+        if (!exactAlarmGranted || !ignoringBattery || !fullScreenGranted) {
+            permissionExpanded = true
+        }
+    }
 
     fun refreshPermissions() {
         exactAlarmGranted = checkExactAlarm()
@@ -218,40 +239,62 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
     }
 
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
-        if (uri != null) {
-            try {
-                val stylePrefs = collectStylePrefs()
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    Backup.exportTo(out, app.db, stylePrefs) { name -> app.mediaDir.resolve(name).takeIf { it.isFile }?.readBytes() }
+        if (uri != null && !backupBusy) {
+            backupBusy = true
+            importResult = "正在导出备份…"
+            backupScope.launch {
+                val outcome = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val stylePrefs = collectStylePrefs()
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            Backup.exportTo(out, app.db, stylePrefs) { name -> app.mediaDir.resolve(name).takeIf { it.isFile }?.readBytes() }
+                        } ?: error("无法写入所选文件")
+                    }
                 }
-                importResult = "已导出备份"
-            } catch (e: Exception) {
-                importResult = "导出失败：${e.message}"
+                importResult = outcome.fold(
+                    onSuccess = { "已导出备份" },
+                    onFailure = { "导出失败：${it.message}" },
+                )
+                backupBusy = false
             }
         }
     }
     val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            try {
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@rememberLauncherForActivityResult
-                val safetyFile = java.io.File(app.getExternalFilesDir(null), "pre-import-" + Backup.fileName(System.currentTimeMillis()))
-                safetyFile.outputStream().use { out ->
-                    Backup.exportTo(out, app.db, collectStylePrefs()) { name -> app.mediaDir.resolve(name).takeIf { it.isFile }?.readBytes() }
-                }
-                val result = Backup.importFrom(bytes, app.db, app.mediaDir, safetyFile.absolutePath)
-                // 清单样式偏好原样写回
-                result.settings?.jsonObject?.forEach { (k, v) ->
-                    if (k.startsWith("list_color:") || k.startsWith("list_icon:")) {
-                        app.prefs.edit().putInt(k, (v as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0).apply()
+        if (uri != null && !backupBusy) {
+            backupBusy = true
+            importResult = "正在导入备份…"
+            backupScope.launch {
+                val outcome = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                            ?: error("无法读取所选文件")
+                        val safetyFile = AutoBackup.writeSafetyCopy(
+                            backupDir = app.autoBackupDir,
+                            db = app.db,
+                            nowMillis = System.currentTimeMillis(),
+                            kind = "pre-import",
+                            settings = app.collectStylePrefs(),
+                        ) { name -> app.mediaDir.resolve(name).takeIf { it.isFile }?.readBytes() }
+                        val result = Backup.importFrom(bytes, app.db, app.mediaDir, safetyFile.absolutePath)
+                        // 清单样式偏好原样写回
+                        result.settings?.jsonObject?.forEach { (k, v) ->
+                            if (k.startsWith("list_color:") || k.startsWith("list_icon:")) {
+                                app.prefs.edit().putInt(k, (v as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0).apply()
+                            }
+                        }
+                        SchemaMigrations.backfillUuids(app.db, System.currentTimeMillis())
+                        app.ensureUnfiledList()
+                        Reminders.rescheduleAll(context)
+                        "已导入 ${result.ideas} 条想法、${result.tasks} 条待办、${result.habits} 个习惯、${result.notes} 条记事\n导入前副本：${result.safety}"
                     }
                 }
-                Recurrence.expand(app.db, System.currentTimeMillis())
-                app.ensureUnfiledList()
-                Reminders.rescheduleAll(context)
-                onBump()
-                importResult = "已导入 ${result.tasks} 条任务、${result.notes} 条记事\n导入前副本：${result.safety}"
-            } catch (e: Exception) {
-                importResult = "导入失败：${e.message}"
+                outcome.onSuccess {
+                    onBump()
+                    importResult = it
+                }.onFailure {
+                    importResult = "导入失败：${it.message}"
+                }
+                backupBusy = false
             }
         }
     }
@@ -289,7 +332,7 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                         )
                     }
                     Spacer(Modifier.width(12.dp))
-                    Switch(Pal.dynamicMotion, { checked ->
+                    ToySwitch(Pal.dynamicMotion, { checked ->
                         Pal.dynamicMotion = checked
                         app.prefs.edit().putBoolean("dynamic_motion", checked).apply()
                         onBump()
@@ -297,16 +340,50 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                 }
             }
 
-            SettingsSectionTitle("提醒与后台守护")
+            SettingsSectionTitle("进阶设置")
             SettingsGroupCard {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                val pendingPermissionCount = listOf(
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !exactAlarmGranted,
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !fullScreenGranted,
+                    !ignoringBattery,
+                ).count { it }
+                val advancedSummary = buildList {
+                    add(if (alarmStrong) "强提醒开" else "强提醒关")
+                    add(if (keepAliveEnabled) "后台守护开" else "后台守护关")
+                    if (pendingPermissionCount > 0) add("$pendingPermissionCount 项权限待处理")
+                }.joinToString(" · ")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().clickable { advancedExpanded = !advancedExpanded }
+                        .padding(vertical = 13.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("提醒与后台守护", fontSize = 16.sp)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "通知、铃声、权限与测试 · $advancedSummary",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.outline,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Icon(
+                        if (advancedExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                        if (advancedExpanded) "收起进阶设置" else "展开进阶设置",
+                        Modifier.size(22.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (advancedExpanded) {
+                    HorizontalDivider(color = divColor)
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
                     Column(Modifier.weight(1f)) {
                         Text("通知显示任务标题", fontSize = 16.sp)
                         Spacer(Modifier.height(2.dp))
                         Text(if (app.prefs.getBoolean("show_title", false)) "开：通知正文显示任务标题" else "关：通知正文一律「你有一条提醒」", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                     }
                     Spacer(Modifier.width(12.dp))
-                    Switch(app.prefs.getBoolean("show_title", false), {
+                    ToySwitch(app.prefs.getBoolean("show_title", false), {
                         app.prefs.edit().putBoolean("show_title", it).apply()
                         onBump()
                     })
@@ -327,7 +404,7 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                         )
                     }
                     Spacer(Modifier.width(12.dp))
-                    Switch(alarmStrong, { checked ->
+                    ToySwitch(alarmStrong, { checked ->
                         alarmStrong = checked
                         app.prefs.edit().putBoolean(Reminders.PREF_ALARM_STRONG, checked).apply()
                         onBump()
@@ -342,55 +419,53 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().clickable { showAlarmSound = true }.padding(vertical = 15.dp),
-                    ) {
-                        Text("提醒铃声与震动", fontSize = 16.sp)
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            alarmSoundSummary,
-                            fontSize = 14.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                            textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                        )
-                    }
-                    HorizontalDivider(color = divColor)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().clickable { showAlarmDuration = true }.padding(vertical = 15.dp),
-                    ) {
-                        Text("响铃持续时间", fontSize = 16.sp)
-                        Spacer(Modifier.weight(1f))
-                        Text("$alarmDurationSec 秒", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    HorizontalDivider(color = divColor)
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().clickable {
-                            runCatching {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
-                                        .setData(Uri.parse("package:${context.packageName}")),
-                                )
-                            }.onFailure {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                                        .setData(Uri.parse("package:${context.packageName}")),
-                                )
-                            }
-                        }.padding(vertical = 12.dp),
+                        modifier = Modifier.fillMaxWidth().clickable { reminderStyleExpanded = !reminderStyleExpanded }
+                            .padding(vertical = 13.dp),
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text("精确闹钟权限", fontSize = 16.sp)
+                            Text("提醒方式", fontSize = 16.sp)
                             Spacer(Modifier.height(2.dp))
-                            Text("防省电模式延迟，保证到点准时提醒", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                            Text(
+                                "$alarmSoundSummary · 响铃 $alarmDurationSec 秒",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.outline,
+                            )
                         }
                         Spacer(Modifier.width(12.dp))
-                        PermissionBadge(exactAlarmGranted)
+                        Icon(
+                            if (reminderStyleExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                            if (reminderStyleExpanded) "收起提醒方式" else "展开提醒方式",
+                            Modifier.size(22.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (reminderStyleExpanded) {
+                        HorizontalDivider(color = divColor)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().clickable { showAlarmSound = true }.padding(vertical = 15.dp),
+                        ) {
+                            Text("提醒铃声与震动", fontSize = 16.sp)
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                alarmSoundSummary,
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                            )
+                        }
+                        HorizontalDivider(color = divColor)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().clickable { showAlarmDuration = true }.padding(vertical = 15.dp),
+                        ) {
+                            Text("响铃持续时间", fontSize = 16.sp)
+                            Spacer(Modifier.weight(1f))
+                            Text("$alarmDurationSec 秒", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                     HorizontalDivider(color = divColor)
                 }
@@ -408,7 +483,7 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                         )
                     }
                     Spacer(Modifier.width(12.dp))
-                    Switch(keepAliveEnabled, { checked ->
+                    ToySwitch(keepAliveEnabled, { checked ->
                         keepAliveEnabled = checked
                         app.prefs.edit().putBoolean(KeepAliveService.PREF_KEEP_ALIVE, checked).apply()
                         KeepAliveService.sync(context)
@@ -416,7 +491,62 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                     })
                 }
                 HorizontalDivider(color = divColor)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().clickable { permissionExpanded = !permissionExpanded }
+                        .padding(vertical = 13.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("系统权限与测试", fontSize = 16.sp)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            if (pendingPermissionCount == 0) {
+                                "全部已授权 · 可测试强提醒"
+                            } else {
+                                "$pendingPermissionCount 项待处理 · 点开设置或测试"
+                            },
+                            fontSize = 12.sp,
+                            color = if (pendingPermissionCount == 0) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Icon(
+                        if (permissionExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                        if (permissionExpanded) "收起系统权限与测试" else "展开系统权限与测试",
+                        Modifier.size(22.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (permissionExpanded) {
+                    HorizontalDivider(color = divColor)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
+                                            .setData(Uri.parse("package:${context.packageName}")),
+                                    )
+                                }.onFailure {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                            .setData(Uri.parse("package:${context.packageName}")),
+                                    )
+                                }
+                            }.padding(vertical = 12.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("精确闹钟权限", fontSize = 16.sp)
+                                Spacer(Modifier.height(2.dp))
+                                Text("防省电模式延迟，保证到点准时提醒", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            PermissionBadge(exactAlarmGranted)
+                        }
+                        HorizontalDivider(color = divColor)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth().clickable {
@@ -493,15 +623,19 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                     Spacer(Modifier.width(12.dp))
                     Text("立即测试", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
                 }
+                }
+                }
             }
 
-            SettingsSectionTitle("数据与关于")
+            SettingsSectionTitle("数据与备份")
             SettingsGroupCard {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { onOpenTrash() }.padding(vertical = 15.dp)) {
                     Text("回收站", fontSize = 16.sp)
                     Spacer(Modifier.weight(1f))
                     val trashCount = remember(dataVersion) {
-                        app.db.yiqi.tasksQueries.selectAllTasks().executeAsList().count { it.deleted != 0L } +
+                        app.db.yiqi.ideasQueries.selectAllIdeas().executeAsList().count { it.deleted != 0L } +
+                            app.db.yiqi.tasksQueries.selectAllTasks().executeAsList().count { it.deleted != 0L } +
+                            app.db.yiqi.habitsQueries.selectAllHabits().executeAsList().count { it.deleted != 0L } +
                             app.db.yiqi.notesQueries.selectAllNotes().executeAsList().count { it.deleted != 0L }
                     }
                     Text("$trashCount 项", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -515,13 +649,13 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                         Text("回收站 30 天自动清理", fontSize = 16.sp)
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            if (trashAutoPurge) "开：自动永久清理删除满 30 天的任务、记事及闲置附件" else "关：回收站内容一直保留，直到手动清空",
+                            if (trashAutoPurge) "开：自动永久清理删除满 30 天的想法、待办、习惯、记事及闲置附件" else "关：回收站内容一直保留，直到手动清空",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.outline,
                         )
                     }
                     Spacer(Modifier.width(12.dp))
-                    Switch(trashAutoPurge, { checked ->
+                    ToySwitch(trashAutoPurge, { checked ->
                         trashAutoPurge = checked
                         app.prefs.edit().putBoolean(App.PREF_TRASH_AUTO_PURGE, checked).apply()
                         if (checked) {
@@ -549,14 +683,14 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                         Spacer(Modifier.height(2.dp))
                         val desc = if (autoBackupEnabled) {
                             val tail = if (lastAutoMs > 0L) " · 最近 ${Ui.dateHead(lastAutoMs)} ${Ui.time(lastAutoMs)}" else ""
-                            "每天自动备份并保留最近 7 份（已存 ${autoBackupFiles.size} 份$tail）"
+                            "每天自动备份，最多保留 7 份（含导入/恢复前安全副本，已存 ${autoBackupFiles.size} 份$tail）"
                         } else {
                             "关：仅在手动点击「导出备份」时生成备份文件"
                         }
                         Text(desc, fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                     }
                     Spacer(Modifier.width(12.dp))
-                    Switch(autoBackupEnabled, { checked ->
+                    ToySwitch(autoBackupEnabled, { checked ->
                         autoBackupEnabled = checked
                         app.prefs.edit().putBoolean(App.PREF_AUTO_BACKUP, checked).apply()
                         if (checked) Thread { runCatching { app.runAutoBackupIfDue() } }.start()
@@ -564,24 +698,85 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                     })
                 }
                 HorizontalDivider(color = divColor)
+                val latestBackupMs = if (lastAutoMs > 0L) {
+                    lastAutoMs
+                } else {
+                    autoBackupFiles.maxOfOrNull { it.lastModified() } ?: 0L
+                }
+                val backupFilesSummary = when {
+                    backupBusy -> "正在处理备份…"
+                    autoBackupFiles.isEmpty() -> "暂无备份文件"
+                    else -> "${autoBackupFiles.size} 份 · 最近 ${Ui.dateHead(latestBackupMs)} ${Ui.time(latestBackupMs)}"
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth().clickable { showAutoBackups = true }.padding(vertical = 15.dp),
+                    modifier = Modifier.fillMaxWidth().clickable { backupExpanded = !backupExpanded }
+                        .padding(vertical = 13.dp),
                 ) {
-                    Text("管理自动备份", fontSize = 16.sp)
-                    Spacer(Modifier.weight(1f))
-                    Text("${autoBackupFiles.size} 份", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Column(Modifier.weight(1f)) {
+                        Text("备份与恢复", fontSize = 16.sp)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            backupFilesSummary,
+                            fontSize = 12.sp,
+                            color = if (backupBusy) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Icon(
+                        if (backupExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                        if (backupExpanded) "收起备份与恢复" else "展开备份与恢复",
+                        Modifier.size(22.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                HorizontalDivider(color = divColor)
-                Text("导出备份", fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable { export.launch(Backup.fileName(System.currentTimeMillis())) }.padding(vertical = 15.dp))
-                HorizontalDivider(color = divColor)
-                Text("导入备份", fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable { import.launch(arrayOf("application/zip")) }.padding(vertical = 15.dp))
-                HorizontalDivider(color = divColor)
+                if (backupExpanded) {
+                    HorizontalDivider(color = divColor)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().clickable { showAutoBackups = true }.padding(vertical = 15.dp),
+                    ) {
+                        Text("管理自动备份", fontSize = 16.sp)
+                        Spacer(Modifier.weight(1f))
+                        Text("${autoBackupFiles.size} 份", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    HorizontalDivider(color = divColor)
+                    if (backupBusy) {
+                        Text(
+                            "正在处理备份，请勿退出…",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        )
+                        HorizontalDivider(color = divColor)
+                    }
+                    Text(
+                        "导出备份",
+                        fontSize = 16.sp,
+                        color = if (backupBusy) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth().clickable(enabled = !backupBusy) { export.launch(Backup.fileName(System.currentTimeMillis())) }.padding(vertical = 15.dp),
+                    )
+                    HorizontalDivider(color = divColor)
+                    Text(
+                        "导入备份",
+                        fontSize = 16.sp,
+                        color = if (backupBusy) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth().clickable(enabled = !backupBusy) { import.launch(arrayOf("application/zip")) }.padding(vertical = 15.dp),
+                    )
+                }
+            }
+
+            SyncSettingsSection(dataVersion, onBump)
+
+            SettingsSectionTitle("关于")
+            SettingsGroupCard {
                 Text(
-                    "关于意栖", fontSize = 16.sp,
+                    "关于意栖",
+                    fontSize = 16.sp,
                     modifier = Modifier.fillMaxWidth().clickable { showAbout = true }.padding(vertical = 15.dp),
                 )
             }
+
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -646,18 +841,22 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                                         .padding(horizontal = 8.dp, vertical = 6.dp),
                                 ) {
                                     Box(
-                                        Modifier.size(44.dp)
-                                            .background(presets[v], CircleShape)
+                                        Modifier.size(46.dp)
                                             .border(
-                                                if (selectedIndex == v) BorderStroke(3.dp, MaterialTheme.colorScheme.onSurface) else BorderStroke(0.dp, androidx.compose.ui.graphics.Color.Transparent),
+                                                if (selectedIndex == v) BorderStroke(2.dp, MaterialTheme.colorScheme.onSurface) else BorderStroke(0.dp, androidx.compose.ui.graphics.Color.Transparent),
                                                 CircleShape,
                                             ),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        if (selectedIndex == v) Icon(
-                                            Icons.Filled.Check, null, Modifier.size(22.dp),
-                                            tint = if (dark) androidx.compose.ui.graphics.Color(0xFF0E131B) else androidx.compose.ui.graphics.Color.White,
-                                        )
+                                        Box(
+                                            Modifier.size(38.dp).background(presets[v], CircleShape),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            if (selectedIndex == v) Icon(
+                                                Icons.Filled.Check, null, Modifier.size(22.dp),
+                                                tint = if (dark) androidx.compose.ui.graphics.Color(0xFF0E131B) else androidx.compose.ui.graphics.Color.White,
+                                            )
+                                        }
                                     }
                                     Spacer(Modifier.height(4.dp))
                                     Text(name, fontSize = 12.sp, color = if (selectedIndex == v) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline)
@@ -667,7 +866,7 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                     }
                 }
             },
-            confirmButton = {},
+            confirmButton = { TextButton(onClick = { showAccent = false }) { Text("完成") } },
         )
     }
     if (showAbout) {
@@ -748,7 +947,8 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
     importResult?.let { msg ->
         AlertDialog(
             onDismissRequest = { importResult = null },
-            title = { Text(msg) },
+            title = { Text("提示") },
+            text = { Text(msg) },
             confirmButton = { TextButton(onClick = { importResult = null }) { Text("好") } },
         )
     }

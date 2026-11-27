@@ -15,8 +15,8 @@ class ReminderScannerTest {
         list_id = null, end = end, deleted = deleted, uuid = null, updated_at = 0,
     )
 
-    private fun reminder(minutes: Long = 0, snooze: Long? = null) = Reminders(
-        _id = 9, task = 1, minutes = minutes, snooze = snooze, uuid = null, updated_at = 0,
+    private fun reminder(minutes: Long = 0, snooze: Long? = null, deleted: Long = 0) = Reminders(
+        _id = 9, task = 1, minutes = minutes, snooze = snooze, deleted = deleted, uuid = null, updated_at = 0,
     )
 
     private val due = 1_800_000_000_000L
@@ -38,9 +38,10 @@ class ReminderScannerTest {
         assertEquals(due + 600_000, ReminderScanner.triggerOf(task(due), reminder(0, snooze = due + 600_000)))
     }
 
-    @Test fun `已完成或软删或无日期不提醒`() {
+    @Test fun `已完成或软删或无日期或提醒已软删不提醒`() {
         assertNull(ReminderScanner.triggerOf(task(due, done = 1), reminder()))
         assertNull(ReminderScanner.triggerOf(task(due, deleted = 123), reminder()))
         assertNull(ReminderScanner.triggerOf(task(null), reminder()))
+        assertNull(ReminderScanner.triggerOf(task(due), reminder(deleted = 456)))
     }
 }

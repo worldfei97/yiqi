@@ -71,7 +71,10 @@ internal object EditorUiValidation {
                     val files = queries.attachmentsQueries.selectForNote(noteId).executeAsList()
                     check(files.size == 1 && files.single().path.startsWith("ui-five-added"))
                     check(File(app.mediaDir, files.single().path).isFile)
-                    check(!File(app.mediaDir, removedName).exists())
+                    val removedRow = queries.attachmentsQueries.selectAllAttachments().executeAsList()
+                        .firstOrNull { it.note == noteId && it.path == removedName }
+                    check(removedRow != null && removedRow.deleted > 0L)
+                    check(File(app.mediaDir, removedName).isFile)
                     check(File(app.mediaDir, sharedName).isFile)
                 }
                 "cleanup" -> {

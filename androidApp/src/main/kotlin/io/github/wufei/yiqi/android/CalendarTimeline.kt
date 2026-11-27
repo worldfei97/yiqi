@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -75,7 +77,7 @@ private fun minOfDay(millis: Long): Int {
 }
 
 private const val DAY_MINUTES = TimelineDragMath.DAY_MINUTES
-private const val MIN_BLOCK_MINUTES = 36
+private const val MIN_BLOCK_MINUTES = 48
 
 private fun layoutBlocks(tasks: List<Tasks>): List<TBlock> {
     data class Raw(val task: Tasks, val origStart: Int, val origEnd: Int?, val visualEnd: Int)
@@ -137,39 +139,67 @@ private fun Timeline(
     }
     val singleDay = tasksByDate.size == 1
     val scheme = MaterialTheme.colorScheme
-    val grid = scheme.outlineVariant.copy(alpha = 0.65f)
+    val gridLine = scheme.outlineVariant.copy(alpha = 0.30f)
+    val gridVertical = scheme.outlineVariant.copy(alpha = 0.18f)
+    val today = Ui.local(System.currentTimeMillis()).date
+    var nowMinute by remember { mutableIntStateOf(minOfDay(System.currentTimeMillis())) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            nowMinute = minOfDay(System.currentTimeMillis())
+            kotlinx.coroutines.delay(30_000)
+        }
+    }
     Box(modifier.fillMaxWidth().verticalScroll(scroll)) {
+        // 背景横向网格线：只画线，避免与左侧刻度各画一套导致错位/重复
         Column(Modifier.fillMaxWidth()) {
-            repeat(24) { hour ->
+            repeat(24) {
                 Row(Modifier.fillMaxWidth().height(timelineHourHeight)) {
-                    Text(
-                        "%02d:00".format(hour), fontSize = 11.sp, color = scheme.onSurfaceVariant,
-                        modifier = Modifier.width(timeGutter).padding(start = 5.dp),
-                    )
-                    HorizontalDivider(color = grid)
+                    Box(Modifier.width(timeGutter))
+                    HorizontalDivider(color = gridLine, thickness = 0.6.dp)
                 }
             }
         }
         val gridHeight = timelineHourHeight * (24 + MIN_BLOCK_MINUTES / 60f)
-        Row(Modifier.fillMaxWidth().height(gridHeight).padding(start = timeGutter, end = 4.dp)) {
-            tasksByDate.forEachIndexed { colIdx, tasks ->
-                val day = days.getOrElse(colIdx) { Ui.local(System.currentTimeMillis()).date }
-                BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
-                    Box(Modifier.width(1.dp).fillMaxHeight().background(grid))
-                    val blocks = remember(tasks) { layoutBlocks(tasks) }
-                    val laneWidth = maxWidth
-                    blocks.forEach { block ->
-                        val width = laneWidth / block.lanes
-                        TimelineCard(
-                            block = block,
-                            day = day,
-                            width = width,
-                            pxPerMin = pxPerMin,
-                            singleDay = singleDay,
-                            subProgress = subCountsByTask[block.task._id],
-                            onReschedule = onReschedule,
-                            onEdit = onEdit,
-                        )
+        Row(Modifier.fillMaxWidth().height(gridHeight)) {
+            // 刻度与任务列放进同一行布局：每格严格一一对齐，且只绘制一次
+            Column(Modifier.width(timeGutter)) {
+                repeat(24) { hour ->
+                    Text(
+                        "%02d:00".format(hour),
+                        fontSize = 10.5.sp,
+                        color = scheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        modifier = Modifier.height(timelineHourHeight).padding(start = 6.dp),
+                    )
+                }
+            }
+            Row(Modifier.weight(1f).fillMaxHeight().padding(end = 4.dp)) {
+                tasksByDate.forEachIndexed { colIdx, tasks ->
+                    val day = days.getOrElse(colIdx) { Ui.local(System.currentTimeMillis()).date }
+                    BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
+                        Box(Modifier.width(0.6.dp).fillMaxHeight().background(gridVertical))
+                        // 当日当前时刻横线：轻量但能快速定位「现在」
+                        if (day == today && nowMinute in 0 until DAY_MINUTES) {
+                            val y = with(LocalDensity.current) { (nowMinute * pxPerMin).toDp() }
+                            Box(
+                                Modifier.fillMaxWidth().offset(y = y).height(2.dp)
+                                    .background(scheme.error.copy(alpha = 0.75f), RoundedCornerShape(1.dp)),
+                            )
+                        }
+                        val blocks = remember(tasks) { layoutBlocks(tasks) }
+                        val laneWidth = maxWidth
+                        blocks.forEach { block ->
+                            val width = laneWidth / block.lanes
+                            TimelineCard(
+                                block = block,
+                                day = day,
+                                width = width,
+                                pxPerMin = pxPerMin,
+                                singleDay = singleDay,
+                                subProgress = subCountsByTask[block.task._id],
+                                onReschedule = onReschedule,
+                                onEdit = onEdit,
+                            )
+                        }
                     }
                 }
             }
@@ -381,34 +411,61 @@ fun WeekView(
 ) {
     val days = remember(weekStart) { (0..6).map { weekStart.plus(DatePeriod(days = it)) } }
     val today = Ui.local(System.currentTimeMillis()).date
+    val activeTint = toySolid()
+    val emptyShape = RoundedCornerShape(18.dp)
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(start = timeGutter, end = 4.dp)) {
             days.forEach { d ->
                 val scheme = MaterialTheme.colorScheme
                 val active = d == today
                 Column(
-                    Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(6.dp))
-                        .background(if (active) scheme.primaryContainer else Color.Transparent)
-                        .clickable { onSelectDay(d) }.padding(vertical = 4.dp),
+                    Modifier.weight(1f).heightIn(min = 46.dp).clip(RoundedCornerShape(50))
+                        .background(if (active) activeTint.fill else Color.Transparent)
+                        .clickable { onSelectDay(d) }.padding(horizontal = 4.dp, vertical = 5.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Text("一二三四五六日"[d.dayOfWeek.ordinal].toString(), fontSize = 11.sp, color = scheme.onSurfaceVariant)
+                    Text(
+                        "一二三四五六日"[d.dayOfWeek.ordinal].toString(),
+                        fontSize = 11.sp,
+                        color = if (active) activeTint.content.copy(alpha = 0.82f) else scheme.onSurfaceVariant,
+                    )
                     Text(
                         "${d.month.number}/${d.day}",
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
                         textAlign = TextAlign.Center,
-                        color = if (active) scheme.onPrimaryContainer else scheme.onSurface,
+                        color = if (active) activeTint.content else scheme.onSurface,
                     )
                 }
             }
         }
         val tasks = remember(days, tasksByDay) { days.map { tasksByDay[it].orEmpty() } }
-        if (tasks.all { it.isEmpty() }) {
-            Text("本周没有安排", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
+        Box(Modifier.weight(1f)) {
+            Timeline(days, tasks, subCountsByTask, Modifier.fillMaxSize(), onReschedule, onEdit)
+            if (tasks.all { it.isEmpty() }) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.align(Alignment.Center)
+                        .toyShadow(emptyShape, 2.dp)
+                        .clip(emptyShape)
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f), emptyShape)
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                ) {
+                    YiqiMascot(MascotMood.HAPPY, size = 56.dp)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "本周没有安排",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text("给自己留点空白", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                }
+            }
         }
-        Timeline(days, tasks, subCountsByTask, Modifier.weight(1f), onReschedule, onEdit)
     }
 }
 
@@ -420,17 +477,39 @@ fun DayView(
     onReschedule: (Tasks, LocalDate, Int, Int?) -> Unit,
     onEdit: (Long) -> Unit,
 ) {
+    val emptyShape = RoundedCornerShape(18.dp)
     Column(Modifier.fillMaxWidth()) {
-        if (dayTasks.isEmpty()) {
-            Text("这一天还没有任务", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
+        Box(Modifier.weight(1f)) {
+            Timeline(
+                days = remember(day) { listOf(day) },
+                tasksByDate = remember(dayTasks) { listOf(dayTasks) },
+                subCountsByTask = subCountsByTask,
+                modifier = Modifier.fillMaxSize(),
+                onReschedule = onReschedule,
+                onEdit = onEdit,
+            )
+            if (dayTasks.isEmpty()) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.align(Alignment.Center)
+                        .toyShadow(emptyShape, 2.dp)
+                        .clip(emptyShape)
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f), emptyShape)
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                ) {
+                    YiqiMascot(MascotMood.HAPPY, size = 56.dp)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "这一天还没有任务",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text("点右下角 + 安排一件小事", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                }
+            }
         }
-        Timeline(
-            days = remember(day) { listOf(day) },
-            tasksByDate = remember(dayTasks) { listOf(dayTasks) },
-            subCountsByTask = subCountsByTask,
-            modifier = Modifier.weight(1f),
-            onReschedule = onReschedule,
-            onEdit = onEdit,
-        )
     }
 }

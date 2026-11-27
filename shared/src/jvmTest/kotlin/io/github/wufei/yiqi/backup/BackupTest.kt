@@ -62,7 +62,7 @@ class BackupTest {
         }
     }
 
-    @Test fun `旧版备份仍可读（缺新列落默认值）`() {
+    @Test fun `旧版备份仍可读（缺新列落默认值并自动归位）`() {
         val db = memDb()
         val legacy = """
             {"app":"yiqi","format":1,"schema":10,"exported":1000,
@@ -71,11 +71,12 @@ class BackupTest {
         val mediaDir = tmpDir()
         try {
             val result = Backup.importFrom(legacy.toByteArray(), db, mediaDir)
-            assertEquals(1, result.tasks)
-            val t = db.yiqi.tasksQueries.selectAllTasks().executeAsList().single()
-            assertEquals("旧任务", t.title)
-            assertNull(t.uuid)
-            assertEquals(0L, t.updated_at)
+            assertEquals(0, result.tasks)
+            assertEquals(1, result.ideas)
+            val idea = db.yiqi.ideasQueries.selectAllIdeas().executeAsList().single()
+            assertEquals("旧任务", idea.content)
+            kotlin.test.assertFalse(idea.uuid.isNullOrBlank())
+            kotlin.test.assertTrue(idea.updated_at > 0L)
         } finally {
             mediaDir.deleteRecursively()
         }
@@ -174,6 +175,127 @@ class BackupTest {
             assertEquals(listOf(imgName, pdfName), atts.map { it.path })
             kotlin.test.assertTrue(imgBytes.contentEquals(File(mediaDir, imgName).readBytes()))
             kotlin.test.assertTrue(pdfBytes.contentEquals(File(mediaDir, pdfName).readBytes()))
+        } finally {
+            mediaDir.deleteRecursively()
+        }
+    }
+
+    @Test fun `v14四域完整备份导出导入往返（含想法、习惯、打卡与sha256）`() {
+        val db = memDb()
+        db.yiqi.ideasQueries.insertIdea("想法随记\n附语音", now, "idea-u1", now)
+        val ideaId = db.yiqi.ideasQueries.selectIdeaIdByUuid("idea-u1").executeAsOne()
+        val audioBytes = "M4A-AUDIO-DATA".toByteArray()
+        val expectedSha = io.github.wufei.yiqi.notes.NoteUtils.sha256(audioBytes)
+        db.yiqi.attachmentsQueries.insertIdeaAttachment(
+            idea = ideaId,
+            path = "voice.m4a",
+            mime = "audio/mp4",
+            size = audioBytes.size.toLong(),
+            duration = 3200L,
+            sort = 0L,
+            sha256 = "",
+            uuid = "att-idea-u1",
+            updated_at = now,
+        )
+
+        db.yiqi.habitsQueries.insertHabit(
+            title = "喝水",
+            description = "每天8杯",
+            icon = 1L,
+            color = 0xFF4778E8L,
+            period_tag = 1L,
+            freq_type = 1L,
+            freq_value = 1L,
+            target_count = 8L,
+            unit = "杯",
+            remind_time = 9 * 60L,
+            start_date = 20261101L,
+            archived = 0L,
+            sort = 0L,
+            created = now,
+            uuid = "hab-u1",
+            updated_at = now,
+        )
+        val habitId = db.yiqi.habitsQueries.selectHabitIdByUuid("hab-u1").executeAsOne()
+        db.yiqi.habit_logsQueries.insertLog(habitId, "hab-u1", 20261125L, 5L, "下午继续", now, "hlog-u1", now)
+
+        db.yiqi.tasksQueries.insertOneOff("固定待办", "", 2L, 0L, now, now + 3600_000L, null, null, "task-u1", now)
+        val taskId = db.yiqi.tasksQueries.selectTaskIdByUuid("task-u1").executeAsOne()
+        db.yiqi.remindersQueries.insertReminderFull(taskId, 15L, null, 123L, "rem-del-u1", now)
+
+        val out = ByteArrayOutputStream()
+        Backup.exportTo(out, db) { name -> if (name == "voice.m4a") audioBytes else null }
+
+        val db2 = memDb()
+        val mediaDir = tmpDir()
+        try {
+            val res = Backup.importFrom(out.toByteArray(), db2, mediaDir)
+            assertEquals(1, res.ideas)
+            assertEquals(1, res.habits)
+            assertEquals(1, res.tasks)
+            assertEquals(0, res.notes)
+
+            val restoredIdea = db2.yiqi.ideasQueries.selectAliveIdeas().executeAsList().single()
+            assertEquals("idea-u1", restoredIdea.uuid)
+            val restoredAtt = db2.yiqi.attachmentsQueries.selectForIdea(restoredIdea._id).executeAsList().single()
+            assertEquals("voice.m4a", restoredAtt.path)
+            assertEquals(expectedSha, restoredAtt.sha256)
+            assertNull(restoredAtt.note)
+
+            val restoredHabit = db2.yiqi.habitsQueries.selectAliveHabits().executeAsList().single()
+            assertEquals("喝水", restoredHabit.title)
+            assertEquals(8L, restoredHabit.target_count)
+            val restoredLog = db2.yiqi.habit_logsQueries.selectLogsForHabit(restoredHabit._id).executeAsList().single()
+            assertEquals(5L, restoredLog.count)
+            assertEquals("下午继续", restoredLog.memo)
+
+            val restoredRem = db2.yiqi.remindersQueries.selectAllReminders().executeAsList().single()
+            assertEquals(123L, restoredRem.deleted)
+        } finally {
+            mediaDir.deleteRecursively()
+        }
+    }
+
+    @Test fun `schema13旧备份导入自动归位四域并保留附件与已完成历史`() {
+        val db = memDb()
+        val v13 = """
+            {
+              "app":"yiqi","format":1,"schema":13,"exported":1800000000000,
+              "tables":{
+                "lists":[{"_id":1,"name":"工作","color":1,"icon":0,"grp":"","sort":0,"pin":0,"default_kind":1,"uuid":"list-1","deleted":0,"updated_at":100}],
+                "series":[{"_id":1,"title":"早起","note":"喝水","priority":0,"private":0,"start":1700006400000,"frequency":1,"interval":1,"until_time":null,"zone":"UTC","notify":0,"cursor":1,"list_id":null,"minutes":"0","subs_json":"","uuid":"ser-1","deleted":0,"updated_at":100}],
+                "tasks":[
+                  {"_id":1,"title":"无日期待办","done":0,"created":100,"due":null,"remind":null,"note":"备注","priority":0,"private":0,"series":null,"slot":null,"completed":null,"list_id":null,"end":null,"deleted":0,"uuid":"t-undated","updated_at":100},
+                  {"_id":2,"title":"未完成重复实例","done":0,"created":100,"due":1700092800000,"remind":null,"note":"","priority":0,"private":0,"series":1,"slot":1,"completed":null,"list_id":null,"end":null,"deleted":0,"uuid":null,"updated_at":0},
+                  {"_id":3,"title":"早起","done":1,"created":100,"due":1700006400000,"remind":null,"note":"","priority":0,"private":0,"series":1,"slot":0,"completed":1700010000000,"list_id":null,"end":null,"deleted":0,"uuid":null,"updated_at":0}
+                ],
+                "notes":[
+                  {"_id":1,"list_id":null,"title":"闪念语音","body":"","url":null,"created":100,"updated":100,"deleted":0,"uuid":"n-unfiled","updated_at":100,"body_format":"plain","pin":0},
+                  {"_id":2,"list_id":1,"title":"工作笔记","body":"正文","url":null,"created":100,"updated":100,"deleted":0,"uuid":"n-filed","updated_at":100,"body_format":"markdown","pin":0}
+                ],
+                "attachments":[
+                  {"_id":1,"note":1,"path":"voice.m4a","mime":"audio/mp4","size":12,"duration":1000,"sort":0,"uuid":"att-1","updated_at":100}
+                ]
+              }
+            }
+        """.trimIndent()
+        val mediaDir = tmpDir()
+        try {
+            val res = Backup.importFrom(v13.toByteArray(), db, mediaDir)
+            assertEquals(2, res.ideas)
+            assertEquals(1, res.habits)
+            assertEquals(1, res.tasks) // 仅剩已完成的历史实例
+            assertEquals(1, res.notes) // 仅剩已归清单的记事
+
+            val doneHistory = db.yiqi.tasksQueries.selectAllTasks().executeAsList().single()
+            assertEquals(1L, doneHistory.done)
+            assertNull(doneHistory.series)
+            assertNull(doneHistory.slot)
+            kotlin.test.assertFalse(doneHistory.uuid.isNullOrBlank())
+
+            val migratedAtt = db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList().single()
+            assertNull(migratedAtt.note)
+            kotlin.test.assertNotNull(migratedAtt.idea)
         } finally {
             mediaDir.deleteRecursively()
         }

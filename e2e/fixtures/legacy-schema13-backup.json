@@ -1,0 +1,166 @@
+{
+  "app": "yiqi",
+  "format": 1,
+  "schema": 13,
+  "exported": 1763500000000,
+  "tables": {
+    "lists": [
+      {
+        "_id": 1,
+        "name": "Work",
+        "color": 4282874344,
+        "icon": 1,
+        "grp": "",
+        "sort": 0,
+        "pin": 0,
+        "default_kind": 2,
+        "uuid": "11111111-1111-4111-8111-111111111101",
+        "deleted": 0,
+        "updated_at": 1763500000000
+      }
+    ],
+    "series": [
+      {
+        "_id": 1,
+        "title": "Morning Run",
+        "note": "3km outdoor jog",
+        "priority": 2,
+        "private": 0,
+        "start": 1763427600000,
+        "frequency": 1,
+        "interval": 1,
+        "until_time": null,
+        "zone": "Asia/Shanghai",
+        "notify": 1,
+        "cursor": 2,
+        "list_id": null,
+        "minutes": "0",
+        "uuid": "22222222-2222-4222-8222-222222222201",
+        "deleted": 0,
+        "updated_at": 1763500000000,
+        "subs_json": ""
+      }
+    ],
+    "tasks": [
+      {
+        "_id": 1,
+        "title": "Capture legacy idea",
+        "done": 0,
+        "created": 1763500000000,
+        "due": null,
+        "remind": null,
+        "note": "Needs triage after v1.0 upgrade",
+        "priority": 0,
+        "private": 0,
+        "series": null,
+        "slot": null,
+        "completed": null,
+        "list_id": null,
+        "end": null,
+        "deleted": 0,
+        "uuid": "33333333-3333-4333-8333-333333333301",
+        "updated_at": 1763500000000
+      },
+      {
+        "_id": 2,
+        "title": "Morning Run",
+        "done": 1,
+        "created": 1763427600000,
+        "due": 1763427600000,
+        "remind": null,
+        "note": "3km outdoor jog",
+        "priority": 2,
+        "private": 0,
+        "series": 1,
+        "slot": 0,
+        "completed": 1763430000000,
+        "list_id": null,
+        "end": null,
+        "deleted": 0,
+        "uuid": null,
+        "updated_at": 1763430000000
+      },
+      {
+        "_id": 3,
+        "title": "Morning Run",
+        "done": 0,
+        "created": 1763514000000,
+        "due": 1763514000000,
+        "remind": null,
+        "note": "3km outdoor jog",
+        "priority": 2,
+        "private": 0,
+        "series": 1,
+        "slot": 1,
+        "completed": null,
+        "list_id": null,
+        "end": null,
+        "deleted": 0,
+        "uuid": null,
+        "updated_at": 1763514000000
+      }
+    ],
+    "reminders": [],
+    "subs": [
+      {
+        "_id": 1,
+        "task": 1,
+        "title": "draft outline",
+        "done": 0,
+        "sort": 0,
+        "deleted": 0,
+        "uuid": "44444444-4444-4444-8444-444444444401",
+        "updated_at": 1763500000000
+      }
+    ],
+    "tags": [],
+    "notes": [
+      {
+        "_id": 1,
+        "list_id": null,
+        "title": "",
+        "body": "Voice flash memo",
+        "url": null,
+        "created": 1763500000000,
+        "updated": 1763500000000,
+        "deleted": 0,
+        "uuid": "55555555-5555-4555-8555-555555555501",
+        "updated_at": 1763500000000,
+        "body_format": "plain",
+        "pin": 0
+      },
+      {
+        "_id": 2,
+        "list_id": 1,
+        "title": "Architecture",
+        "body": "# Notes\n- offline first\n- sqlite wal",
+        "url": null,
+        "created": 1763500000000,
+        "updated": 1763500000000,
+        "deleted": 0,
+        "uuid": "55555555-5555-4555-8555-555555555502",
+        "updated_at": 1763500000000,
+        "body_format": "markdown",
+        "pin": 1
+      }
+    ],
+    "attachments": [
+      {
+        "_id": 1,
+        "note": 1,
+        "path": "sample-16k-mono.wav",
+        "mime": "audio/wav",
+        "size": 16044,
+        "duration": 500,
+        "sort": 0,
+        "sha256": "",
+        "deleted": 0,
+        "uuid": "66666666-6666-4666-8666-666666666601",
+        "updated_at": 1763500000000
+      }
+    ]
+  },
+  "settings": {
+    "show_title": false
+  }
+}

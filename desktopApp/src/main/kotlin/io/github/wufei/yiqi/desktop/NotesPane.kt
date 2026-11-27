@@ -122,8 +122,8 @@ internal enum class NoteViewMode { EDIT, SPLIT, READ }
 
 /** 常驻编辑器面板控制器：用于切记事/新建/切清单前检查未保存变更并统一保存或放弃。 */
 class NoteEditorController {
-    var hasChanges: Boolean = false
-    var canSave: Boolean = false
+    @Volatile var hasChanges: Boolean = false
+    @Volatile var canSave: Boolean = false
     var commitSave: ((closeAfter: Boolean) -> Unit)? = null
     var discardStaged: (() -> Unit)? = null
     var requestClose: (() -> Unit)? = null
@@ -157,6 +157,8 @@ fun NotesPane(
     searchFocus: FocusRequester,
     onEdit: (Long) -> Unit,
     onEditorBodyFocusChange: (Boolean) -> Unit = {},
+    editorController: NoteEditorController? = null,
+    onModalStateChange: (Boolean) -> Unit = {},
 ) {
     val db = DesktopApp.db
     val scope = rememberCoroutineScope()
@@ -192,7 +194,9 @@ fun NotesPane(
         }
     }
     val attsByNote = remember(version) {
-        db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList().groupBy { it.note }
+        db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
+            .filter { it.deleted == 0L && it.note != null }
+            .groupBy { it.note!! }
     }
     val title = listId?.let { listById[it]?.name } ?: "全部记事"
     var deletingNote by remember { mutableStateOf<Notes?>(null) }
@@ -201,16 +205,20 @@ fun NotesPane(
     // 宽屏常驻右侧面板状态：null = 空态，-1L = 新建记事，>0 = 选中记事 ID
     var selectedNoteId by remember { mutableStateOf<Long?>(null) }
     var editorNonce by remember { mutableIntStateOf(0) }
-    val editorController = remember { NoteEditorController() }
+    val controller = editorController ?: remember { NoteEditorController() }
     var pendingSwitchAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     fun requestEditorSwitch(action: () -> Unit) {
-        if (editorController.hasChanges) {
+        if (controller.hasChanges) {
             pendingSwitchAction = action
         } else {
             action()
         }
     }
+
+    val localModalOpen = pendingSwitchAction != null || deletingNote != null
+    LaunchedEffect(localModalOpen) { onModalStateChange(localModalOpen) }
+    DisposableEffect(Unit) { onDispose { onModalStateChange(false) } }
 
     fun exportNoteMarkdown(n: Notes) {
         scope.launch(Dispatchers.Swing) {
@@ -235,7 +243,7 @@ fun NotesPane(
     fun deleteNoteAttachmentSafely(n: Notes, att: Attachments) {
         val now = System.currentTimeMillis()
         db.yiqi.transaction {
-            db.yiqi.attachmentsQueries.deleteAttachment(att._id)
+            db.yiqi.attachmentsQueries.softDeleteAttachment(now, now, att._id)
             if (n.body_format == Markdown.FORMAT && att.mime.startsWith("image/")) {
                 val cleaned = Markdown.removeAttachmentReferences(n.body, att.path)
                 if (cleaned != n.body) {
@@ -258,7 +266,7 @@ fun NotesPane(
             }
             if (selectedNoteId == -1L) return@LaunchedEffect
             val validIds = filtered.mapTo(HashSet()) { it._id }
-            if (selectedNoteId == null || (selectedNoteId!! !in validIds && !editorController.hasChanges)) {
+            if (selectedNoteId == null || (selectedNoteId!! !in validIds && !controller.hasChanges)) {
                 selectedNoteId = filtered.firstOrNull()?._id
             }
         }
@@ -281,8 +289,10 @@ fun NotesPane(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
-                        Spacer(Modifier.width(6.dp))
-                        Text("${notes.size}", fontSize = 13.sp, color = MaterialTheme.colorScheme.outline)
+                        if (notes.isNotEmpty()) {
+                            Spacer(Modifier.width(6.dp))
+                            Text("${notes.size}", fontSize = 13.sp, color = MaterialTheme.colorScheme.outline)
+                        }
                         Spacer(Modifier.weight(1f))
                         Box {
                             val sortShort = when (sortMode) {
@@ -346,6 +356,7 @@ fun NotesPane(
                     if (filtered.isEmpty()) {
                         EmptyMascotState(
                             text = if (searchQuery.isNotBlank()) "没有匹配的记事" else "长期保留的信息放在这里",
+                            kind = DomainKind.NOTE,
                         )
                     } else {
                         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -430,7 +441,7 @@ fun NotesPane(
                                 noteId = activeId.takeIf { it > 0L },
                                 defaultListId = listId,
                                 embedded = true,
-                                controller = editorController,
+                                controller = controller,
                                 onBodyFocusChange = onEditorBodyFocusChange,
                                 onSavedNoteId = { newId ->
                                     selectedNoteId = newId
@@ -475,14 +486,16 @@ fun NotesPane(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false),
                             )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                "${notes.size}",
-                                fontSize = 13.5.sp,
-                                color = MaterialTheme.colorScheme.outline,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
+                            if (notes.isNotEmpty()) {
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "${notes.size}",
+                                    fontSize = 13.5.sp,
+                                    color = MaterialTheme.colorScheme.outline,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                         Button(
                             onClick = { onEdit(-1L) },
@@ -547,6 +560,7 @@ fun NotesPane(
                     if (filtered.isEmpty()) {
                         EmptyMascotState(
                             text = if (searchQuery.isNotBlank()) "没有匹配的记事" else "长期保留的信息放在这里",
+                            kind = DomainKind.NOTE,
                         )
                     } else {
                         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -599,10 +613,10 @@ fun NotesPane(
             text = { Text("当前记事有未保存的改动，切换前是否保存？放弃将撤销本次新增或删除的附件。") },
             confirmButton = {
                 TextButton(
-                    enabled = editorController.canSave,
+                    enabled = controller.canSave,
                     onClick = {
                         pendingSwitchAction = null
-                        editorController.commitSave?.invoke(false)
+                        controller.commitSave?.invoke(false)
                         nextAction()
                     },
                 ) { Text("保存", maxLines = 1, softWrap = false) }
@@ -613,7 +627,7 @@ fun NotesPane(
                     TextButton(
                         onClick = {
                             pendingSwitchAction = null
-                            editorController.discardStaged?.invoke()
+                            controller.discardStaged?.invoke()
                             nextAction()
                         },
                     ) { Text("放弃", color = Pal.danger, maxLines = 1, softWrap = false) }
@@ -678,6 +692,7 @@ private fun DesktopNoteCard(
     Box(modifier.dissolveTarget(dKey)) {
         Surface(
             modifier = Modifier.fillMaxWidth()
+                .hoverLift(hovered, RoundedCornerShape(if (compactCard) 14.dp else 18.dp))
                 .hoverable(interaction)
                 .pointerInput(note._id) {
                     awaitPointerEventScope {
@@ -695,14 +710,14 @@ private fun DesktopNoteCard(
                 },
             shape = RoundedCornerShape(if (compactCard) 14.dp else 18.dp),
             color = when {
-                selected -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.42f)
+                selected -> Candy.soft(DomainKind.NOTE, dark).copy(alpha = if (dark) 1f else 0.55f)
                 hovered -> MaterialTheme.colorScheme.surfaceContainerLow
                 else -> MaterialTheme.colorScheme.surface
             },
             border = when {
-                selected -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.72f))
-                hovered -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
-                isPinned -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f))
+                selected -> BorderStroke(1.5.dp, Candy.main(DomainKind.NOTE).copy(alpha = 0.55f))
+                hovered -> BorderStroke(1.dp, Candy.main(DomainKind.NOTE).copy(alpha = 0.3f))
+                isPinned -> BorderStroke(1.dp, Candy.main(DomainKind.NOTE).copy(alpha = 0.28f))
                 else -> Pal.softCardBorder(MaterialTheme.colorScheme)
             },
         ) {
@@ -766,16 +781,20 @@ private fun DesktopNoteCard(
                     )
                     if (!compactCard || hovered || selected) {
                         Spacer(Modifier.width(2.dp))
-                        IconButton(onClick = onTogglePin, modifier = Modifier.size(24.dp)) {
-                            Icon(
-                                IcPushPin,
-                                if (isPinned) "取消置顶" else "置顶",
-                                modifier = Modifier.size(13.dp),
-                                tint = if (isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
-                            )
+                        DesktopTooltip(if (isPinned) "取消置顶" else "置顶记事") {
+                            IconButton(onClick = onTogglePin, modifier = Modifier.size(24.dp)) {
+                                Icon(
+                                    IcPushPin,
+                                    if (isPinned) "取消置顶" else "置顶",
+                                    modifier = Modifier.size(13.dp),
+                                    tint = if (isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
+                                )
+                            }
                         }
-                        IconButton(onClick = onDelete, modifier = Modifier.size(24.dp)) {
-                            Icon(Icons.Filled.Delete, "删除", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+                        DesktopTooltip("删除记事") {
+                            IconButton(onClick = onDelete, modifier = Modifier.size(24.dp)) {
+                                Icon(Icons.Filled.Delete, "删除", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+                            }
                         }
                     }
                 }

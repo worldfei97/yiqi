@@ -37,7 +37,7 @@ renameList:
 UPDATE lists SET name = ?, updated_at = ? WHERE _id = ?;
 
 setListColor:
-UPDATE lists SET color = ? WHERE _id = ?;
+UPDATE lists SET color = ?, updated_at = ? WHERE _id = ?;
 
 setListIcon:
 UPDATE lists SET icon = ?, updated_at = ? WHERE _id = ?;

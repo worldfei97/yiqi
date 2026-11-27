@@ -10,9 +10,9 @@ import io.github.wufei.yiqi.db.Tasks
  */
 object ReminderScanner {
 
-    /** 该提醒的触发时刻；任务不在册/已完成/无开始时刻时返回 null（不提醒）。 */
+    /** 该提醒的触发时刻；任务不在册/已完成/无开始时刻或提醒已软删时返回 null（不提醒）。 */
     fun triggerOf(task: Tasks, reminder: Reminders): Long? {
-        if (task.deleted != 0L || task.done != 0L) return null
+        if (task.deleted != 0L || task.done != 0L || reminder.deleted != 0L) return null
         val anchor = task.due ?: return null
         return reminder.snooze ?: (anchor - reminder.minutes * 60000L)
     }

@@ -1,6 +1,7 @@
 package io.github.wufei.yiqi.android
 
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
@@ -23,9 +24,7 @@ import androidx.core.app.NotificationCompat
 
 /**
  * 强提醒闹钟前台服务：
- * 1. 申请短时唤醒锁，保证锁屏下持续响铃与震动；
- * 2. 通过闹钟音频通道持续循环响铃 + 持续震动（默认持续 60 秒）；
- * 3. 挂起高优先级全屏通知（锁屏自动弹出 ReminderAlarmActivity），提供「完成 / 延后 10 分钟 / 关闭」。
+ * 支持待办提醒与习惯未达标提醒；锁屏持续响铃与震动，提供「完成/打卡 · 延后 10 分钟 · 关闭」。
  */
 class ReminderAlarmService : Service() {
 
@@ -34,14 +33,21 @@ class ReminderAlarmService : Service() {
     private var player: MediaPlayer? = null
     private var vibrator: Vibrator? = null
     private var currentReminderId: Long = -1L
+    private var currentHabitId: Long = -1L
+    private var currentAlarmTag: String? = null
+    private var currentAlarmNotifId: Int = 0
+    private var currentAlarmNotification: Notification? = null
+    private var currentIsTest = false
     private var timedOutStop = false
 
     private val autoStopRunnable = Runnable {
         timedOutStop = true
         val rid = currentReminderId
+        val hid = currentHabitId
         stopSelf()
-        if (rid > 0L) {
-            // 超时未操作时保留一条普通提醒通知，方便稍后查看
+        if (hid > 0L) {
+            Reminders.postHabit(applicationContext, hid)
+        } else if (rid > 0L) {
             Reminders.post(applicationContext, rid)
         }
     }
@@ -56,51 +62,97 @@ class ReminderAlarmService : Service() {
 
         val isTest = intent?.getBooleanExtra(EXTRA_TEST_MODE, false) == true
         val reminderId = intent?.getLongExtra(EXTRA_REMINDER_ID, -1L) ?: -1L
+        val habitId = intent?.getLongExtra(EXTRA_HABIT_ID, -1L) ?: -1L
         val app = applicationContext.app
         val displayTitle: String
         val taskId: Long
         val dueMs: Long?
-        if (isTest) {
-            displayTitle = "这是一条强提醒测试"
-            taskId = -1L
-            dueMs = System.currentTimeMillis()
-        } else {
-            if (reminderId <= 0L) {
-                stopSelf()
-                return START_NOT_STICKY
+        when {
+            isTest -> {
+                displayTitle = "这是一条强提醒测试"
+                taskId = -1L
+                dueMs = System.currentTimeMillis()
             }
-            val row = app.db.yiqi.remindersQueries.selectAllReminders().executeAsList().firstOrNull { it._id == reminderId }
-            val taskRow = row?.let { app.db.yiqi.tasksQueries.selectTaskById(it.task).executeAsOneOrNull() }
-            if (row == null || taskRow == null || taskRow.deleted != 0L || taskRow.done != 0L) {
-                stopSelf()
-                return START_NOT_STICKY
+            habitId > 0L -> {
+                val now = System.currentTimeMillis()
+                val habit = Reminders.shouldFireHabitNow(app, habitId, now)
+                if (habit == null) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                val showTitle = app.prefs.getBoolean("show_title", false)
+                displayTitle = Reminders.bodyText(showTitle, habit.title)
+                taskId = -1L
+                dueMs = now
             }
-            val showTitle = app.prefs.getBoolean("show_title", false)
-            displayTitle = Reminders.bodyText(showTitle, taskRow.title)
-            taskId = taskRow._id
-            dueMs = taskRow.due
+            else -> {
+                if (reminderId <= 0L) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                val row = app.db.yiqi.remindersQueries.selectAllReminders().executeAsList().firstOrNull { it._id == reminderId }
+                val taskRow = row?.let { app.db.yiqi.tasksQueries.selectTaskById(it.task).executeAsOneOrNull() }
+                if (row == null || taskRow == null || taskRow.deleted != 0L || taskRow.done != 0L) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                val showTitle = app.prefs.getBoolean("show_title", false)
+                displayTitle = Reminders.bodyText(showTitle, taskRow.title)
+                taskId = taskRow._id
+                dueMs = taskRow.due
+            }
         }
 
         currentReminderId = reminderId
+        currentHabitId = habitId
         timedOutStop = false
         handler.removeCallbacks(autoStopRunnable)
         stopMediaAndVibration()
 
-        val notification = buildAlarmNotification(reminderId, taskId, displayTitle, dueMs)
+        val notification = if (habitId > 0L) {
+            buildHabitAlarmNotification(habitId, displayTitle, dueMs)
+        } else {
+            buildAlarmNotification(reminderId, taskId, displayTitle, dueMs)
+        }
+
+        // 当前提醒用「tag + id」标识；新提醒接管前台服务前，先把上一条转成普通通知，
+        // 避免并发强提醒在通知栏里被后一条直接覆盖。
+        val alarmTag = if (habitId > 0L) "habit" else "task"
+        val alarmNotifId = when {
+            isTest -> TEST_ALARM_NOTIF_ID
+            habitId > 0L -> habitId.toInt()
+            else -> reminderId.toInt()
+        }
+        val notificationManager = getSystemService(NotificationManager::class.java)
+        val previousNotification = currentAlarmNotification
+        val previousTag = currentAlarmTag
+        val previousId = currentAlarmNotifId
+        if (previousNotification != null && previousTag != null && previousId != 0 && previousId != alarmNotifId) {
+            runCatching { notificationManager.notify(previousTag, previousId, previousNotification) }
+        }
+
+        currentAlarmTag = alarmTag
+        currentAlarmNotifId = alarmNotifId
+        currentAlarmNotification = notification
+        currentIsTest = isTest
+        activeAlarmKey.set(
+            when {
+                isTest -> "task:-99"
+                habitId > 0L -> "habit:$habitId"
+                else -> "task:$reminderId"
+            },
+        )
 
         val fgStarted = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(ALARM_NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+                startForeground(alarmNotifId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
             } else {
-                startForeground(ALARM_NOTIF_ID, notification)
+                startForeground(alarmNotifId, notification)
             }
         }.isSuccess
         if (!fgStarted) {
-            if (!isTest && reminderId > 0L) {
-                Reminders.post(applicationContext, reminderId)
-            } else {
-                getSystemService(android.app.NotificationManager::class.java).notify("task", ALARM_NOTIF_ID, notification)
-            }
+            // 前台服务启动失败时退回普通高优先级通知，保证提醒仍可见。
+            runCatching { notificationManager.notify(alarmTag, alarmNotifId, notification) }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -163,6 +215,61 @@ class ReminderAlarmService : Service() {
             .setContentIntent(fullScreenPi)
             .setFullScreenIntent(fullScreenPi, true)
             .addAction(0, "完成", completePi)
+            .addAction(0, "延后 10 分钟", snoozePi)
+            .addAction(0, "关闭", dismissPi)
+            .build()
+    }
+
+    private fun buildHabitAlarmNotification(
+        habitId: Long,
+        displayTitle: String,
+        dueMs: Long?,
+    ): Notification {
+        val req = Reminders.habitAlarmRequestCode(habitId)
+        val fullScreenIntent = ReminderAlarmActivity.habitIntent(this, habitId, displayTitle, dueMs)
+        val fullScreenPi = PendingIntent.getActivity(
+            this,
+            req,
+            fullScreenIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val checkInPi = PendingIntent.getBroadcast(
+            this,
+            req,
+            Intent(this, AlarmReceiver::class.java)
+                .setAction(Reminders.ACTION_HABIT_CHECKIN)
+                .setData(Uri.parse("habit://reminder/$habitId")),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val snoozePi = PendingIntent.getBroadcast(
+            this,
+            req,
+            Intent(this, AlarmReceiver::class.java)
+                .setAction(Reminders.ACTION_HABIT_SNOOZE)
+                .setData(Uri.parse("habit://reminder/$habitId")),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val dismissPi = PendingIntent.getBroadcast(
+            this,
+            req,
+            Intent(this, AlarmReceiver::class.java)
+                .setAction(Reminders.ACTION_HABIT_DISMISS)
+                .setData(Uri.parse("habit://reminder/$habitId")),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        return NotificationCompat.Builder(this, App.CHANNEL_ALARM)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle("意栖 · 习惯提醒")
+            .setContentText(displayTitle)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setContentIntent(fullScreenPi)
+            .setFullScreenIntent(fullScreenPi, true)
+            .addAction(0, "打卡", checkInPi)
             .addAction(0, "延后 10 分钟", snoozePi)
             .addAction(0, "关闭", dismissPi)
             .build()
@@ -264,20 +371,28 @@ class ReminderAlarmService : Service() {
             wakeLock?.let { if (it.isHeld) it.release() }
         }
         wakeLock = null
+        if (currentIsTest) {
+            runCatching { getSystemService(NotificationManager::class.java).cancel("task", TEST_ALARM_NOTIF_ID) }
+        }
+        activeAlarmKey.set(null)
         sendBroadcast(Intent(ACTION_ALARM_STOPPED).setPackage(packageName))
         super.onDestroy()
     }
 
     companion object {
-        private const val ALARM_NOTIF_ID = 9001
-        private const val ALARM_DURATION_MS = 60_000L
+        private const val TEST_ALARM_NOTIF_ID = 9005
+        private val activeAlarmKey = java.util.concurrent.atomic.AtomicReference<String?>(null)
         const val EXTRA_REMINDER_ID = "reminder_id"
+        const val EXTRA_HABIT_ID = "habit_id"
         const val EXTRA_TEST_MODE = "test_mode"
         const val ACTION_STOP = "io.github.wufei.yiqi.STOP_ALARM_SERVICE"
         const val ACTION_ALARM_STOPPED = "io.github.wufei.yiqi.ALARM_STOPPED"
 
         fun startIntent(context: Context, reminderId: Long): Intent =
             Intent(context, ReminderAlarmService::class.java).putExtra(EXTRA_REMINDER_ID, reminderId)
+
+        fun startHabitIntent(context: Context, habitId: Long): Intent =
+            Intent(context, ReminderAlarmService::class.java).putExtra(EXTRA_HABIT_ID, habitId)
 
         fun startTestIntent(context: Context): Intent =
             Intent(context, ReminderAlarmService::class.java)
@@ -288,6 +403,11 @@ class ReminderAlarmService : Service() {
             runCatching {
                 context.stopService(Intent(context, ReminderAlarmService::class.java))
             }
+        }
+
+        /** 仅当目标提醒仍是当前响铃的那一条时才停止服务，避免旧通知误停新提醒。 */
+        fun stopFor(context: Context, alarmKey: String) {
+            if (activeAlarmKey.get() == alarmKey) stop(context)
         }
     }
 }

@@ -1,5 +1,6 @@
 package io.github.wufei.yiqi.android
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -32,7 +33,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
@@ -44,7 +44,6 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -78,6 +77,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import kotlinx.datetime.LocalDate
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.atTime
 import kotlinx.datetime.toInstant
 import io.github.wufei.yiqi.core.TaskGrouper
@@ -91,6 +92,7 @@ fun TasksScreen(
     listKey: String,
     dataVersion: Int,
     drawerState: DrawerState,
+    editorOpen: Boolean = false,
     onBump: () -> Unit,
     onOpenList: (String) -> Unit,
     onOpenGlobalSearch: () -> Unit,
@@ -101,6 +103,7 @@ fun TasksScreen(
     val all = remember(dataVersion) { app.db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L } }
     val subCountsByTask = remember(dataVersion) {
         app.db.yiqi.subsQueries.selectAllSubs().executeAsList()
+            .filter { it.deleted == 0L }
             .groupBy { it.task }
             .mapValues { (_, list) -> list.count { it.done != 0L } to list.size }
     }
@@ -109,12 +112,15 @@ fun TasksScreen(
     var manualCollapsed by remember { mutableStateOf(mapOf<String, Boolean>()) }
     var showReschedule by remember { mutableStateOf(false) }
     var calendarMode by remember { mutableStateOf(false) }
+    // 日历选中日期提升到页面层：FAB 新建时按它预填开始日期
+    var calendarSelected by remember { mutableStateOf(Ui.local(System.currentTimeMillis()).date) }
     // 左滑删除的确认对象；与想法页同构：滑到底弹确认框，软删进回收站
     var deleteFor by remember { mutableStateOf<Tasks?>(null) }
     // 从抽屉切换视图时退出日历态回列表
     LaunchedEffect(listKey) { calendarMode = false }
 
     val selecting = selected.isNotEmpty()
+    BackHandler(enabled = selecting) { selected = setOf() }
     val title = when (listKey) {
         "today" -> "今天"
         "week" -> "最近7天"
@@ -157,12 +163,23 @@ fun TasksScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         floatingActionButton = {
             if (!selecting) {
-                FloatingActionButton(
-                    onClick = { onEdit(-1L, null, null) },
-                    shape = CircleShape,
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                ) { Icon(Icons.Filled.Add, "新建待办") }
+                ToyFab(
+                    container = Toy.macaronBlue,
+                    content = Toy.macaronBlueDeep,
+                    description = "新建待办",
+                ) {
+                    if (calendarMode) {
+                        val today = Ui.local(System.currentTimeMillis()).date
+                        val prefill = if (calendarSelected == today) {
+                            defaultTodayDueMillis()
+                        } else {
+                            calendarSelected.atTime(9, 0).toInstant(Ui.zone).toEpochMilliseconds()
+                        }
+                        onEdit(-1L, prefill, null)
+                    } else {
+                        onEdit(-1L, null, null)
+                    }
+                }
             }
         },
     ) { pad ->
@@ -185,18 +202,36 @@ fun TasksScreen(
 
             if (calendarMode) {
                 // 日历是待办的时间维度视图：看、点选与日时间轴拖拽改时
-                CalendarScreen(dataVersion, onBump = onBump, onEdit = { id, prefill -> onEdit(id, prefill, null) })
+                CalendarScreen(
+                    dataVersion = dataVersion,
+                    selectedDate = calendarSelected,
+                    onSelectedDateChange = { calendarSelected = it },
+                    onBump = onBump,
+                    onEdit = { id, prefill -> onEdit(id, prefill, null) },
+                )
             } else {
             val groups = remember(all, listKey, dataVersion) { TaskGrouper.group(all, listKey, Ui.zone, System.currentTimeMillis()) }
 
             if (groups.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        YiqiMascot(mood = MascotMood.HAPPY, size = 88.dp)
-                        Spacer(Modifier.height(10.dp))
-                        Text("暂无待办", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
-                        Spacer(Modifier.height(4.dp))
-                        Text("轻点右下角 + 添加新计划", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    // 新建/编辑弹窗打开时隐藏，避免小云朵从弹窗上方“半遮半露”地穿帮
+                    if (!editorOpen) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 32.dp)) {
+                            TaskMascot(size = 104.dp, dark = dark)
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                if (listKey == "today") "今天没任务，小云朵也放假啦～" else "暂无待办",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                if (listKey == "today") "点右下角 + 给今天安排件小事" else "轻点右下角 + 添加新计划",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             } else {
@@ -250,7 +285,7 @@ fun TasksScreen(
                         TextButton(onClick = { selected = groups.flatMap { it.second }.map { it._id }.toSet() }) { Text("全选", maxLines = 1, softWrap = false) }
                         TextButton(onClick = { showReschedule = true }) { Text("改期", maxLines = 1, softWrap = false) }
                         TextButton(onClick = { batchComplete() }) { Text("完成", maxLines = 1, softWrap = false) }
-                        TextButton(onClick = { batchDelete() }) { Text("删除", color = Pal.danger, maxLines = 1, softWrap = false) }
+                        TextButton(onClick = { batchDelete() }) { Text("删除", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false) }
                     }
                     IconButton(onClick = { selected = setOf() }) { Icon(Icons.Filled.Close, "退出选择") }
                 }
@@ -260,7 +295,12 @@ fun TasksScreen(
     }
 
     if (showReschedule) {
-        val state = rememberDatePickerState()
+        val defaultDateMillis = remember(showReschedule) {
+            Ui.local(System.currentTimeMillis()).date
+                .atStartOfDayIn(TimeZone.UTC)
+                .toEpochMilliseconds()
+        }
+        val state = rememberDatePickerState(initialSelectedDateMillis = defaultDateMillis)
         DatePickerDialog(
             onDismissRequest = { showReschedule = false },
             confirmButton = {
@@ -271,9 +311,8 @@ fun TasksScreen(
                         val now = System.currentTimeMillis()
                         selected.forEach { id ->
                             val t = all.firstOrNull { it._id == id } ?: return@forEach
-                            val oldDue = t.due ?: return@forEach
-                            val od = Ui.local(oldDue)
-                            val nd = date.atTime(od.hour, od.minute).toInstant(Ui.zone).toEpochMilliseconds()
+                            val od = t.due?.let { Ui.local(it) }
+                            val nd = date.atTime(od?.hour ?: 9, od?.minute ?: 0).toInstant(Ui.zone).toEpochMilliseconds()
                             val ne = t.end?.let { val oe = Ui.local(it); date.atTime(oe.hour, oe.minute).toInstant(Ui.zone).toEpochMilliseconds() }
                             app.db.yiqi.tasksQueries.setTaskDue(nd, ne, now, id)
                         }
@@ -320,19 +359,22 @@ private fun TaskRow(
             if (LocalDissolveController.current?.isHidden("task-${t._id}") != true) {
                 Box(
                     Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 4.dp)
-                        .background(Pal.danger, RoundedCornerShape(18.dp)),
+                        .background(MaterialTheme.colorScheme.error, RoundedCornerShape(18.dp)),
                     contentAlignment = Alignment.CenterEnd,
                 ) {
-                    Icon(Icons.Filled.Delete, "删除", Modifier.padding(horizontal = 20.dp), tint = Color.White)
+                    Icon(Icons.Filled.Delete, "删除", Modifier.padding(horizontal = 20.dp), tint = MaterialTheme.colorScheme.onError)
                 }
             }
         },
     ) {
+        val taskCardShape = RoundedCornerShape(18.dp)
         androidx.compose.material3.Surface(
-            shape = RoundedCornerShape(18.dp),
+            shape = taskCardShape,
             color = MaterialTheme.colorScheme.surface,
             border = Pal.softCardBorder(MaterialTheme.colorScheme),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).dissolvable("task-${t._id}"),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                .toyShadow(taskCardShape, 2.dp)
+                .dissolvable("task-${t._id}"),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -447,7 +489,7 @@ private fun DeleteTaskDialog(t: Tasks, onBump: () -> Unit, onDismiss: () -> Unit
                     onBump()
                 }
                 if (dissolve != null) dissolve.trigger("task-${t._id}", DissolvePreset.SHATTER, commit) else commit()
-            }) { Text("删除", color = Pal.danger) }
+            }) { Text("删除", color = MaterialTheme.colorScheme.error) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )

@@ -85,4 +85,57 @@ class TrashAutoPurgeTest {
         assertEquals(0, result.totalPurged)
         assertEquals(1, db.yiqi.tasksQueries.selectAllTasks().executeAsList().size)
     }
+
+    @Test
+    fun purgesExpiredIdeasHabitsLogsAndStandaloneDeletedAttachments() {
+        val db = memDb()
+        val now = 1_750_000_000_000L
+        val expiredAt = now - 30 * dayMs
+        val recentAt = now - 29 * dayMs
+        val createdAt = now - 40 * dayMs
+
+        // 1) 想法（过期 vs 未过期），过期想法带独立附件和共享附件
+        db.yiqi.ideasQueries.insertIdea("活跃想法", createdAt, "i-active", now)
+        val activeIdeaId = db.yiqi.ideasQueries.selectIdeaIdByUuid("i-active").executeAsOne()
+        db.yiqi.attachmentsQueries.insertIdeaAttachment(activeIdeaId, "idea-shared.m4a", "audio/mp4", 10L, 100L, 0L, "", "att-i-active", now)
+
+        db.yiqi.ideasQueries.insertIdea("最近删除想法", createdAt, "i-recent", recentAt)
+        val recentIdeaId = db.yiqi.ideasQueries.selectIdeaIdByUuid("i-recent").executeAsOne()
+        db.yiqi.ideasQueries.softDeleteIdea(recentAt, recentAt, recentIdeaId)
+
+        db.yiqi.ideasQueries.insertIdea("过期想法", createdAt, "i-expired", expiredAt)
+        val expiredIdeaId = db.yiqi.ideasQueries.selectIdeaIdByUuid("i-expired").executeAsOne()
+        db.yiqi.attachmentsQueries.insertIdeaAttachment(expiredIdeaId, "idea-orphan.m4a", "audio/mp4", 10L, 100L, 0L, "", "att-i-exp1", expiredAt)
+        db.yiqi.attachmentsQueries.insertIdeaAttachment(expiredIdeaId, "idea-shared.m4a", "audio/mp4", 10L, 100L, 1L, "", "att-i-exp2", expiredAt)
+        db.yiqi.ideasQueries.softDeleteIdea(expiredAt, expiredAt, expiredIdeaId)
+
+        // 2) 习惯（过期连同 habit_logs 硬删 vs 未过期保留）
+        db.yiqi.habitsQueries.insertHabit("最近删除习惯", "", 0L, 1L, 0L, 1L, 1L, 1L, "次", null, 20250101L, 0L, 0L, createdAt, "h-recent", recentAt)
+        val recentHabitId = db.yiqi.habitsQueries.selectHabitIdByUuid("h-recent").executeAsOne()
+        db.yiqi.habit_logsQueries.insertLog(recentHabitId, "h-recent", 20250101L, 1L, "", createdAt, "hl-recent", recentAt)
+        db.yiqi.habitsQueries.softDeleteHabit(recentAt, recentAt, recentHabitId)
+
+        db.yiqi.habitsQueries.insertHabit("过期习惯", "", 0L, 1L, 0L, 1L, 1L, 1L, "次", null, 20250101L, 0L, 0L, createdAt, "h-expired", expiredAt)
+        val expiredHabitId = db.yiqi.habitsQueries.selectHabitIdByUuid("h-expired").executeAsOne()
+        db.yiqi.habit_logsQueries.insertLog(expiredHabitId, "h-expired", 20250101L, 1L, "", createdAt, "hl-expired", expiredAt)
+        db.yiqi.habitsQueries.softDeleteHabit(expiredAt, expiredAt, expiredHabitId)
+
+        // 3) 独立软删的附件（附着在活跃想法上但本身软删已过期）
+        db.yiqi.attachmentsQueries.insertIdeaAttachment(activeIdeaId, "standalone-expired.png", "image/png", 5L, 0L, 1L, "", "att-standalone", expiredAt)
+        val standaloneAttId = db.yiqi.attachmentsQueries.selectAttachmentIdByUuid("att-standalone").executeAsOne()
+        db.yiqi.attachmentsQueries.softDeleteAttachment(expiredAt, expiredAt, standaloneAttId)
+
+        val deletedFiles = mutableListOf<String>()
+        val result = TrashAutoPurge.purgeExpired(db, nowMillis = now) { deletedFiles.add(it) }
+
+        assertEquals(1, result.purgedIdeas)
+        assertEquals(1, result.purgedHabits)
+        assertEquals(3, result.purgedAttachments)
+        assertEquals(2, result.totalPurged)
+
+        assertEquals(setOf("i-active", "i-recent"), db.yiqi.ideasQueries.selectAllIdeas().executeAsList().map { it.uuid }.toSet())
+        assertEquals(setOf("h-recent"), db.yiqi.habitsQueries.selectAllHabits().executeAsList().map { it.uuid }.toSet())
+        assertEquals(setOf("hl-recent"), db.yiqi.habit_logsQueries.selectAllLogs().executeAsList().map { it.uuid }.toSet())
+        assertEquals(setOf("idea-orphan.m4a", "standalone-expired.png"), deletedFiles.toSet())
+    }
 }

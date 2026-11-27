@@ -59,4 +59,57 @@ class AutoBackupTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun `安全副本写入统一备份目录并参与滚动清理`() {
+        val dir = tmpDir()
+        try {
+            val db = memDb()
+            db.yiqi.notesQueries.insertNote(null, "记事", "正文", null, baseNow, baseNow, "n-1", baseNow)
+
+            val auto = AutoBackup.runNow(dir, db, baseNow, maxKeep = 3)
+            val safety = AutoBackup.writeSafetyCopy(
+                backupDir = dir,
+                db = db,
+                nowMillis = baseNow + 60_000L,
+                kind = "pre-import",
+                maxKeep = 3,
+            )
+            assertEquals(dir, safety.parentFile, "安全副本应落在统一备份目录")
+            assertEquals(listOf(safety.name, auto.name), AutoBackup.list(dir).map { it.name })
+            assertTrue(AutoBackup.displayName(safety).startsWith("导入前安全副本"))
+
+            AutoBackup.writeSafetyCopy(dir, db, baseNow + 120_000L, "pre-import", maxKeep = 3)
+            AutoBackup.writeSafetyCopy(dir, db, baseNow + 180_000L, "pre-restore", maxKeep = 3)
+            val remaining = AutoBackup.list(dir)
+            assertEquals(3, remaining.size, "自动备份与安全副本共用保留份数")
+            assertTrue(!auto.exists(), "最旧的自动备份应被滚动清理")
+            assertTrue(remaining.first().name.startsWith("pre-restore-"), "最新安全副本应排在最前")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun `仅存在想法或仅存在习惯时也应触发自动备份且忽略软删数据`() {
+        val dir = tmpDir()
+        try {
+            val dbIdeas = memDb()
+            dbIdeas.yiqi.ideasQueries.insertIdea("仅想法", baseNow, "i-del", baseNow)
+            val delIdeaId = dbIdeas.yiqi.ideasQueries.selectIdeaIdByUuid("i-del").executeAsOne()
+            dbIdeas.yiqi.ideasQueries.softDeleteIdea(baseNow, baseNow, delIdeaId)
+            assertNull(AutoBackup.runIfDue(dir, dbIdeas, baseNow, 0L))
+
+            dbIdeas.yiqi.ideasQueries.insertIdea("活跃想法", baseNow, "i-alive", baseNow)
+            val ideaZip = AutoBackup.runIfDue(dir, dbIdeas, baseNow, 0L)
+            assertNotNull(ideaZip)
+
+            val dbHabits = memDb()
+            dbHabits.yiqi.habitsQueries.insertHabit(
+                "仅习惯", "", 0L, 1L, 0L, 1L, 1L, 1L, "次", null, 20261125L, 0L, 0L, baseNow, "h-alive", baseNow,
+            )
+            val habitZip = AutoBackup.runIfDue(dir, dbHabits, baseNow + AutoBackup.DEFAULT_INTERVAL_MS, baseNow)
+            assertNotNull(habitZip)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

@@ -226,11 +226,77 @@ val IcPower: ImageVector = smartVector("IcPower").apply {
     )
 }.build()
 
+/** 习惯：循环节奏环 + 打卡箭头 + 核心圆点。 */
+val IcHabit: ImageVector = smartVector("IcHabit").apply {
+    addPath(
+        pathData = PathBuilder().apply {
+            moveTo(12f, 4.2f)
+            arcTo(7.8f, 7.8f, 0f, true, true, 5.1f, 15.6f)
+        }.nodes,
+        stroke = SolidColorBlack, strokeLineWidth = 2.1f,
+        strokeLineCap = StrokeCap.Round,
+    )
+    addPath(
+        pathData = PathBuilder().apply {
+            moveTo(9.4f, 4.4f)
+            lineTo(13.2f, 4.2f)
+            lineTo(11.3f, 7.5f)
+            close()
+        }.nodes,
+        fill = SolidColorBlack,
+    )
+    addPath(
+        pathData = PathBuilder().apply {
+            moveTo(8.8f, 12.4f)
+            lineTo(11.1f, 14.7f)
+            lineTo(15.6f, 10.1f)
+        }.nodes,
+        stroke = SolidColorBlack, strokeLineWidth = 2.0f,
+        strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
+    )
+}.build()
+
+/** 图片：相框 + 山形 + 太阳。 */
+val IcImage: ImageVector = smartVector("IcImage").apply {
+    addPath(
+        pathData = PathBuilder().apply {
+            roundRect(3f, 5f, 21f, 19f, 2f)
+            roundRect(5f, 7f, 19f, 17f, 1f)
+        }.nodes,
+        fill = SolidColorBlack, pathFillType = PathFillType.EvenOdd,
+    )
+    addPath(
+        pathData = PathBuilder().apply {
+            moveTo(5.8f, 16.4f); lineTo(10f, 11f); lineTo(12.6f, 14f)
+            lineTo(14.6f, 11.6f); lineTo(18.4f, 16.4f); close()
+        }.nodes,
+        fill = SolidColorBlack,
+    )
+    addPath(pathData = PathBuilder().apply { circle(15.5f, 9.5f, 1.6f) }.nodes, fill = SolidColorBlack)
+}.build()
+
+/** 录音：麦克风（胶囊头 + U 形托架 + 针杆 + 底座）。 */
+val IcMic: ImageVector = smartVector("IcMic").apply {
+    addPath(pathData = PathBuilder().apply { roundRect(9f, 3f, 15f, 13f, 3f) }.nodes, fill = SolidColorBlack)
+    addPath(
+        pathData = PathBuilder().apply {
+            moveTo(7f, 11f)
+            arcTo(5f, 5f, 0f, true, false, 17f, 11f)
+            lineTo(15.6f, 11f)
+            arcTo(3.4f, 3.4f, 0f, true, true, 8.4f, 11f)
+            close()
+        }.nodes,
+        fill = SolidColorBlack,
+    )
+    addPath(pathData = PathBuilder().apply { roundRect(11.2f, 16f, 12.8f, 19.3f, 0.4f) }.nodes, fill = SolidColorBlack)
+    addPath(pathData = PathBuilder().apply { roundRect(8.8f, 20.4f, 15.2f, 21.4f, 0.5f) }.nodes, fill = SolidColorBlack)
+}.build()
+
 /** 20 个清单图标（与 Android ListStyle.kt 索引完全一致，备份互通无错位）。 */
 val listIcons: List<ImageVector> = listOf(
     Icons.Filled.Home, Icons.Filled.Star, Icons.Filled.Favorite, Icons.Filled.Person,
     Icons.Filled.Phone, Icons.Filled.Email, Icons.Filled.Place, Icons.Filled.ShoppingCart,
-    Icons.Filled.Build, Icons.Filled.Edit, Icons.Filled.Create, Icons.Filled.Lock,
+    Icons.Filled.Build, Icons.Filled.Edit, Icons.Filled.Create, IcNote,
     Icons.Filled.List, Icons.Filled.Search, Icons.Filled.Settings, Icons.Filled.Share,
     Icons.Filled.Send, Icons.Filled.Refresh, Icons.Filled.Info, Icons.Filled.Warning,
 )

@@ -1,6 +1,7 @@
 package io.github.wufei.yiqi.android
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +21,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
@@ -63,17 +65,26 @@ import kotlinx.datetime.toInstant
 
 /** 日历月视图：日期 + 最多三个优先级圆点 + +N；下方是选中日的任务列表（看，不是记）。 */
 @Composable
-fun CalendarScreen(dataVersion: Int, onBump: () -> Unit, onEdit: (Long, Long?) -> Unit) {
+fun CalendarScreen(
+    dataVersion: Int,
+    selectedDate: LocalDate,
+    onSelectedDateChange: (LocalDate) -> Unit,
+    onBump: () -> Unit,
+    onEdit: (Long, Long?) -> Unit,
+) {
     val app = LocalContext.current.app
     val today = Ui.local(System.currentTimeMillis()).date
     var year by remember { mutableIntStateOf(today.year) }
     var month by remember { mutableIntStateOf(today.month.number) }
-    var selected by remember { mutableStateOf(today) }
+    val selected = selectedDate
     var mode by remember { mutableIntStateOf(0) } // 0 月 1 周 2 日
+    val selectedDayColors = toySolid()
+    val todayColors = toyTint(ToyKind.SKY)
 
     val tasks = remember(dataVersion) { app.db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L } }
     val subCountsByTask = remember(dataVersion) {
         app.db.yiqi.subsQueries.selectAllSubs().executeAsList()
+            .filter { it.deleted == 0L }
             .groupBy { it.task }
             .mapValues { (_, list) -> list.count { it.done != 0L } to list.size }
     }
@@ -111,8 +122,8 @@ fun CalendarScreen(dataVersion: Int, onBump: () -> Unit, onEdit: (Long, Long?) -
             TextButton(onClick = {
                 when (mode) {
                     0 -> { month -= 1; if (month == 0) { month = 12; year -= 1 } }
-                    1 -> selected = selected.minus(DatePeriod(days = 7))
-                    else -> selected = selected.minus(DatePeriod(days = 1))
+                    1 -> onSelectedDateChange(selected.minus(DatePeriod(days = 7)))
+                    else -> onSelectedDateChange(selected.minus(DatePeriod(days = 1)))
                 }
             }) { Text("‹", fontSize = 20.sp) }
             Text(
@@ -130,39 +141,55 @@ fun CalendarScreen(dataVersion: Int, onBump: () -> Unit, onEdit: (Long, Long?) -
             TextButton(onClick = {
                 when (mode) {
                     0 -> { month += 1; if (month == 13) { month = 1; year += 1 } }
-                    1 -> selected = selected.plus(DatePeriod(days = 7))
-                    else -> selected = selected.plus(DatePeriod(days = 1))
+                    1 -> onSelectedDateChange(selected.plus(DatePeriod(days = 7)))
+                    else -> onSelectedDateChange(selected.plus(DatePeriod(days = 1)))
                 }
             }) { Text("›", fontSize = 20.sp) }
+            // 「今天」快捷回跳：不在今日或不在本月时出现，一键回到今天并选中
+            val offToday = selected != today || (mode == 0 && (year != today.year || month != today.month.number))
+            if (offToday) {
+                TextButton(onClick = {
+                    year = today.year
+                    month = today.month.number
+                    onSelectedDateChange(today)
+                }) { Text("今天", fontSize = 13.sp, maxLines = 1) }
+            }
         }
-        androidx.compose.material3.Surface(
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
-            color = MaterialTheme.colorScheme.surface,
-            border = Pal.softCardBorder(MaterialTheme.colorScheme),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp)
+                .clip(RoundedCornerShape(50))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                listOf(0 to "月", 1 to "周", 2 to "日").forEach { (m, name) ->
-                    val selectedMode = mode == m
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
-                            .background(if (selectedMode) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                            .clickable { mode = m }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            name,
-                            fontSize = 13.sp,
-                            fontWeight = if (selectedMode) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (selectedMode) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+            listOf(0 to "月", 1 to "周", 2 to "日").forEach { (m, name) ->
+                val selectedMode = mode == m
+                val itemInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .bouncyPress(itemInteraction, pressedScale = 0.94f)
+                        .clip(RoundedCornerShape(50))
+                        .background(if (selectedMode) selectedDayColors.fill else Color.Transparent)
+                        .clickable(
+                            interactionSource = itemInteraction,
+                            indication = androidx.compose.foundation.LocalIndication.current,
+                        ) {
+                            if (m == 0) {
+                                year = selected.year
+                                month = selected.month.number
+                            }
+                            mode = m
+                        }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        name,
+                        fontSize = 13.sp,
+                        fontWeight = if (selectedMode) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selectedMode) selectedDayColors.content else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
@@ -172,13 +199,8 @@ fun CalendarScreen(dataVersion: Int, onBump: () -> Unit, onEdit: (Long, Long?) -
         val cells = remember(year, month) {
             (0 until 42).map { gridStart.plus(DatePeriod(days = it)) }
         }
-        androidx.compose.material3.Surface(
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = Pal.softCardBorder(MaterialTheme.colorScheme),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-        ) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 10.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp)) {
                 Row(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
                     listOf("一", "二", "三", "四", "五", "六", "日").forEach {
                         Text(it, fontSize = 12.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.outline)
@@ -200,7 +222,7 @@ fun CalendarScreen(dataVersion: Int, onBump: () -> Unit, onEdit: (Long, Long?) -
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.Top,
                                     modifier = Modifier.weight(1f).fillMaxHeight()
-                                        .clickable { selected = day }
+                                        .clickable { onSelectedDateChange(day) }
                                         .padding(top = 4.dp),
                                 ) {
                                     Box(
@@ -208,10 +230,15 @@ fun CalendarScreen(dataVersion: Int, onBump: () -> Unit, onEdit: (Long, Long?) -
                                             .clip(CircleShape)
                                             .background(
                                                 when {
-                                                    isSelected && isToday -> MaterialTheme.colorScheme.primary
-                                                    isSelected -> MaterialTheme.colorScheme.secondaryContainer
+                                                    isSelected -> selectedDayColors.fill
+                                                    isToday -> todayColors.fill
                                                     else -> Color.Transparent
                                                 },
+                                            )
+                                            .then(
+                                                if (isToday && !isSelected) {
+                                                    Modifier.border(1.dp, todayColors.border, CircleShape)
+                                                } else Modifier,
                                             ),
                                         contentAlignment = Alignment.Center,
                                     ) {
@@ -223,9 +250,8 @@ fun CalendarScreen(dataVersion: Int, onBump: () -> Unit, onEdit: (Long, Long?) -
                                             softWrap = false,
                                             fontWeight = if (isToday || isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                             color = when {
-                                                isSelected && isToday -> MaterialTheme.colorScheme.onPrimary
-                                                isSelected -> MaterialTheme.colorScheme.onSecondaryContainer
-                                                isToday -> MaterialTheme.colorScheme.primary
+                                                isSelected -> selectedDayColors.content
+                                                isToday -> todayColors.content
                                                 !inMonth -> MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
                                                 else -> MaterialTheme.colorScheme.onSurface
                                             },
@@ -318,8 +344,10 @@ fun CalendarScreen(dataVersion: Int, onBump: () -> Unit, onEdit: (Long, Long?) -
                         modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp),
                     ) {
                         YiqiMascot(mood = MascotMood.IDLE, size = 64.dp)
-                        Spacer(Modifier.height(8.dp))
-                        Text("这一天还没有任务", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(10.dp))
+                        Text("这一天还没有任务", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(2.dp))
+                        Text("点右下角 + 给这一天安排件小事", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                     }
                 }
             }
@@ -330,7 +358,7 @@ fun CalendarScreen(dataVersion: Int, onBump: () -> Unit, onEdit: (Long, Long?) -
                 weekStart = selected.minus(DatePeriod(days = selected.dayOfWeek.ordinal)),
                 tasksByDay = byDay,
                 subCountsByTask = subCountsByTask,
-                onSelectDay = { selected = it; mode = 2 },
+                onSelectDay = { onSelectedDateChange(it); mode = 2 },
                 onReschedule = ::commitTimelineReschedule,
                 onEdit = { onEdit(it, null) },
             )

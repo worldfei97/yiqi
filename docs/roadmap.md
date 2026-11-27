@@ -159,25 +159,27 @@
 
 ### 新定位演进阶段（v0.3 → v1.0）
 
-1. **阶段 E · 四域数据基座与共享核心（`shared` 模块）**
+> **v1.0 状态（2026-11）**：阶段 E/F/G/H 均已实现并跑通离线验证——`:shared:jvmTest`（含 SyncEngine × 真实 `:server` 集成）、`:server:test`、`e2e` 分层验收（共享核心 / 服务端 HTTP / 打包产物）全部通过；已产出签名 `yiqi-1.0.apk` 与品牌化 `yiqi-1.0.msi`。本机未安装 Docker，容器镜像构建未实测，但 `Dockerfile` / `docker-compose.yml` 已通过产物契约检查，服务端本地发行包可直接运行。
+
+1. **阶段 E · 四域数据基座与共享核心（`shared` 模块）** ✅
    - 编写 SQLDelight `4.sqm` 迁移脚本与 `ideas.sq` / `habits.sq` / `habit_logs.sq`，补齐全部子表墓碑、`sha256` 与 `JdbcSqliteDriver` `user_version` 机制；
    - 实现存量数据自动归位迁移器（无日期待办+未分类闪念→`ideas`，`series`→`habits`）并配完整迁移单测；
    - 实现 `HabitMath`（三种频率判定、计次/单次打卡、连续 Streak、月历/热力图矩阵）与新版 `IdeaActions`（想法三向转化）、升级 `Backup` v14（含旧备份自动转换），全量 `:shared:jvmTest --offline` 跑绿。
 
-2. **阶段 F · 双端四域界面重构与多媒体对齐（`androidApp` + `desktopApp`）**
+2. **阶段 F · 双端四域界面重构与多媒体对齐（`androidApp` + `desktopApp`）** ✅
    - **导航升级**：Android 底部悬浮胶囊升为 4 Tab（想法/待办/习惯/记事）；Windows 左侧栏升为四域分区；全局搜索（`Ctrl+K`）覆盖四域；回收站支持四域分类恢复与清理；
    - **想法域**：切换至独立 `ideas` 表，提供「转待办 / 转习惯 / 归入记事」清晰流转入口；
    - **待办域**：强制固定日期（默认今天），移除重复规则 UI，新增「退回想法」操作；
    - **习惯域**：今日打卡主页（按早/中/晚分组、单次勾选与 `+1` 计次圆环进度）、习惯编辑器、习惯详情统计页（连续天数卡片 + 月度打卡日历 + 年度热力图）、未达标智能提醒接入两端闹钟/巡检器；
    - **记事域**：收敛聚焦图片/视频/录音三类媒体，Windows 端补齐原生麦克风录音与应用内音频波形播放器，实现双端录音格式互通直播。
 
-3. **阶段 G · 自建轻量同步服务端（新增 `:server` 模块）**
+3. **阶段 G · 自建轻量同步服务端（新增 `:server` 模块）** ✅
    - 建立 `:server` Gradle 模块（`io.github.wufei.yiqi.server`，纯离线可编译运行）；
    - 实现服务端 SQLite 存储（账号表、设备令牌表、9 张同步实体表 + 全局 `server_seq` 序列、媒体元数据表）；
    - 实现 REST API：`/api/v1/auth/*`（注册/登录/刷新/设备列表/踢下线）、`/api/v1/sync/pull` & `/api/v1/sync/push`、`/api/v1/media/*`（秒传检查/流式上传/流式下载）；
    - 编写服务端集成测试（多设备并发 Push/Pull、时钟偏移漏拉防护、LWW 冲突裁决、媒体哈希校验）与一键部署 `Dockerfile` / `docker-compose.yml`。
 
-4. **阶段 H · 双端账号与云同步闭环（`shared` + `androidApp` + `desktopApp`）**
+4. **阶段 H · 双端账号与云同步闭环（`shared` + `androidApp` + `desktopApp`）** ✅
    - 在 `shared` 实现 `SyncEngine`（服务器地址可配置、首次同步自动本地备份兜底、前后台触发与定时自动同步、媒体异步传输队列、离线队列重试）；
    - Android 与 Windows 设置页新增「账号与数据同步」专区（服务器配置、注册/登录、同步状态与最近同步时间、立即同步、设备管理、退出登录保留本地数据）；
    - 双端 + 服务端联调实测（想法秒记同步、待办排期提醒联动、习惯跨端打卡幂等、记事图片/视频/录音双向秒传回放），打包发布 `yiqi-1.0.apk` 与 `yiqi-1.0.msi`。

@@ -1,0 +1,78 @@
+CREATE TABLE ideas (
+  _id INTEGER PRIMARY KEY AUTOINCREMENT,
+  content TEXT NOT NULL DEFAULT '',
+  created INTEGER NOT NULL,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  uuid TEXT,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE UNIQUE INDEX sync_uuid_ideas ON ideas(uuid) WHERE uuid IS NOT NULL;
+
+CREATE TABLE habits (
+  _id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  icon INTEGER NOT NULL DEFAULT 0,
+  color INTEGER NOT NULL,
+  period_tag INTEGER NOT NULL DEFAULT 0,
+  freq_type INTEGER NOT NULL DEFAULT 1,
+  freq_value INTEGER NOT NULL DEFAULT 1,
+  target_count INTEGER NOT NULL DEFAULT 1,
+  unit TEXT NOT NULL DEFAULT '次',
+  remind_time INTEGER,
+  start_date INTEGER NOT NULL,
+  archived INTEGER NOT NULL DEFAULT 0,
+  sort INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  uuid TEXT,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE UNIQUE INDEX sync_uuid_habits ON habits(uuid) WHERE uuid IS NOT NULL;
+
+CREATE TABLE habit_logs (
+  _id INTEGER PRIMARY KEY AUTOINCREMENT,
+  habit INTEGER NOT NULL,
+  habit_uuid TEXT NOT NULL DEFAULT '',
+  log_date INTEGER NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0,
+  memo TEXT NOT NULL DEFAULT '',
+  created INTEGER NOT NULL,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  uuid TEXT,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE UNIQUE INDEX habit_log_day ON habit_logs(habit, log_date);
+CREATE UNIQUE INDEX sync_uuid_habit_logs ON habit_logs(uuid) WHERE uuid IS NOT NULL;
+
+ALTER TABLE reminders ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE subs ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tags ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE attachments_new (
+  _id INTEGER PRIMARY KEY AUTOINCREMENT,
+  note INTEGER,
+  idea INTEGER,
+  path TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  size INTEGER NOT NULL DEFAULT 0,
+  duration INTEGER NOT NULL DEFAULT 0,
+  sort INTEGER NOT NULL DEFAULT 0,
+  sha256 TEXT NOT NULL DEFAULT '',
+  deleted INTEGER NOT NULL DEFAULT 0,
+  uuid TEXT,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+INSERT INTO attachments_new (_id, note, idea, path, mime, size, duration, sort, sha256, deleted, uuid, updated_at)
+SELECT _id, note, NULL, path, mime, size, duration, sort, '', 0, uuid, updated_at FROM attachments;
+
+DROP TABLE attachments;
+ALTER TABLE attachments_new RENAME TO attachments;
+
+CREATE INDEX attachments_note ON attachments(note);
+CREATE INDEX attachments_idea ON attachments(idea);
+CREATE UNIQUE INDEX sync_uuid_attachments ON attachments(uuid) WHERE uuid IS NOT NULL;
