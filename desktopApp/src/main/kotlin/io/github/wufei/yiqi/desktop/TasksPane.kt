@@ -182,6 +182,7 @@ fun TasksPane(
         }
         if (raw.isEmpty()) return
         val due = if (parsed.due > 0L) parsed.due else quickPresetDue()
+        val end = parsed.end.takeIf { it > due }
         val listId = listKey.removePrefix("list:").toLongOrNull()
             ?.takeIf { id -> lists.any { it._id == id } }
         val uuid = UUID.randomUUID().toString()
@@ -193,7 +194,7 @@ fun TasksPane(
                 0L,
                 now,
                 due,
-                parsed.end,
+                end,
                 listId,
                 uuid,
                 now,
@@ -595,7 +596,7 @@ private fun TaskRow(
                 "${l.month.number}月${l.day}日"
             }
         }
-        val range = timeOf(d) + (t.end?.let { "–" + timeOf(it) } ?: "")
+        val range = timeOf(d) + (t.end?.takeIf { it > 0L }?.let { "–" + timeOf(it) } ?: "")
         "$dayPrefix $range"
     }
 
@@ -616,7 +617,7 @@ private fun TaskRow(
 
     fun setPriority(p: Long) {
         val now = System.currentTimeMillis()
-        db.yiqi.tasksQueries.updateOneOff(t.title, t.note, p, t.due, t.end, t.list_id, now, t._id)
+        db.yiqi.tasksQueries.updateOneOff(t.title, t.note, p, t.due, t.end?.takeIf { it > 0L }, t.list_id, now, t._id)
         DesktopApp.bump()
     }
 

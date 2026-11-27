@@ -504,7 +504,7 @@ class SyncEngine(
                 14,
             ) {
                 bindString(0, d.text("title")); bindLong(1, d.long("done", 0L)); bindLong(2, d.long("created", c.updatedAt))
-                bindLong(3, d.longOrNull("due")); bindLong(4, d.longOrNull("end"))
+                bindLong(3, d.longOrNull("due")); bindLong(4, d.longOrNull("end")?.takeIf { it > 0L })
                 bindString(5, d.text("note")); bindLong(6, d.long("priority", 0L))
                 bindLong(7, d.longOrNull("completed")); bindLong(8, listId)
                 bindLong(9, d.longOrNull("remind")); bindLong(10, d.long("private", 0L))
@@ -516,7 +516,7 @@ class SyncEngine(
                 14,
             ) {
                 bindString(0, d.text("title")); bindLong(1, d.long("done", 0L)); bindLong(2, d.long("created", c.updatedAt))
-                bindLong(3, d.longOrNull("due")); bindLong(4, d.longOrNull("end"))
+                bindLong(3, d.longOrNull("due")); bindLong(4, d.longOrNull("end")?.takeIf { it > 0L })
                 bindString(5, d.text("note")); bindLong(6, d.long("priority", 0L))
                 bindLong(7, d.longOrNull("completed")); bindLong(8, listId)
                 bindLong(9, d.longOrNull("remind")); bindLong(10, d.long("private", 0L))
@@ -770,7 +770,7 @@ class SyncEngine(
         ) { c ->
             val data = buildJsonObject {
                 put("title", c.getString(3) ?: ""); put("done", c.getLong(4) ?: 0L); put("created", c.getLong(5) ?: 0L)
-                put("due", c.getLong(6)); put("end", c.getLong(7)); put("note", c.getString(8) ?: "")
+                put("due", c.getLong(6)); put("end", c.getLong(7)?.takeIf { it > 0L }); put("note", c.getString(8) ?: "")
                 put("priority", c.getLong(9) ?: 0L); put("completed", c.getLong(10)); put("list_uuid", c.getString(11))
                 put("remind", c.getLong(12)); put("private", c.getLong(13) ?: 0L)
             }

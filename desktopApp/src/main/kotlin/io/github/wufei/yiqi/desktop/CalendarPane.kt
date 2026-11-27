@@ -368,7 +368,7 @@ private fun tasksOverlapping(tasks: List<Tasks>, day: LocalDate): List<Tasks> {
     val end = dayEndMillis(day)
     return tasks.filter { task ->
         val due = task.due ?: return@filter false
-        val taskEnd = task.end
+        val taskEnd = task.end?.takeIf { it > 0L }
         when {
             due >= end -> false
             taskEnd == null -> due >= start
@@ -397,7 +397,7 @@ private fun layoutBlocks(tasks: List<Tasks>, day: LocalDate, groupOverlaps: Bool
     val items = tasks.mapNotNull { task ->
         val due = task.due ?: return@mapNotNull null
         if (due >= dayEnd) return@mapNotNull null
-        val taskEnd = task.end
+        val taskEnd = task.end?.takeIf { it > 0L }
         if (taskEnd != null && taskEnd <= dayStart) return@mapNotNull null
         val minute = if (due <= dayStart) 0 else minOfDay(due)
         val endMinute = when {
@@ -585,10 +585,11 @@ private fun TimelineGrid(
         val dayStart = dayStartMillis(day)
         val dayEnd = dayEndMillis(day)
         val start = if (due <= dayStart) 0 else minOfDay(due)
+        val taskEnd = task.end?.takeIf { it > 0L }
         val actualEnd = when {
-            task.end == null -> null
-            task.end!! >= dayEnd -> DAY_MINUTES
-            else -> minOfDay(task.end!!)
+            taskEnd == null -> null
+            taskEnd >= dayEnd -> DAY_MINUTES
+            else -> minOfDay(taskEnd)
         }
         maxOf(actualEnd ?: start, start + MIN_BLOCK_MINUTES)
     }

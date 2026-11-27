@@ -32,14 +32,18 @@ object TaskGrouper {
         val (todayStart, tomorrowStart, weekEnd) = anchors(zone, nowMillis)
         val dayAfter = tomorrowStart + 86400000L
 
+        /** 旧数据（含桌面端内联快速添加）可能把「无结束时间」写成 0，统一按没有 end 处理。 */
+        fun deadline(t: io.github.wufei.yiqi.db.Tasks): Long =
+            t.end?.takeIf { it > 0L } ?: t.due ?: 0L
+
         val alive = when (listKey) {
             // 无日期桶：未完成且没定日子（Android 待办域的五条固定视图之一）
             "nodate" -> tasks.filter { it.done == 0L && it.due == null }
             // inbox/list: 为桌面端遗留口径（Android 已改为想法域 + 无日期桶）
             "inbox" -> tasks.filter { it.list_id == null }
-            "today" -> tasks.filter { it.done == 0L && it.due != null && (it.end ?: it.due!!) < tomorrowStart }
-            "week" -> tasks.filter { it.done == 0L && it.due != null && (it.end ?: it.due!!) < weekEnd }
-            "plan" -> tasks.filter { it.done == 0L && it.due != null && (it.end ?: it.due!!) >= tomorrowStart }
+            "today" -> tasks.filter { it.done == 0L && it.due != null && deadline(it) < tomorrowStart }
+            "week" -> tasks.filter { it.done == 0L && it.due != null && deadline(it) < weekEnd }
+            "plan" -> tasks.filter { it.done == 0L && it.due != null && deadline(it) >= tomorrowStart }
             "done" -> tasks.filter { it.done != 0L }
             else -> {
                 val id = listKey.removePrefix("list:").toLongOrNull()
@@ -47,7 +51,6 @@ object TaskGrouper {
             }
         }
 
-        fun deadline(t: io.github.wufei.yiqi.db.Tasks): Long = t.end ?: t.due ?: 0L
         val notDone = alive.filter { it.done == 0L }.sortedWith(
             compareByDescending<io.github.wufei.yiqi.db.Tasks> { it.priority }.thenBy { it.due ?: Long.MAX_VALUE }
         )
@@ -76,7 +79,8 @@ object TaskGrouper {
         nowMillis: Long,
     ): Map<String, Int> {
         val (_, tomorrowStart, weekEnd) = anchors(zone, nowMillis)
-        fun deadline(t: io.github.wufei.yiqi.db.Tasks): Long = t.end ?: t.due ?: 0L
+        fun deadline(t: io.github.wufei.yiqi.db.Tasks): Long =
+            t.end?.takeIf { it > 0L } ?: t.due ?: 0L
         return linkedMapOf(
             "nodate" to tasks.count { it.done == 0L && it.due == null },
             "inbox" to tasks.count { it.list_id == null && it.done == 0L },

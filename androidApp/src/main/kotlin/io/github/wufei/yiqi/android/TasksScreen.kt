@@ -313,7 +313,7 @@ fun TasksScreen(
                             val t = all.firstOrNull { it._id == id } ?: return@forEach
                             val od = t.due?.let { Ui.local(it) }
                             val nd = date.atTime(od?.hour ?: 9, od?.minute ?: 0).toInstant(Ui.zone).toEpochMilliseconds()
-                            val ne = t.end?.let { val oe = Ui.local(it); date.atTime(oe.hour, oe.minute).toInstant(Ui.zone).toEpochMilliseconds() }
+                            val ne = t.end?.takeIf { it > 0L }?.let { val oe = Ui.local(it); date.atTime(oe.hour, oe.minute).toInstant(Ui.zone).toEpochMilliseconds() }
                             app.db.yiqi.tasksQueries.setTaskDue(nd, ne, now, id)
                         }
                         Reminders.rescheduleAll(app)

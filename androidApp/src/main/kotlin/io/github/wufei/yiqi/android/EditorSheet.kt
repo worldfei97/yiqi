@@ -159,7 +159,10 @@ fun EditorSheet(
         mutableStateOf(restored?.nullableLong("due") ?: initialDue)
     }
     var end by remember(taskId) {
-        mutableStateOf(if (restored != null) restored.nullableLong("end") else existing?.end)
+        mutableStateOf(
+            if (restored != null) restored.nullableLong("end")?.takeIf { it > 0L }
+            else existing?.end?.takeIf { it > 0L }
+        )
     }
     var priority by remember(taskId) { mutableStateOf(restored?.optLong("priority") ?: existing?.priority ?: 0L) }
     val listId = existing?.list_id

@@ -151,7 +151,7 @@ fun EditorDialog(
     val initialTitle = remember(existing, prefillTitle) { existing?.title ?: prefillTitle ?: "" }
     val initialNote = remember(existing, prefillNote) { existing?.note ?: prefillNote ?: "" }
     val initialDue = remember(existing, prefillDue) { existing?.due ?: prefillDue ?: defaultTodayDueMillis() }
-    val initialEnd = remember(existing) { existing?.end }
+    val initialEnd = remember(existing) { existing?.end?.takeIf { it > 0L } }
     val initialPriority = remember(existing) { existing?.priority ?: 0L }
 
     var title by remember(existing, prefillTitle) { mutableStateOf(initialTitle) }

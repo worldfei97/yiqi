@@ -328,7 +328,7 @@ fun CalendarScreen(
                                 .padding(horizontal = 10.dp, vertical = 3.dp),
                         ) {
                             Text(
-                                Ui.time(t.due!!) + (t.end?.let { " – " + Ui.time(it) } ?: ""),
+                                Ui.time(t.due!!) + (t.end?.takeIf { it > 0L }?.let { " – " + Ui.time(it) } ?: ""),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,

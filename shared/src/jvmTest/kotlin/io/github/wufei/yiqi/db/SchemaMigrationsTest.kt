@@ -178,4 +178,21 @@ class SchemaMigrationsTest {
             driver.close()
         }
     }
+
+    @Test fun `历史 end=0 的任务在打开时归一为 NULL`() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            val db = SchemaMigrations.openAndMigrate(driver, now)
+            db.yiqi.tasksQueries.insertOneOff(
+                "旧任务", "", 0L, 0L, now, now + 3_600_000L, 0L, null, "t-zero-end", now,
+            )
+            assertEquals(1L, SchemaMigrations.normalizeTaskEnds(driver))
+            val task = db.yiqi.tasksQueries.selectAllTasks().executeAsList().single { it.uuid == "t-zero-end" }
+            assertNull(task.end)
+            // 幂等：再次执行不再改行
+            assertEquals(0L, SchemaMigrations.normalizeTaskEnds(driver))
+        } finally {
+            driver.close()
+        }
+    }
 }

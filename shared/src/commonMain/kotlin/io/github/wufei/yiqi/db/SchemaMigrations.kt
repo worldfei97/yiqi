@@ -114,6 +114,7 @@ object SchemaMigrations {
         }
 
         val db = Db(driver)
+        if (tableExists(driver, "tasks")) normalizeTaskEnds(driver)
         if (runDataMigration) {
             DataMigrator.migrate(db, nowMillis)
         } else {
@@ -121,6 +122,13 @@ object SchemaMigrations {
         }
         return db
     }
+
+    /**
+     * 历史数据修正：桌面端内联快速添加曾把「无结束时间」写成 0，
+     * 统一归一为 NULL，避免被当成 1970-01-01 08:00 参与展示、提醒与同步。
+     */
+    fun normalizeTaskEnds(driver: SqlDriver): Long =
+        driver.execute(null, "UPDATE tasks SET \"end\" = NULL WHERE \"end\" = 0", 0, null).value
 
     /**
      * 为 9 张同步事实表补齐缺失的 UUID v4 与初始 `updated_at`，并回填 `habit_logs.habit_uuid`。

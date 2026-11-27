@@ -69,4 +69,17 @@ class TaskGrouperCountsTest {
         assertEquals(listOf("无日期"), g.map { it.first })
         assertEquals(2, g.first().second.size)
     }
+
+    @Test fun `结束时间为 0 的旧数据按截止时间归组而非被丢弃`() {
+        // 桌面端内联快速添加曾把「无结束时间」写成 0，导致 deadline=0，任务不出现在任何分组。
+        val legacy = seed(null, todayStart + 3_600_000L).copy(end = 0L)
+        val g = TaskGrouper.group(listOf(legacy), "today", zone, now)
+        assertEquals(listOf("今天"), g.map { it.first })
+        assertEquals(1, g.first().second.size)
+
+        val c = TaskGrouper.counts(listOf(legacy), zone, now)
+        assertEquals(1, c["today"])
+        assertEquals(1, c["week"])
+        assertEquals(0, c["plan"])
+    }
 }

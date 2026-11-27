@@ -86,7 +86,7 @@ private fun layoutBlocks(tasks: List<Tasks>): List<TBlock> {
         val local = Ui.local(due)
         val minute = local.hour * 60 + local.minute
         val nextDay = local.date.plus(DatePeriod(days = 1)).atStartOfDayIn(Ui.zone).toEpochMilliseconds()
-        val endMinute = task.end?.let { if (it >= nextDay) DAY_MINUTES else minOfDay(it) }
+        val endMinute = task.end?.takeIf { it > 0L }?.let { if (it >= nextDay) DAY_MINUTES else minOfDay(it) }
         val visualEnd = maxOf(endMinute ?: minute, minute + MIN_BLOCK_MINUTES)
         Raw(task, minute, endMinute, visualEnd)
     }.sortedBy { it.origStart }

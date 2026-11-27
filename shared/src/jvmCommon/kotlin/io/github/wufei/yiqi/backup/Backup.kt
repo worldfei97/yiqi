@@ -253,7 +253,7 @@ object Backup {
         put("_id", r._id); put("title", r.title); put("done", r.done); put("created", r.created)
         put("due", r.due); put("remind", r.remind); put("note", r.note); put("priority", r.priority)
         put("private", r.private_); put("series", r.series); put("slot", r.slot); put("completed", r.completed)
-        put("list_id", r.list_id); put("end", r.end); put("deleted", r.deleted)
+        put("list_id", r.list_id); put("end", r.end?.takeIf { it > 0L }); put("deleted", r.deleted)
         put("uuid", r.uuid); put("updated_at", r.updated_at)
     }
 
@@ -294,7 +294,10 @@ object Backup {
         for ((key, value) in row) {
             if (!COLUMN.matches(key)) throw IllegalArgumentException("非法列名 $key")
             cols.add(key)
-            values.add(sqlValue(value))
+            var v: Any? = sqlValue(value)
+            // 旧备份/旧客户端可能把「无结束时间」写成 0，导入时归一为 NULL。
+            if (table == "tasks" && key == "end" && v is Long && v <= 0L) v = null
+            values.add(v)
         }
         if (cols.isEmpty()) throw IllegalArgumentException("空行")
         val sql = StringBuilder("INSERT INTO ").append(table).append(" (")
