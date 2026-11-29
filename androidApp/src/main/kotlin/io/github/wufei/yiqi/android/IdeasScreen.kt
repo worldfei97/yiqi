@@ -178,6 +178,7 @@ fun IdeasScreen(
     var editIdeaFor by remember { mutableStateOf<Ideas?>(null) }
     var convertTaskIdea by remember { mutableStateOf<Ideas?>(null) }
     var pendingDropTask by remember { mutableStateOf<Pair<Ideas, Long>?>(null) }
+    var pendingDropHabit by remember { mutableStateOf<Ideas?>(null) }
     var archiveIdeaFor by remember { mutableStateOf<Ideas?>(null) }
     var showNewListForArchive by remember { mutableStateOf(false) }
     var imagePreview by remember { mutableStateOf<Pair<Long, Int>?>(null) }
@@ -298,8 +299,13 @@ fun IdeasScreen(
                             },
                             onConvertToHabit = {
                                 playback.stop()
-                                val (t, d) = MarkdownEditorLogic.splitIdeaToMarkdownNote(idea.content, "")
-                                onConvertToHabit(idea._id, t, d)
+                                if (attsByIdea[idea._id].orEmpty().isNotEmpty()) {
+                                    // 习惯域不承载附件：先确认再进编辑器，避免附件被无声丢弃
+                                    pendingDropHabit = idea
+                                } else {
+                                    val (t, d) = MarkdownEditorLogic.splitIdeaToMarkdownNote(idea.content, "")
+                                    onConvertToHabit(idea._id, t, d)
+                                }
                             },
                             onArchiveToNote = {
                                 playback.stop()
@@ -384,6 +390,22 @@ fun IdeasScreen(
                 }) { Text("继续转待办", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { pendingDropTask = null }) { Text("取消") } },
+        )
+    }
+
+    pendingDropHabit?.let { idea ->
+        AlertDialog(
+            onDismissRequest = { pendingDropHabit = null },
+            title = { Text("附件将被移除") },
+            text = { Text("该想法带有图片或语音附件，转习惯不会保留附件；若需完整保留，请选择「归入记事」。是否仍继续转为习惯？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDropHabit = null
+                    val (t, d) = MarkdownEditorLogic.splitIdeaToMarkdownNote(idea.content, "")
+                    onConvertToHabit(idea._id, t, d)
+                }) { Text("继续转习惯", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { pendingDropHabit = null }) { Text("取消") } },
         )
     }
 
@@ -491,8 +513,10 @@ private fun CaptureBar(focusSignal: Int, onStartVoice: () -> Unit, onBump: () ->
 
     DisposableEffect(Unit) {
         onDispose {
-            // 配置变更（旋转/深色切换）会重建 Activity，文件与输入由 saveable 状态保留，不能删除。
-            if (activity?.isChangingConfigurations != true) {
+            // 只有 Activity 真正 finish（返回退出应用）才清理暂存文件：
+            // 切换底栏 Tab 走 Crossfade 会 dispose 本组合，若当「离开页面」处理会把未发送的图误删。
+            // 旋转/深色切换重建 Activity（isFinishing=false）同样不清，文件与输入由 saveable 状态保留。
+            if (activity?.isFinishing == true) {
                 val remaining = currentStagedImages.map { it.name }
                 if (remaining.isNotEmpty()) {
                     NoteUtils.deleteUnusedMediaFiles(app.db, app.mediaDir, remaining)

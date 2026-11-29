@@ -14,12 +14,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -30,9 +35,17 @@ enum class MascotMood {
     HAPPY,
 }
 
+/** 云朵主体色三元组（顶亮、底柔、中值）：以高明度云白为底，仅在底部渐变与柔边轻轻掺入当前强调色，四域百搭又随皮肤呼吸。 */
+internal fun mascotBodyColors(dark: Boolean, accent: Color = Pal.accent): Triple<Color, Color, Color> {
+    val top = if (dark) blendColor(Color(0xFFE2E7F0), accent, 0.82f) else blendColor(Color.White, accent, 0.94f)
+    val bottom = if (dark) blendColor(Color(0xFFAAB4C4), accent, 0.72f) else blendColor(Color.White, accent, 0.80f)
+    return Triple(top, bottom, blendColor(top, bottom, 0.5f))
+}
+
 /**
  * 意栖矢量小角色「小栖」：
- * 随系统强调色与深浅模式自动换色；支持动态模式（轻柔呼吸浮动）与静态模式（零循环动画）。
+ * 以清透云白为主底、底部渐变与柔和外轮廓轻轻呼应当前强调色，在想法/待办/习惯/记事四域与浅深模式下皆保持轻盈协调；
+ * 支持动态模式（轻柔呼吸浮动）与静态模式（零循环动画）。
  */
 @Composable
 fun YiqiMascot(
@@ -71,10 +84,12 @@ fun YiqiMascot(
         pulseScale = 1f
     }
 
-    val primary = MaterialTheme.colorScheme.primary
-    val container = MaterialTheme.colorScheme.primaryContainer
-    val bodyTop = blendColor(Color.White, primary, 0.35f)
-    val bodyBottom = blendColor(primary, container, 0.25f)
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.4f
+    val accent = Pal.accent
+    val (bodyTop, bodyBottom, _) = mascotBodyColors(dark, accent)
+    val outlineColor = if (dark) blendColor(Color.White, accent, 0.55f).copy(alpha = 0.38f) else accent.copy(alpha = 0.42f)
+    val shadowColor = accent.copy(alpha = if (dark) 0.16f else 0.11f)
+    val haloColor = accent.copy(alpha = if (dark) 0.22f else 0.15f)
     val cheekColor = Color(0xFFFF9BB3).copy(alpha = 0.72f)
     val eyeColor = Color(0xFF1E2230)
 
@@ -87,7 +102,7 @@ fun YiqiMascot(
 
         // 柔和底影（更宽更淡的椭圆，避免小尺寸下看起来像一条横线）
         drawOval(
-            color = primary.copy(alpha = 0.10f),
+            color = shadowColor,
             topLeft = Offset(cx - r * 1.15f, h * 0.835f),
             size = Size(r * 2.3f, h * 0.13f),
         )
@@ -95,7 +110,7 @@ fun YiqiMascot(
         // 录音/闹钟状态外圈光晕
         if (mood == MascotMood.RECORDING || mood == MascotMood.ALARM) {
             drawCircle(
-                color = primary.copy(alpha = 0.14f),
+                color = haloColor,
                 radius = r * 1.55f,
                 center = Offset(cx, cy),
             )
@@ -114,21 +129,43 @@ fun YiqiMascot(
             )
         }
 
-        // 云朵身体（4 个柔圆叠加）
+        // 云朵身体（4 个柔圆合并为单一平滑轮廓 + 柔和外描边，浅色暖纸底上清晰立住）
+        val topCircle = Path().apply {
+            addOval(Rect(cx - r * 0.92f, cy - r * 0.18f - r * 0.92f, cx + r * 0.92f, cy - r * 0.18f + r * 0.92f))
+        }
+        val leftCircle = Path().apply {
+            addOval(Rect(cx - r * 0.68f - r * 0.72f, cy + r * 0.14f - r * 0.72f, cx - r * 0.68f + r * 0.72f, cy + r * 0.14f + r * 0.72f))
+        }
+        val rightCircle = Path().apply {
+            addOval(Rect(cx + r * 0.68f - r * 0.72f, cy + r * 0.14f - r * 0.72f, cx + r * 0.68f + r * 0.72f, cy + r * 0.14f + r * 0.72f))
+        }
+        val baseRect = Path().apply {
+            addRoundRect(
+                RoundRect(
+                    left = cx - r * 0.95f,
+                    top = cy - r * 0.05f,
+                    right = cx + r * 0.95f,
+                    bottom = cy - r * 0.05f + r * 0.92f,
+                    cornerRadius = CornerRadius(r * 0.48f, r * 0.48f),
+                ),
+            )
+        }
+        val cloudPath = Path.combine(
+            PathOperation.Union,
+            Path.combine(PathOperation.Union, topCircle, leftCircle),
+            Path.combine(PathOperation.Union, rightCircle, baseRect),
+        )
         val brush = Brush.verticalGradient(listOf(bodyTop, bodyBottom))
-        drawCircle(brush = brush, radius = r * 0.92f, center = Offset(cx, cy - r * 0.18f))
-        drawCircle(brush = brush, radius = r * 0.72f, center = Offset(cx - r * 0.68f, cy + r * 0.14f))
-        drawCircle(brush = brush, radius = r * 0.72f, center = Offset(cx + r * 0.68f, cy + r * 0.14f))
-        drawRoundRect(
-            brush = brush,
-            topLeft = Offset(cx - r * 0.95f, cy - r * 0.05f),
-            size = Size(r * 1.9f, r * 0.92f),
-            cornerRadius = CornerRadius(r * 0.48f, r * 0.48f),
+        drawPath(path = cloudPath, brush = brush)
+        drawPath(
+            path = cloudPath,
+            color = outlineColor,
+            style = Stroke(width = w * 0.022f, join = StrokeJoin.Round),
         )
 
         // 顶部高光
         drawOval(
-            color = Color.White.copy(alpha = 0.35f),
+            color = Color.White.copy(alpha = if (dark) 0.35f else 0.55f),
             topLeft = Offset(cx - r * 0.42f, cy - r * 0.85f),
             size = Size(r * 0.62f, r * 0.24f),
         )

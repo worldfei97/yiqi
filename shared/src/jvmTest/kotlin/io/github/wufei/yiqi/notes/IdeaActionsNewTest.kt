@@ -189,4 +189,41 @@ class IdeaActionsNewTest {
             db.driver.close()
         }
     }
+
+    @Test fun `想法转习惯会软删附件避免孤儿记录`() {
+        val db = memDb()
+        try {
+            val ideaId = assertNotNull(
+                IdeaActions.createIdea(
+                    db = db,
+                    content = "夜跑半小时\n周末也保持",
+                    attachments = listOf(
+                        IdeaActions.IdeaAttachmentInput("run.jpg", "image/jpeg", 2048L, 0L, "sha-run"),
+                    ),
+                    nowMillis = now,
+                    uuid = "idea-habit-att",
+                )
+            )
+            val habitId = assertNotNull(
+                IdeaActions.convertIdeaToHabit(
+                    db = db,
+                    ideaId = ideaId,
+                    freqType = HabitMath.FreqType.DAILY.toLong(),
+                    freqValue = 1L,
+                    targetCount = 1L,
+                    unit = "次",
+                    startDate = 20261125L,
+                    nowMillis = now + 1000,
+                    habitUuid = "hab-drop-att",
+                )
+            )
+            assertEquals("夜跑半小时", db.yiqi.habitsQueries.selectHabitById(habitId).executeAsOne().title)
+            // 习惯域不承载附件：转换后附件行随想法一并软删，不能悬挂为孤儿
+            assertTrue(db.yiqi.attachmentsQueries.selectForIdea(ideaId).executeAsList().isEmpty())
+            assertTrue(db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList().single().deleted > 0L)
+            assertNotEquals(0L, db.yiqi.ideasQueries.selectIdeaById(ideaId).executeAsOne().deleted)
+        } finally {
+            db.driver.close()
+        }
+    }
 }

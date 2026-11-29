@@ -371,7 +371,12 @@ fun MainScaffold(
                     val noteTint = toyTint(ToyKind.CORAL)
                     Surface(
                         shape = RoundedCornerShape(24.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                        // 不透明混色：半透明底 + toyShadow 会在浅深色下都产生透底色带/合成接缝
+                        color = Toy.blend(
+                            MaterialTheme.colorScheme.primaryContainer,
+                            MaterialTheme.colorScheme.background,
+                            0.5f,
+                        ),
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp)
                             .toyShadow(RoundedCornerShape(24.dp), 3.dp),
                     ) {

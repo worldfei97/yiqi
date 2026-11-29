@@ -27,7 +27,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -96,7 +95,8 @@ internal fun SettingsSectionTitle(title: String) {    Text(
 
 @Composable
 internal fun SettingsGroupCard(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
-    val shape = RoundedCornerShape(24.dp)
+    // 20dp 与任务/回收站卡片（18dp）量级一致：单行卡片上 24dp 偏像大胶囊
+    val shape = RoundedCornerShape(20.dp)
     androidx.compose.material3.Surface(
         shape = shape,
         color = MaterialTheme.colorScheme.surface,
@@ -442,6 +442,14 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
             ) {
+                // 全圆角糖果胶囊 + 四域糖果色，与全局搜索筛选同一视觉语言
+                val trashCandy = listOf(
+                    Toy.lavender to Toy.lavenderDeep,
+                    Toy.sunny to Toy.sunnyDeep,
+                    Toy.sky to Toy.macaronBlueDeep,
+                    Toy.mint to Toy.macaronMintDeep,
+                    Toy.coral to Toy.macaronCoralDeep,
+                )
                 listOf(
                     0 to "全部 $totalCount",
                     1 to "想法${if (ideas.isNotEmpty()) " ${ideas.size}" else ""}",
@@ -449,10 +457,13 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                     3 to "习惯${if (habits.isNotEmpty()) " ${habits.size}" else ""}",
                     4 to "记事${if (notes.isNotEmpty()) " ${notes.size}" else ""}",
                 ).forEach { (idx, label) ->
-                    FilterChip(
+                    val (fill, ink) = trashCandy[idx]
+                    ToyChoicePill(
+                        label = label,
                         selected = filter == idx,
                         onClick = { filter = idx },
-                        label = { Text(label, fontSize = 12.5.sp) },
+                        selectedFill = fill,
+                        selectedText = ink,
                     )
                 }
             }
@@ -473,8 +484,9 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                             val preview = idea.content.lineSequence().firstOrNull { it.isNotBlank() } ?: "（附件想法）"
                             TrashRowCard(
                                 dissolveKey = "trash-i-${idea._id}",
+                                domain = 1,
                                 title = preview,
-                                subtitle = "想法 · 删除于 " + Ui.dateHead(idea.deleted),
+                                deletedText = "删除于 " + Ui.dateHead(idea.deleted),
                                 onRestore = {
                                     val now = System.currentTimeMillis()
                                     app.db.yiqi.transaction {
@@ -493,8 +505,9 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                         item("t-${t._id}") {
                             TrashRowCard(
                                 dissolveKey = "trash-t-${t._id}",
+                                domain = 2,
                                 title = t.title,
-                                subtitle = "待办 · 删除于 " + Ui.dateHead(t.deleted),
+                                deletedText = "删除于 " + Ui.dateHead(t.deleted),
                                 onRestore = {
                                     app.db.yiqi.tasksQueries.restoreTask(System.currentTimeMillis(), t._id)
                                     Reminders.rescheduleAll(app)
@@ -510,8 +523,9 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                         item("h-${h._id}") {
                             TrashRowCard(
                                 dissolveKey = "trash-h-${h._id}",
+                                domain = 3,
                                 title = h.title,
-                                subtitle = "习惯 · 删除于 " + Ui.dateHead(h.deleted),
+                                deletedText = "删除于 " + Ui.dateHead(h.deleted),
                                 onRestore = {
                                     app.db.yiqi.habitsQueries.restoreHabit(System.currentTimeMillis(), h._id)
                                     Reminders.rescheduleAll(app)
@@ -527,8 +541,9 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                         item("n-${n._id}") {
                             TrashRowCard(
                                 dissolveKey = "trash-n-${n._id}",
+                                domain = 4,
                                 title = n.title.ifBlank { "(无标题)" },
-                                subtitle = "记事 · 删除于 " + Ui.dateHead(n.deleted),
+                                deletedText = "删除于 " + Ui.dateHead(n.deleted),
                                 onRestore = {
                                     app.db.yiqi.notesQueries.restoreNote(System.currentTimeMillis(), n._id)
                                     onBump()
@@ -690,11 +705,20 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
 @Composable
 private fun TrashRowCard(
     dissolveKey: String,
+    domain: Int, // 1 想法 2 待办 3 习惯 4 记事
     title: String,
-    subtitle: String,
+    deletedText: String,
     onRestore: () -> Unit,
     onPurge: () -> Unit,
 ) {
+    // 四域糖果色小标签：一眼扫出每条回收站项目属于哪个域；toyTint 深色下自动降为低透明底 + 亮糖果字
+    val (kind, domainName) = when (domain) {
+        1 -> ToyKind.SUNNY to "想法"
+        2 -> ToyKind.SKY to "待办"
+        3 -> ToyKind.MINT to "习惯"
+        else -> ToyKind.CORAL to "记事"
+    }
+    val tagTint = toyTint(kind)
     androidx.compose.material3.Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -702,16 +726,35 @@ private fun TrashRowCard(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).dissolvable(dissolveKey),
     ) {
         val busy = LocalDissolveController.current?.isBusy(dissolveKey) == true
-        Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 12.dp, bottom = 6.dp)) {
+        Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 2.dp)) {
             Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(2.dp))
-            Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+            Spacer(Modifier.height(5.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(tagTint.fill)
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(domainName, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = tagTint.content)
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(deletedText, fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
             ) {
-                TextButton(onClick = onRestore, enabled = !busy) { Text("恢复") }
-                TextButton(onClick = onPurge, enabled = !busy) { Text("永久删除", color = MaterialTheme.colorScheme.error) }
+                TextButton(
+                    onClick = onRestore,
+                    enabled = !busy,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                ) { Text("恢复") }
+                TextButton(
+                    onClick = onPurge,
+                    enabled = !busy,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                ) { Text("永久删除", color = MaterialTheme.colorScheme.error) }
             }
         }
     }

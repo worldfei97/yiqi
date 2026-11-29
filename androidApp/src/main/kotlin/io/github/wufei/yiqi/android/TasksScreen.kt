@@ -33,11 +33,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -266,7 +268,12 @@ fun TasksScreen(
                                 Text("${rows.size}", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Spacer(Modifier.weight(1f))
-                            Text(if (collapsed) "▸" else "▾", fontSize = 14.sp, color = MaterialTheme.colorScheme.outline)
+                            Icon(
+                                if (collapsed) Icons.AutoMirrored.Filled.KeyboardArrowRight else Icons.Filled.KeyboardArrowDown,
+                                if (collapsed) "展开分组" else "收起分组",
+                                Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.outline,
+                            )
                         }
                     }
                     if (!collapsed) {
@@ -414,8 +421,9 @@ private fun TaskRow(
                         onClick = { if (selecting) onToggle() else onEdit(t._id, null, null) },
                         onLongClick = { onToggle() },
                     )
+                    // start 收紧到 8dp：保留 48dp 触摸热区，圆环与分组标题视觉对齐更利落
                     .heightIn(min = 56.dp)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(start = 8.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
             ) {
                 if (selecting) {
                     Checkbox(isSelected, onCheckedChange = { onToggle() })

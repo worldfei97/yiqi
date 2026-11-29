@@ -121,7 +121,11 @@ object IdeaActions {
         return taskId
     }
 
-    /** 想法 → 习惯：写入 `habits` 表并软删原想法。 */
+    /**
+     * 想法 → 习惯：写入 `habits` 表并软删原想法。
+     * 习惯域不承载多媒体附件：转换时一并软删该想法名下的附件行（与转待办 allowDropAttachments 同口径），
+     * 避免附件记录悬挂在已软删想法上成为孤儿。
+     */
     fun convertIdeaToHabit(
         db: Db,
         ideaId: Long,
@@ -147,6 +151,7 @@ object IdeaActions {
 
         var habitId = -1L
         db.yiqi.transaction {
+            db.yiqi.attachmentsQueries.dropForIdea(nowMillis, nowMillis, ideaId)
             db.yiqi.habitsQueries.insertHabit(
                 title = effectiveTitle,
                 description = effectiveDesc,

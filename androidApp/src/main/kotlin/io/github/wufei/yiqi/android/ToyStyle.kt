@@ -146,6 +146,28 @@ fun toyTint(kind: ToyKind): ToyTint {
 }
 
 /**
+ * 域色实心控件（待办编辑器日期胶囊、日历选中日、习惯编辑器单位/步进键等）：
+ * 浅色用饱和糖果底 + 深墨字（不透明，避免与 toyShadow 合成接缝）；深色用 0.22 透明糖果底 + 亮糖果字。
+ * 与 toySolid（强调色）区分开，保证同一屏内选中态只有一种色相。
+ */
+@Composable
+fun toyKindSolid(kind: ToyKind): ToyTint {
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.4f
+    val candy = Toy.candy(kind)
+    val (_, line, deep) = candy
+    val fill = when (kind) {
+        ToyKind.SKY -> Toy.macaronBlue
+        ToyKind.MINT -> Toy.macaronMint
+        else -> candy.first
+    }
+    return if (dark) {
+        ToyTint(fill.copy(alpha = 0.22f), fill, line.copy(alpha = 0.55f))
+    } else {
+        ToyTint(fill, deep, line.copy(alpha = 0.32f))
+    }
+}
+
+/**
  * 通用主交互实心控件（保存键、确定键、日期快捷胶囊、日历选中日、月/周/日切换）：
  * 浅色用主色混白 22% 的柔和手账底 + 主色深字；深色用 primaryContainer + onPrimaryContainer。
  */
@@ -290,14 +312,10 @@ fun CandyTabIcon(kind: Int, modifier: Modifier = Modifier, size: Dp = 22.dp, dar
 @Composable
 fun TaskMascot(size: Dp = 100.dp, modifier: Modifier = Modifier, dark: Boolean = MaterialTheme.colorScheme.background.luminance() < 0.4f) {
     val pole = Color(0xFF8FA9C6)
-    val p = MaterialTheme.colorScheme.primary
-    val container = MaterialTheme.colorScheme.primaryContainer
-    // 与 YiqiMascot 云朵主体同源：上亮下柔的渐变中值，手臂/小手不再发白脱节
-    val bodyTop = Toy.blend(Color.White, p, 0.35f)
-    val bodyBottom = Toy.blend(p, container, 0.25f)
-    val body = Toy.blend(bodyTop, bodyBottom, 0.5f)
-    // 旗面用身体最亮的一层，深色下也能承住深墨色对勾
-    val flagFill = bodyTop
+    // 与 YiqiMascot 云朵主体同源：上亮下柔的渐变中值，手臂/小手不显缝
+    val (_, _, body) = mascotBodyColors(dark)
+    // 旗面用待办天蓝，与清透云白蓝本体形成柔和域色呼应
+    val flagFill = if (dark) Toy.sky.copy(alpha = 0.88f) else Toy.sky
     // 加宽画布：云朵占左侧，右侧留出旗杆和手臂的位置，杆才真的在身体外侧
     Box(modifier.size(width = size * 1.5f, height = size)) {
         YiqiMascot(
@@ -329,7 +347,7 @@ fun TaskMascot(size: Dp = 100.dp, modifier: Modifier = Modifier, dark: Boolean =
                 close()
             }
             drawPath(flag, flagFill)
-            drawPath(flag, Toy.skyLine.copy(alpha = if (dark) 0.55f else 0.40f), style = Stroke(width = h * 0.014f, join = StrokeJoin.Round))
+            drawPath(flag, Toy.skyLine.copy(alpha = if (dark) 0.70f else 0.55f), style = Stroke(width = h * 0.014f, join = StrokeJoin.Round))
             // 对勾完全收敛在三角旗面内部，深色下也落在旗面中心
             drawPath(
                 Path().apply {
@@ -337,7 +355,7 @@ fun TaskMascot(size: Dp = 100.dp, modifier: Modifier = Modifier, dark: Boolean =
                     lineTo(px + w * 0.085f, top + h * 0.138f)
                     lineTo(px + w * 0.215f, top + h * 0.088f)
                 },
-                Color(0xFF1E2230),
+                Toy.macaronBlueDeep,
                 style = Stroke(width = h * 0.024f, cap = StrokeCap.Round, join = StrokeJoin.Round),
             )
             // 握住旗杆的小手（覆盖杆身，杆尾藏进手里）
@@ -353,10 +371,19 @@ fun TaskMascot(size: Dp = 100.dp, modifier: Modifier = Modifier, dark: Boolean =
     }
 }
 
-/** 弹窗右上角自然漂浮的小云朵（不画底座线，避免像贴纸被裁切）。 */
+/** 弹窗右上角自然漂浮的小云朵：按所属域佩戴对应微型道具（待办小旗 / 习惯芽苗 / 记事笔记本）。 */
 @Composable
-fun SheetPeekMascot(modifier: Modifier = Modifier, size: Dp = 74.dp) {
-    YiqiMascot(MascotMood.HAPPY, size = size, modifier = modifier)
+fun SheetPeekMascot(
+    modifier: Modifier = Modifier,
+    size: Dp = 62.dp,
+    kind: ToyKind? = null,
+) {
+    when (kind) {
+        ToyKind.SKY -> TaskMascot(size = size, modifier = modifier)
+        ToyKind.MINT -> HabitMascot(size = size, modifier = modifier)
+        ToyKind.CORAL -> NoteMascot(size = size, modifier = modifier)
+        else -> YiqiMascot(MascotMood.HAPPY, size = size, modifier = modifier)
+    }
 }
 
 /** 通用圆角方块 FAB：马卡龙底色 + 圆头粗加号，待办/习惯共用。 */

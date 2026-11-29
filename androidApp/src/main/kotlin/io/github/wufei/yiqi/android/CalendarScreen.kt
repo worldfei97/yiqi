@@ -23,6 +23,8 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -51,7 +53,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.wufei.yiqi.core.Reminds
 import io.github.wufei.yiqi.core.TimelineDragMath
 import io.github.wufei.yiqi.db.Tasks
 import kotlinx.datetime.DatePeriod
@@ -78,8 +79,10 @@ fun CalendarScreen(
     var month by remember { mutableIntStateOf(today.month.number) }
     val selected = selectedDate
     var mode by remember { mutableIntStateOf(0) } // 0 月 1 周 2 日
-    val selectedDayColors = toySolid()
+    // 选中态统一归待办域天蓝：与底栏「待办」Tab、时间胶囊同色相，避免同屏两种蓝
+    val selectedDayColors = toyKindSolid(ToyKind.SKY)
     val todayColors = toyTint(ToyKind.SKY)
+    val skyTint = toyTint(ToyKind.SKY)
 
     val tasks = remember(dataVersion) { app.db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L } }
     val subCountsByTask = remember(dataVersion) {
@@ -89,7 +92,21 @@ fun CalendarScreen(
             .mapValues { (_, list) -> list.count { it.done != 0L } to list.size }
     }
     val byDay = remember(tasks) {
-        tasks.filter { it.due != null }.groupBy { Ui.local(it.due!!).date }
+        // 跨天任务在开始日与延续日都要出现（与桌面 tasksOverlapping 同口径）：
+        // end 恰好落在某日零点时该日不占（e-1 归到前一日）。
+        tasks.filter { it.due != null }.flatMap { t ->
+            val due = t.due!!
+            val startDay = Ui.local(due).date
+            val lastDay = t.end?.takeIf { it > 0L }?.let { Ui.local(it - 1).date }
+            if (lastDay == null || lastDay <= startDay) {
+                listOf(startDay to t)
+            } else {
+                generateSequence(startDay) { it.plus(DatePeriod(days = 1)) }
+                    .takeWhile { it <= lastDay }
+                    .map { it to t }
+                    .toList()
+            }
+        }.groupBy({ it.first }, { it.second })
     }
 
     fun commitTimelineReschedule(task: Tasks, day: LocalDate, newStartMin: Int, newEndMin: Int?) {
@@ -105,17 +122,18 @@ fun CalendarScreen(
         }
         if (newDue == task.due && newEnd == task.end) return
         val now = System.currentTimeMillis()
-        app.db.yiqi.transaction {
-            app.db.yiqi.tasksQueries.setTaskDue(newDue, newEnd, now, task._id)
-            if (Reminds.load(app.db, task._id).isEmpty()) {
-                Reminds.replace(app.db, task._id, listOf(0))
-            }
-        }
+        // 只改时间，不悄悄补提醒：用户在编辑器里明确选过「不提醒」的任务，
+        // 拖拽改时后依旧保持不提醒（既有提醒由 rescheduleAll 重排）。
+        app.db.yiqi.tasksQueries.setTaskDue(newDue, newEnd, now, task._id)
         Reminders.rescheduleAll(app)
         onBump()
     }
 
-    fun dotColor(t: Tasks) = if (t.done != 0L) Pal.priorityNone else Pal.priority(t.priority)
+    fun dotColor(t: Tasks) = when {
+        t.done != 0L -> Pal.priorityNone
+        t.priority == 0L -> Toy.skyLine
+        else -> Pal.priority(t.priority)
+    }
 
     Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 8.dp)) {
@@ -125,7 +143,7 @@ fun CalendarScreen(
                     1 -> onSelectedDateChange(selected.minus(DatePeriod(days = 7)))
                     else -> onSelectedDateChange(selected.minus(DatePeriod(days = 1)))
                 }
-            }) { Text("‹", fontSize = 20.sp) }
+            }) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "上一个月 / 前一周 / 前一天", Modifier.size(22.dp)) }
             Text(
                 when (mode) {
                     0 -> "$year 年 $month 月"
@@ -144,7 +162,7 @@ fun CalendarScreen(
                     1 -> onSelectedDateChange(selected.plus(DatePeriod(days = 7)))
                     else -> onSelectedDateChange(selected.plus(DatePeriod(days = 1)))
                 }
-            }) { Text("›", fontSize = 20.sp) }
+            }) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "下一个月 / 后一周 / 后一天", Modifier.size(22.dp)) }
             // 「今天」快捷回跳：不在今日或不在本月时出现，一键回到今天并选中
             val offToday = selected != today || (mode == 0 && (year != today.year || month != today.month.number))
             if (offToday) {
@@ -158,7 +176,8 @@ fun CalendarScreen(
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp)
                 .clip(RoundedCornerShape(50))
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), RoundedCornerShape(50))
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -335,7 +354,7 @@ fun CalendarScreen(
                                 .clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
                                 .background(
                                     if (missed) MaterialTheme.colorScheme.error
-                                    else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                    else skyTint.fill,
                                 )
                                 .padding(horizontal = 10.dp, vertical = 3.dp),
                         ) {
@@ -345,7 +364,7 @@ fun CalendarScreen(
                                 fontSize = 12.sp,
                                 fontWeight = if (missed) FontWeight.SemiBold else FontWeight.Medium,
                                 color = if (missed) MaterialTheme.colorScheme.onError
-                                else MaterialTheme.colorScheme.onPrimaryContainer,
+                                else skyTint.content,
                             )
                         }
                     }

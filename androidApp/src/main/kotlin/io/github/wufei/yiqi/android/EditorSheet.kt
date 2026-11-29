@@ -210,6 +210,8 @@ fun EditorSheet(
     var showPriority by remember { mutableStateOf(false) }
     var showReminders by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    // 新建时标题里带日期/优先级但没点「应用」：保存前先确认，避免解析结果被静默丢弃
+    var confirmParse by remember { mutableStateOf(false) }
     val titleFocus = remember { FocusRequester() }
     LaunchedEffect(taskId) {
         if (taskId == null) {
@@ -225,6 +227,40 @@ fun EditorSheet(
         if (clean.isNotEmpty()) {
             subs = subs + SubDraft(title = clean, done = false)
             newSubTitle = ""
+        }
+    }
+
+    fun performSave() {
+        val finalSubs = buildList {
+            subs.forEach { s ->
+                val t = s.title.trim()
+                if (t.isNotEmpty()) add(t to s.done)
+            }
+            val pending = newSubTitle.trim()
+            if (pending.isNotEmpty()) add(pending to false)
+        }
+        val outcome = runCatching {
+            saveTask(
+                app = app,
+                existing = existing,
+                title = title.trim(),
+                note = note.trim(),
+                priority = priority,
+                due = due,
+                end = end,
+                listId = listId,
+                reminders = reminders,
+                subs = finalSubs,
+            )
+            reschedule()
+        }
+        outcome.onSuccess {
+            saveError = null
+            onBump()
+            draft.clear()
+            onClose()
+        }.onFailure {
+            saveError = "保存失败，请重试"
         }
     }
 
@@ -262,7 +298,7 @@ fun EditorSheet(
                     )
                 }
                 // 右上角自然漂浮的小云朵，与标题同一视觉水平线
-                SheetPeekMascot()
+                SheetPeekMascot(kind = ToyKind.SKY)
             }
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 Surface(
@@ -575,37 +611,14 @@ fun EditorSheet(
                 ToySavePill(
                     enabled = title.isNotBlank(),
                     onClick = {
-                        val finalSubs = buildList {
-                            subs.forEach { s ->
-                                val t = s.title.trim()
-                                if (t.isNotEmpty()) add(t to s.done)
-                            }
-                            val pending = newSubTitle.trim()
-                            if (pending.isNotEmpty()) add(pending to false)
-                        }
-                        val effectiveReminders = reminders
-                        val outcome = runCatching {
-                            saveTask(
-                                app = app,
-                                existing = existing,
-                                title = title.trim(),
-                                note = note.trim(),
-                                priority = priority,
-                                due = due,
-                                end = end,
-                                listId = listId,
-                                reminders = effectiveReminders,
-                                subs = finalSubs,
-                            )
-                            reschedule()
-                        }
-                        outcome.onSuccess {
-                            saveError = null
-                            onBump()
-                            draft.clear()
-                            onClose()
-                        }.onFailure {
-                            saveError = "保存失败，请重试"
+                        // 标题里仍能解析出日期/优先级 = 识别条没被应用：先问一次再落库
+                        val quickParsed = if (existing == null && title.isNotBlank()) {
+                            QuickAdd.parse(title, System.currentTimeMillis(), Ui.zone)
+                        } else null
+                        if (quickParsed != null && (quickParsed.due > 0L || quickParsed.priority > 0) && quickParsed.title.isNotBlank()) {
+                            confirmParse = true
+                        } else {
+                            performSave()
                         }
                     },
                 )
@@ -637,6 +650,37 @@ fun EditorSheet(
                 }) { Text("删除", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } },
+        )
+    }
+
+    if (confirmParse) {
+        val quickParsed = if (title.isNotBlank()) QuickAdd.parse(title, System.currentTimeMillis(), Ui.zone) else null
+        AlertDialog(
+            onDismissRequest = { confirmParse = false },
+            title = { Text("应用识别结果？") },
+            text = {
+                Text(
+                    quickParsed?.let {
+                        "标题里识别到「${it.summary}」。应用并保存会把标题精简为「${it.title}」并设置对应日期与优先级；按原样保存则保留整句、日期不变。"
+                    } ?: "标题里识别到日期或优先级。"
+                )
+            },
+            confirmButton = {
+                Row {
+                    TextButton(onClick = { confirmParse = false; performSave() }) { Text("按原样保存") }
+                    TextButton(onClick = {
+                        quickParsed?.let { p ->
+                            title = p.title
+                            if (p.due > 0L) due = p.due
+                            if (p.end > 0L) end = p.end else if (p.due > 0L) end = null
+                            if (p.priority > 0) priority = p.priority.toLong()
+                        }
+                        confirmParse = false
+                        performSave()
+                    }) { Text("应用并保存", fontWeight = FontWeight.Bold) }
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirmParse = false }) { Text("取消") } },
         )
     }
 
@@ -683,6 +727,17 @@ fun EditorSheet(
                             Spacer(Modifier.width(6.dp))
                             Text(label, fontSize = 15.sp)
                         }
+                    }
+                    val nowMs = System.currentTimeMillis()
+                    val expiredLabels = options.filter { (m, _) -> m in reminders && due - m * 60_000L <= nowMs }
+                        .map { it.second }
+                    if (expiredLabels.isNotEmpty()) {
+                        Text(
+                            "「${expiredLabels.joinToString("、")}」的提醒时刻已过，保存后将不会响铃",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(top = 6.dp, start = 4.dp),
+                        )
                     }
                     Text(
                         "可多选；到达设定时刻前按所选偏移推送提醒",
@@ -963,13 +1018,13 @@ internal fun ToyDialogConfirm(text: String = "确定", enabled: Boolean = true, 
     }
 }
 
-/** 日期快捷胶囊：全圆角，选中态用饱满糖果蓝并轻微抬起。 */
+/** 日期快捷胶囊：全圆角，选中态用待办域的天蓝（与提醒胶囊同色相），轻微抬起。 */
 @Composable
 private fun DayPill(label: String, selected: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(50)
     val interaction = remember { MutableInteractionSource() }
     val lift by animateDpAsState(if (selected) 1.5.dp else 0.dp, label = "dayPillLift")
-    val solid = toySolid()
+    val solid = toyKindSolid(ToyKind.SKY)
     Box(
         modifier = Modifier
             .toyShadow(shape, lift)

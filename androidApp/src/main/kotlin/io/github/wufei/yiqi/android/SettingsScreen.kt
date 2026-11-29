@@ -36,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -313,12 +314,18 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                     Text("主题", fontSize = 16.sp)
                     Spacer(Modifier.weight(1f))
                     Text(themeName(app.prefs.getInt("theme_mode", 0)), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.width(6.dp))
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
                 }
                 HorizontalDivider(color = divColor)
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { showAccent = true }.padding(vertical = 15.dp)) {
                     Text("强调色", fontSize = 16.sp)
                     Spacer(Modifier.weight(1f))
+                    Box(Modifier.size(12.dp).clip(CircleShape).background(Pal.accent))
+                    Spacer(Modifier.width(8.dp))
                     Text(accentName(app.prefs.getInt("accent", 0)), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.width(6.dp))
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
                 }
                 HorizontalDivider(color = divColor)
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
@@ -350,7 +357,6 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                 val advancedSummary = buildList {
                     add(if (alarmStrong) "强提醒开" else "强提醒关")
                     add(if (keepAliveEnabled) "后台守护开" else "后台守护关")
-                    if (pendingPermissionCount > 0) add("$pendingPermissionCount 项权限待处理")
                 }.joinToString(" · ")
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -365,6 +371,23 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.outline,
                         )
+                        // 权限待处理用暖橙琥珀小徽章单独一行，不挤占副标题导致换行零散
+                        if (pendingPermissionCount > 0) {
+                            Spacer(Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Pal.priorityMid.copy(alpha = if (dark) 0.26f else 0.16f))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    "$pendingPermissionCount 项权限待处理",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Pal.priorityInk(2, dark),
+                                )
+                            }
+                        }
                     }
                     Spacer(Modifier.width(12.dp))
                     Icon(
@@ -639,6 +662,8 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                             app.db.yiqi.notesQueries.selectAllNotes().executeAsList().count { it.deleted != 0L }
                     }
                     Text("$trashCount 项", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.width(6.dp))
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
                 }
                 HorizontalDivider(color = divColor)
                 Row(
@@ -770,11 +795,14 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
 
             SettingsSectionTitle("关于")
             SettingsGroupCard {
-                Text(
-                    "关于意栖",
-                    fontSize = 16.sp,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth().clickable { showAbout = true }.padding(vertical = 15.dp),
-                )
+                ) {
+                    Text("关于意栖", fontSize = 16.sp)
+                    Spacer(Modifier.weight(1f))
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
+                }
             }
 
             Spacer(Modifier.height(24.dp))

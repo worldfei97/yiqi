@@ -41,6 +41,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -116,7 +117,6 @@ import io.github.wufei.yiqi.db.Attachments
 import io.github.wufei.yiqi.db.Notes
 import io.github.wufei.yiqi.notes.Markdown
 import io.github.wufei.yiqi.notes.NoteUtils
-import androidx.compose.ui.text.style.TextAlign
 import io.github.wufei.yiqi.notes.MarkdownBody
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -516,7 +516,7 @@ fun NoteEditorSheet(
                 Box(Modifier.weight(1f)) {
                     EditorHeading(if (existing == null) "新建记事" else "编辑记事")
                 }
-                SheetPeekMascot()
+                SheetPeekMascot(kind = ToyKind.CORAL)
             }
             if (restored != null) Text(
                 "已恢复上次草稿", style = MaterialTheme.typography.bodySmall,
@@ -688,25 +688,33 @@ fun NoteEditorSheet(
                     }
                 }
                 Spacer(Modifier.height(4.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                        .clickable { showListPick = true }
-                        .padding(vertical = 12.dp, horizontal = 2.dp),
+                // 清单行放进低层圆角卡片（同待办/习惯编辑器）；「小房子 + 清单名 + 矢量箭头」整体右对齐
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = Pal.softCardBorder(MaterialTheme.colorScheme),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("清单", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.width(8.dp))
-                    Icon(
-                        listIcon(selectedList?.icon ?: 0L), null, Modifier.size(16.dp),
-                        tint = selectedList?.let { Pal.paint(Color(it.color.toInt()), dark) } ?: MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        listName, fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.End, modifier = Modifier.weight(1f),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text("›", fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                            .clickable { showListPick = true }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                    ) {
+                        Text("清单", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.weight(1f))
+                        Icon(
+                            listIcon(selectedList?.icon ?: 0L), null, Modifier.size(16.dp),
+                            tint = selectedList?.let { Pal.paint(Color(it.color.toInt()), dark) } ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            listName, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "选择清单", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {

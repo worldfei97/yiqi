@@ -22,15 +22,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,8 +45,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -115,28 +116,67 @@ fun GlobalSearchDialog(
                     IconButton(onClick = onClose) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "关闭搜索")
                     }
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        modifier = Modifier.weight(1f).focusRequester(focus),
+                    // 无边框暖纸输入条：与各编辑器输入体验一致，不再出现聚焦亮蓝硬描边
+                    Surface(
                         shape = RoundedCornerShape(24.dp),
-                        placeholder = { Text("全局搜索想法、待办、习惯、记事…", fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        singleLine = true,
-                        leadingIcon = { Icon(Icons.Filled.Search, null, Modifier.size(18.dp)) },
-                        trailingIcon = {
+                        color = if (dark) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f) else Toy.inputFill,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp),
+                        ) {
+                            Icon(
+                                Icons.Filled.Search, null, Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            BasicTextField(
+                                value = query,
+                                onValueChange = { query = it },
+                                modifier = Modifier.weight(1f).focusRequester(focus),
+                                textStyle = TextStyle(
+                                    fontSize = 15.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                ),
+                                singleLine = true,
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                decorationBox = { inner ->
+                                    Box(Modifier.padding(vertical = 13.dp)) {
+                                        if (query.isEmpty()) {
+                                            Text(
+                                                "全局搜索想法、待办、习惯、记事…",
+                                                fontSize = 14.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                            )
+                                        }
+                                        inner()
+                                    }
+                                },
+                            )
                             if (query.isNotEmpty()) {
                                 IconButton(onClick = { query = "" }) {
                                     Icon(Icons.Filled.Close, "清空", Modifier.size(18.dp))
                                 }
                             }
-                        },
-                    )
+                        }
+                    }
                 }
 
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 ) {
+                    // 全圆角糖果胶囊 + 四域糖果色（想法黄 / 待办蓝 / 习惯绿 / 记事珊瑚；全部用淡紫）
+                    val scopeCandy = listOf(
+                        Toy.lavender to Toy.lavenderDeep,
+                        Toy.sunny to Toy.sunnyDeep,
+                        Toy.sky to Toy.macaronBlueDeep,
+                        Toy.mint to Toy.macaronMintDeep,
+                        Toy.coral to Toy.macaronCoralDeep,
+                    )
                     listOf(
                         0 to "全部",
                         1 to "想法${if (result.ideas.isNotEmpty()) " ${result.ideas.size}" else ""}",
@@ -144,10 +184,13 @@ fun GlobalSearchDialog(
                         3 to "习惯${if (result.habits.isNotEmpty()) " ${result.habits.size}" else ""}",
                         4 to "记事${if (result.notes.isNotEmpty()) " ${result.notes.size}" else ""}",
                     ).forEach { (idx, label) ->
-                        FilterChip(
+                        val (fill, ink) = scopeCandy[idx]
+                        ToyChoicePill(
+                            label = label,
                             selected = scopeFilter == idx,
                             onClick = { scopeFilter = idx },
-                            label = { Text(label, fontSize = 12.5.sp) },
+                            selectedFill = fill,
+                            selectedText = ink,
                         )
                     }
                 }

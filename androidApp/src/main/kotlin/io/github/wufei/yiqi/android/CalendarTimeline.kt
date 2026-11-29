@@ -62,7 +62,7 @@ import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.number
 import kotlinx.datetime.plus
 
-/** 时间轴块：原始起止分钟 + 视觉块起止分钟 + 重叠簇内贪心分列。 */
+/** 时间轴块：原始起止分钟 + 视觉块起止分钟 + 重叠簇内贪心分列；fromPrev 标记跨天延续块。 */
 private data class TBlock(
     val task: Tasks,
     val origStart: Int,
@@ -71,6 +71,7 @@ private data class TBlock(
     val end: Int,
     val lane: Int,
     val lanes: Int,
+    val fromPrev: Boolean = false,
 )
 
 private fun minOfDay(millis: Long): Int {
@@ -81,16 +82,18 @@ private fun minOfDay(millis: Long): Int {
 private const val DAY_MINUTES = TimelineDragMath.DAY_MINUTES
 private const val MIN_BLOCK_MINUTES = 48
 
-private fun layoutBlocks(tasks: List<Tasks>): List<TBlock> {
-    data class Raw(val task: Tasks, val origStart: Int, val origEnd: Int?, val visualEnd: Int)
+private fun layoutBlocks(tasks: List<Tasks>, day: LocalDate): List<TBlock> {
+    data class Raw(val task: Tasks, val origStart: Int, val origEnd: Int?, val visualEnd: Int, val fromPrev: Boolean)
+    val dayStart = day.atStartOfDayIn(Ui.zone).toEpochMilliseconds()
+    val nextDay = day.plus(DatePeriod(days = 1)).atStartOfDayIn(Ui.zone).toEpochMilliseconds()
     val items = tasks.mapNotNull { task ->
         val due = task.due ?: return@mapNotNull null
-        val local = Ui.local(due)
-        val minute = local.hour * 60 + local.minute
-        val nextDay = local.date.plus(DatePeriod(days = 1)).atStartOfDayIn(Ui.zone).toEpochMilliseconds()
+        // 跨天延续日：块从 00:00 起；原开始时刻属于之前的日期，不参与当日定位
+        val fromPrev = due < dayStart
+        val minute = if (fromPrev) 0 else minOfDay(due)
         val endMinute = task.end?.takeIf { it > 0L }?.let { if (it >= nextDay) DAY_MINUTES else minOfDay(it) }
         val visualEnd = maxOf(endMinute ?: minute, minute + MIN_BLOCK_MINUTES)
-        Raw(task, minute, endMinute, visualEnd)
+        Raw(task, minute, endMinute, visualEnd, fromPrev)
     }.sortedBy { it.origStart }
     val out = mutableListOf<TBlock>()
     var i = 0
@@ -111,7 +114,7 @@ private fun layoutBlocks(tasks: List<Tasks>): List<TBlock> {
         }
         val lanes = laneEnds.size
         cluster.forEachIndexed { k, raw ->
-            out.add(TBlock(raw.task, raw.origStart, raw.origEnd, raw.origStart, raw.visualEnd, assigned[k], lanes))
+            out.add(TBlock(raw.task, raw.origStart, raw.origEnd, raw.origStart, raw.visualEnd, assigned[k], lanes, raw.fromPrev))
         }
         i = j + 1
     }
@@ -132,8 +135,13 @@ private fun Timeline(
 ) {
     val scroll = rememberScrollState()
     val pxPerMin = with(LocalDensity.current) { timelineHourHeight.toPx() } / 60f
-    val earliest = tasksByDate.minOfOrNull { tasks -> tasks.minOfOrNull { minOfDay(it.due!!) } ?: DAY_MINUTES }
-        ?.takeIf { it < DAY_MINUTES }
+    val earliest = days.zip(tasksByDate).mapNotNull { (day, tasks) ->
+        val dayStart = day.atStartOfDayIn(Ui.zone).toEpochMilliseconds()
+        tasks.minOfOrNull { t ->
+            val due = t.due ?: return@minOfOrNull DAY_MINUTES
+            if (due < dayStart) 0 else minOfDay(due)
+        }?.takeIf { it < DAY_MINUTES }
+    }.minOrNull()
     // 仅在切换日期范围时自动滚到首个任务，避免拖拽改时后视图跳回
     LaunchedEffect(days, pxPerMin) {
         val first = earliest ?: 9 * 60
@@ -141,8 +149,9 @@ private fun Timeline(
     }
     val singleDay = tasksByDate.size == 1
     val scheme = MaterialTheme.colorScheme
-    val gridLine = scheme.outlineVariant.copy(alpha = 0.30f)
-    val gridVertical = scheme.outlineVariant.copy(alpha = 0.18f)
+    // 浅色奶油底上小时分隔线需更高不透明度才能看清（原先 0.30/0.18 几乎隐形）
+    val gridLine = scheme.outlineVariant.copy(alpha = 0.60f)
+    val gridVertical = scheme.outlineVariant.copy(alpha = 0.35f)
     val today = Ui.local(System.currentTimeMillis()).date
     var nowMinute by remember { mutableIntStateOf(minOfDay(System.currentTimeMillis())) }
     LaunchedEffect(Unit) {
@@ -174,7 +183,7 @@ private fun Timeline(
                     )
                 }
             }
-            Row(Modifier.weight(1f).fillMaxHeight().padding(end = 4.dp)) {
+            Row(Modifier.weight(1f).fillMaxHeight().padding(end = 10.dp)) {
                 tasksByDate.forEachIndexed { colIdx, tasks ->
                     val day = days.getOrElse(colIdx) { Ui.local(System.currentTimeMillis()).date }
                     BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
@@ -187,7 +196,7 @@ private fun Timeline(
                                     .background(scheme.error.copy(alpha = 0.75f), RoundedCornerShape(1.dp)),
                             )
                         }
-                        val blocks = remember(tasks) { layoutBlocks(tasks) }
+                        val blocks = remember(tasks, day) { layoutBlocks(tasks, day) }
                         val laneWidth = maxWidth
                         blocks.forEach { block ->
                             val width = laneWidth / block.lanes
@@ -253,7 +262,12 @@ private fun TimelineCard(
     val displayVisualEnd = maxOf(previewRange.endMinute ?: displayStart, displayStart + MIN_BLOCK_MINUTES)
     val displayHeight = timelineHourHeight * ((displayVisualEnd - displayStart) / 60f)
 
-    val priorityColor = Pal.priority(task.priority)
+    // 未完成的普通任务用待办天蓝（暖纸底上的中性灰像已完成），中性灰只留给已完成块
+    val priorityColor = when {
+        task.done != 0L -> Pal.priorityNone
+        task.priority == 0L -> Toy.skyLine
+        else -> Pal.priority(task.priority)
+    }
     val deadline = task.end?.takeIf { it > 0L } ?: task.due ?: 0L
     val missed = task.done == 0L && deadline > 0L && deadline < System.currentTimeMillis()
     val fill = priorityColor.copy(alpha = if (isDragging) 0.48f else if (task.done != 0L) 0.14f else if (singleDay) 0.28f else 0.38f)
@@ -279,7 +293,8 @@ private fun TimelineCard(
                 shape = shape,
             )
             .semantics { contentDescription = "$timeLabel ${task.title}" }
-            .then(if (singleDay) Modifier.pointerInput(task._id, task.due, task.end, day, pxPerMin) {
+            // 跨天延续块禁用整体拖动：它的 due 属于之前日期，拖拽会把开始时间改写成今日 0 点
+            .then(if (singleDay && !block.fromPrev) Modifier.pointerInput(task._id, task.due, task.end, day, pxPerMin) {
                 detectVerticalDragGestures(
                     onDragStart = {
                         moveDragging = true
@@ -362,7 +377,7 @@ private fun TimelineCard(
             )
         }
 
-        if (singleDay) {
+        if (singleDay && !block.fromPrev) {
             // 仅日视图显示底边拖拽手柄：按 15 分钟步进调整结束时间（最短 15 分钟，最晚 24:00）
             Box(
                 modifier = Modifier
@@ -432,15 +447,17 @@ fun WeekView(
 ) {
     val days = remember(weekStart) { (0..6).map { weekStart.plus(DatePeriod(days = it)) } }
     val today = Ui.local(System.currentTimeMillis()).date
-    val activeTint = toySolid()
+    val activeTint = toyKindSolid(ToyKind.SKY)
     val emptyShape = RoundedCornerShape(18.dp)
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().padding(start = timeGutter, end = 4.dp)) {
+        // 表头右侧留出内边距，末列（周日）的选中胶囊不再顶死屏幕右缘；列头之间补小间距
+        Row(Modifier.fillMaxWidth().padding(start = timeGutter, end = 10.dp)) {
             days.forEach { d ->
                 val scheme = MaterialTheme.colorScheme
                 val active = d == today
                 Column(
-                    Modifier.weight(1f).heightIn(min = 46.dp).clip(RoundedCornerShape(50))
+                    Modifier.weight(1f).padding(horizontal = 1.dp).heightIn(min = 46.dp)
+                        .clip(RoundedCornerShape(50))
                         .background(if (active) activeTint.fill else Color.Transparent)
                         .clickable { onSelectDay(d) }.padding(horizontal = 4.dp, vertical = 5.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -470,7 +487,14 @@ fun WeekView(
                     modifier = Modifier.align(Alignment.Center)
                         .toyShadow(emptyShape, 2.dp)
                         .clip(emptyShape)
-                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
+                        // 不透明混色替代 0.92 半透明底：避免 toyShadow 穿透产生接缝
+                        .background(
+                            Toy.blend(
+                                MaterialTheme.colorScheme.surface,
+                                MaterialTheme.colorScheme.background,
+                                0.92f,
+                            ),
+                        )
                         .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f), emptyShape)
                         .padding(horizontal = 20.dp, vertical = 14.dp),
                 ) {
@@ -515,7 +539,14 @@ fun DayView(
                     modifier = Modifier.align(Alignment.Center)
                         .toyShadow(emptyShape, 2.dp)
                         .clip(emptyShape)
-                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
+                        // 不透明混色替代 0.92 半透明底：避免 toyShadow 穿透产生接缝
+                        .background(
+                            Toy.blend(
+                                MaterialTheme.colorScheme.surface,
+                                MaterialTheme.colorScheme.background,
+                                0.92f,
+                            ),
+                        )
                         .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f), emptyShape)
                         .padding(horizontal = 20.dp, vertical = 14.dp),
                 ) {

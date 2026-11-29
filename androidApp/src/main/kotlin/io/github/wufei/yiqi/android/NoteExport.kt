@@ -3,10 +3,13 @@ package io.github.wufei.yiqi.android
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -30,6 +33,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.github.wufei.yiqi.notes.NoteUtils
 import java.io.File
@@ -43,6 +47,23 @@ internal fun NoteExportDialog(
 ) {
     val context = LocalContext.current
     val fileName = NoteUtils.sanitizeExportFileName(title)
+    // API 26-28 直写公共 Downloads 需要运行时存储权限；拒绝时明确提示而不是让写入静默失败
+    val storagePermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            saveNoteMarkdownToDownloads(context, title, body)
+        } else {
+            Toast.makeText(context, "未授予存储权限，无法保存到下载目录", Toast.LENGTH_SHORT).show()
+        }
+    }
+    fun saveToDownloads() {
+        val legacyGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(context, android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q || legacyGranted) {
+            saveNoteMarkdownToDownloads(context, title, body)
+        } else {
+            storagePermissionLauncher.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("导出 Markdown") },
@@ -74,7 +95,7 @@ internal fun NoteExportDialog(
                         .clip(RoundedCornerShape(10.dp))
                         .clickable {
                             onDismiss()
-                            saveNoteMarkdownToDownloads(context, title, body)
+                            saveToDownloads()
                         }
                         .padding(horizontal = 8.dp, vertical = 12.dp),
                 ) {

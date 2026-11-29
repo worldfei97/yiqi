@@ -1,5 +1,6 @@
 package io.github.wufei.yiqi.android
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -86,7 +87,8 @@ fun HabitEditorSheet(
     onBump: () -> Unit,
     onClose: () -> Unit,
 ) {
-    val app = LocalContext.current.app
+    val context = LocalContext.current
+    val app = context.app
     val existing = remember(habitId, dataVersion) {
         habitId?.let { app.db.yiqi.habitsQueries.selectHabitById(it).executeAsOneOrNull() }
     }
@@ -187,7 +189,7 @@ fun HabitEditorSheet(
                         },
                     )
                 }
-                SheetPeekMascot()
+                SheetPeekMascot(kind = ToyKind.MINT)
             }
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 // 名称：无边框奶蓝填充，去掉表单框线压字感
@@ -249,7 +251,14 @@ fun HabitEditorSheet(
                                 .size(54.dp)
                                 .toyShadow(badgeShape, 3.dp)
                                 .clip(badgeShape)
-                                .background(Pal.paint(color, dark).copy(alpha = if (dark) 0.22f else 0.16f)),
+                                // 不透明混色替代半透明填充：toyShadow 不再透过底色发灰
+                                .background(
+                                    Toy.blend(
+                                        Pal.paint(color, dark),
+                                        MaterialTheme.colorScheme.surfaceContainerLow,
+                                        if (dark) 0.22f else 0.16f,
+                                    ),
+                                ),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(listIcon(icon), null, Modifier.size(32.dp), tint = Pal.paint(color, dark))
@@ -514,8 +523,12 @@ fun HabitEditorSheet(
                         val colorLong = color.toArgb().toLong()
                         val remindLong = remindMinutes?.toLong()
                         val startYmd = existing?.start_date ?: HabitMath.toYmd(today).toLong()
+                        // 想法转习惯成功后的轻提示；带附件时提示附件已移除，与转待办路径对称
+                        var convertedToast: String? = null
                         when {
                             sourceIdeaId != null -> {
+                                val hadAttachments = app.db.yiqi.attachmentsQueries.selectForIdea(sourceIdeaId)
+                                    .executeAsList().isNotEmpty()
                                 IdeaActions.convertIdeaToHabit(
                                     db = app.db,
                                     ideaId = sourceIdeaId,
@@ -532,6 +545,7 @@ fun HabitEditorSheet(
                                     startDate = startYmd,
                                     nowMillis = now,
                                 )
+                                convertedToast = "已转为习惯" + if (hadAttachments) " · 附件已移除" else ""
                             }
                             existing == null -> {
                                 app.db.yiqi.habitsQueries.insertHabit(
@@ -578,6 +592,9 @@ fun HabitEditorSheet(
                             }
                         }
                         Reminders.rescheduleAll(app)
+                        convertedToast?.let {
+                            Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
+                        }
                         onBump()
                         onClose()
                     },
@@ -663,12 +680,12 @@ fun HabitEditorSheet(
     }
 }
 
-/** 全圆角糖果胶囊：单日目标单位 / 自定义单位等点选项。 */
+/** 全圆角糖果胶囊：单日目标单位 / 自定义单位等点选项，域色与上方周期胶囊同归薄荷绿。 */
 @Composable
 private fun HabitPill(label: String, selected: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(50)
     val interaction = remember { MutableInteractionSource() }
-    val solid = toySolid()
+    val solid = toyKindSolid(ToyKind.MINT)
     Box(
         modifier = Modifier
             .bouncyPress(interaction, pressedScale = 0.92f)
@@ -714,11 +731,11 @@ private fun HabitToolPill(
     }
 }
 
-/** 圆润加粗的 − / + 步进按钮。 */
+/** 圆润加粗的 − / + 步进按钮：薄荷绿与单位胶囊同色；禁用态补描边并提高文字对比。 */
 @Composable
 private fun StepRoundButton(symbol: String, enabled: Boolean = true, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
-    val tint = toySolid()
+    val tint = toyKindSolid(ToyKind.MINT)
     Box(
         modifier = Modifier
             .size(32.dp)
@@ -727,7 +744,11 @@ private fun StepRoundButton(symbol: String, enabled: Boolean = true, onClick: ()
             .background(
                 if (enabled) tint.fill else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
             )
-            .then(if (enabled) Modifier.border(1.dp, tint.border, RoundedCornerShape(50)) else Modifier)
+            .border(
+                1.dp,
+                if (enabled) tint.border else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.9f),
+                RoundedCornerShape(50),
+            )
             .clickable(
                 enabled = enabled,
                 interactionSource = interaction,
@@ -740,7 +761,7 @@ private fun StepRoundButton(symbol: String, enabled: Boolean = true, onClick: ()
             symbol,
             fontSize = 19.sp,
             fontWeight = FontWeight.Bold,
-            color = if (enabled) tint.content else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+            color = if (enabled) tint.content else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
         )
     }
 }
