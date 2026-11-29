@@ -49,6 +49,20 @@ object Pal {
         else -> priorityNone
     }
 
+    /** 优先级标签文字色：浅色下用同色系深墨，深色下提亮，保证小字号也能读清。 */
+    fun priorityInk(p: Long, dark: Boolean): Color = when (p) {
+        2L -> if (dark) Color(0xFFFFB021) else Color(0xFF8A5300)
+        3L -> if (dark) Color(0xFFFF8585) else Color(0xFFB0241E)
+        else -> if (dark) Color(0xFFA7AEBA) else Color(0xFF6B6152)
+    }
+
+    /** 优先级标签底：同色低透明度，作为「色相 + 文字」双通道里的色相通道。 */
+    fun priorityTint(p: Long, dark: Boolean): Color = when (p) {
+        2L -> (if (dark) Color(0xFFFFB021) else priorityMid).copy(alpha = if (dark) 0.22f else 0.15f)
+        3L -> (if (dark) Color(0xFFFF6B6B) else priorityHigh).copy(alpha = if (dark) 0.26f else 0.14f)
+        else -> Color.Transparent
+    }
+
     /** 任务勾选圆环色：深色下无优先级用柔和灰，避免过亮刺眼。 */
     fun priorityRing(p: Long, dark: Boolean): Color = when (p) {
         2L -> priorityMid
@@ -84,6 +98,9 @@ object Pal {
             outline = Color(0xFF88909E),
             outlineVariant = Color(0xFF2C313C),
             error = Color(0xFFFF6B6B),
+            onError = Color(0xFF2B0A0A),
+            errorContainer = Color(0xFF4A1D1C),
+            onErrorContainer = Color(0xFFFFD9D5),
         )
     } else {
         // 奶油暖白纸面：替换原先偏冷的系统灰底，配暖灰墨色与铅笔描边。
@@ -120,6 +137,9 @@ object Pal {
             outline = Color(0xFF8B8172),
             outlineVariant = Toy.line,
             error = danger,
+            onError = Color.White,
+            errorContainer = Color(0xFFFFDAD5),
+            onErrorContainer = Color(0xFF7A1A12),
         )
     }
 

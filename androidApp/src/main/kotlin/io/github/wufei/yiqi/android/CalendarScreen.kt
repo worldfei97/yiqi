@@ -218,6 +218,7 @@ fun CalendarScreen(
                                 val isSelected = day == selected
                                 val isToday = day == today
                                 val dayTasks = byDay[day].orEmpty().filter { it.done == 0L }
+                                    .sortedWith(compareByDescending<Tasks> { it.priority }.thenBy { it.due!! })
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.Top,
@@ -260,7 +261,7 @@ fun CalendarScreen(
                                     Spacer(Modifier.height(3.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
                                         dayTasks.take(3).forEach { t ->
-                                            Box(Modifier.size(5.dp).background(dotColor(t), CircleShape))
+                                            Box(Modifier.size(6.dp).background(dotColor(t), CircleShape))
                                         }
                                         if (dayTasks.size > 3) Text("+${dayTasks.size - 3}", fontSize = 10.sp, color = MaterialTheme.colorScheme.outline)
                                     }
@@ -321,17 +322,30 @@ fun CalendarScreen(
                             }
                         }
                         Spacer(Modifier.width(8.dp))
+                        val deadline = t.end?.takeIf { it > 0L } ?: t.due!!
+                        val missed = deadline < System.currentTimeMillis()
+                        val dueDate = Ui.local(t.due!!).date
+                        val missedPrefix = when {
+                            !missed -> ""
+                            dueDate < today -> "逾期 · "
+                            else -> "已过 · "
+                        }
                         Box(
                             modifier = Modifier
                                 .clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
-                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f))
+                                .background(
+                                    if (missed) MaterialTheme.colorScheme.error
+                                    else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                )
                                 .padding(horizontal = 10.dp, vertical = 3.dp),
                         ) {
                             Text(
-                                Ui.time(t.due!!) + (t.end?.takeIf { it > 0L }?.let { " – " + Ui.time(it) } ?: ""),
+                                missedPrefix +
+                                    Ui.time(t.due!!) + (t.end?.takeIf { it > 0L }?.let { " – " + Ui.time(it) } ?: ""),
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                fontWeight = if (missed) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (missed) MaterialTheme.colorScheme.onError
+                                else MaterialTheme.colorScheme.onPrimaryContainer,
                             )
                         }
                     }

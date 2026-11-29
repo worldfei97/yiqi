@@ -376,7 +376,7 @@ fun EditorSheet(
                         },
                         active = priority > 0L,
                         icon = Icons.Filled.Star,
-                        iconTint = if (priority > 0L) Pal.priority(priority) else null,
+                        iconTint = if (priority > 0L) Pal.priorityInk(priority, dark) else null,
                         onClick = { showPriority = true },
                     )
                     EditorToolPill(
@@ -810,9 +810,13 @@ fun EditorSheet(
                                 .padding(vertical = 10.dp),
                         ) {
                             RadioButton(v == priority, onClick = { priority = v; showPriority = false })
-                            Box(Modifier.size(12.dp).background(Pal.priority(v), CircleShape))
+                            Box(Modifier.size(14.dp).background(Pal.priority(v), CircleShape))
                             Spacer(Modifier.width(8.dp))
-                            Text(name)
+                            Text(
+                                name,
+                                color = if (v == 0L) MaterialTheme.colorScheme.onSurface else Pal.priorityInk(v, dark),
+                                fontWeight = if (v == priority) FontWeight.SemiBold else FontWeight.Normal,
+                            )
                         }
                     }
                 }

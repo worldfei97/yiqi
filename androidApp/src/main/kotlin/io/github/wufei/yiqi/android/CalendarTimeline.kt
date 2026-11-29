@@ -17,8 +17,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
@@ -252,6 +254,8 @@ private fun TimelineCard(
     val displayHeight = timelineHourHeight * ((displayVisualEnd - displayStart) / 60f)
 
     val priorityColor = Pal.priority(task.priority)
+    val deadline = task.end?.takeIf { it > 0L } ?: task.due ?: 0L
+    val missed = task.done == 0L && deadline > 0L && deadline < System.currentTimeMillis()
     val fill = priorityColor.copy(alpha = if (isDragging) 0.48f else if (task.done != 0L) 0.14f else if (singleDay) 0.28f else 0.38f)
         .compositeOver(scheme.surface)
     val edge = priorityColor.copy(alpha = if (task.done != 0L) 0.5f else 1f)
@@ -313,7 +317,12 @@ private fun TimelineCard(
     ) {
         Box(Modifier.width(if (singleDay) 3.dp else 2.dp).fillMaxHeight().background(edge))
         Column(
-            modifier = Modifier.align(Alignment.TopStart).padding(start = if (large) 8.dp else 4.dp, end = 3.dp, top = 3.dp, bottom = 10.dp),
+            modifier = Modifier.align(Alignment.TopStart).padding(
+                start = if (large) 8.dp else 4.dp,
+                end = if (missed && !singleDay) 9.dp else 3.dp,
+                top = 3.dp,
+                bottom = 10.dp,
+            ),
             verticalArrangement = Arrangement.spacedBy(1.dp),
         ) {
             Text(
@@ -324,7 +333,7 @@ private fun TimelineCard(
                 lineHeight = if (large) 16.sp else 12.sp,
             )
             if (large || isDragging) {
-                val metaText = if (large && subProgress != null && subProgress.second > 0) {
+                val metaText = (if (missed) "已过 · " else "") + if (large && subProgress != null && subProgress.second > 0) {
                     "$timeLabel · 子任务 ${subProgress.first}/${subProgress.second}"
                 } else {
                     timeLabel
@@ -333,12 +342,24 @@ private fun TimelineCard(
                     metaText,
                     fontSize = if (large) 11.sp else 9.5.sp,
                     lineHeight = 13.sp,
-                    fontWeight = if (isDragging) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (isDragging) scheme.primary else scheme.onSurfaceVariant,
+                    fontWeight = if (isDragging || missed) FontWeight.SemiBold else FontWeight.Normal,
+                    color = when {
+                        isDragging -> scheme.primary
+                        missed -> scheme.error
+                        else -> scheme.onSurfaceVariant
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+
+        // 周/日视图的窄块没有时间副行：未完成且已过截止时间的块右上角点一颗红点。
+        if (missed && !singleDay) {
+            Box(
+                Modifier.align(Alignment.TopEnd).padding(top = 3.dp, end = 3.dp).size(5.dp)
+                    .background(scheme.error, CircleShape),
+            )
         }
 
         if (singleDay) {

@@ -1,6 +1,7 @@
 package io.github.wufei.yiqi.android
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -69,6 +70,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.text.font.FontWeight
@@ -245,9 +247,24 @@ fun TasksScreen(
                             modifier = Modifier.fillMaxWidth().clickable { manualCollapsed = manualCollapsed + (key to !collapsed) }
                                 .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
                         ) {
-                            Text(name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = if (name == "逾期") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                            Spacer(Modifier.width(6.dp))
-                            Text("${rows.size}", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = if (name == "逾期") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (name == "逾期") {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = if (dark) 0.6f else 0.9f))
+                                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                                ) {
+                                    Box(Modifier.size(6.dp).background(MaterialTheme.colorScheme.error, CircleShape))
+                                    Text("逾期", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error)
+                                    Text("${rows.size}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.error)
+                                }
+                            } else {
+                                Text(name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Spacer(Modifier.width(6.dp))
+                                Text("${rows.size}", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                             Spacer(Modifier.weight(1f))
                             Text(if (collapsed) "▸" else "▾", fontSize = 14.sp, color = MaterialTheme.colorScheme.outline)
                         }
@@ -368,10 +385,24 @@ private fun TaskRow(
         },
     ) {
         val taskCardShape = RoundedCornerShape(18.dp)
+        val cardSurface = MaterialTheme.colorScheme.surface
+        val highPriority = !done && t.priority == 3L
+        val midPriority = !done && t.priority == 2L
+        // 高优先级：整张卡加一层极淡红底 + 红色描边，远看就能从一列白卡里分辨出来。
+        val cardColor = if (highPriority) {
+            Pal.priorityHigh.copy(alpha = if (dark) 0.08f else 0.05f).compositeOver(cardSurface)
+        } else {
+            cardSurface
+        }
+        val cardBorder = when {
+            highPriority -> BorderStroke(1.2.dp, Pal.priorityHigh.copy(alpha = if (dark) 0.6f else 0.45f))
+            midPriority -> BorderStroke(1.dp, Pal.priorityMid.copy(alpha = if (dark) 0.5f else 0.35f))
+            else -> Pal.softCardBorder(MaterialTheme.colorScheme)
+        }
         androidx.compose.material3.Surface(
             shape = taskCardShape,
-            color = MaterialTheme.colorScheme.surface,
-            border = Pal.softCardBorder(MaterialTheme.colorScheme),
+            color = cardColor,
+            border = cardBorder,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
                 .toyShadow(taskCardShape, 2.dp)
                 .dissolvable("task-${t._id}"),
@@ -400,7 +431,16 @@ private fun TaskRow(
                         Box(
                             Modifier.size(22.dp)
                                 .background(if (done) MaterialTheme.colorScheme.primary else Color.Transparent, CircleShape)
-                                .border(if (t.priority == 3L && !done) 2.5.dp else 1.8.dp, ring, CircleShape),
+                                .border(
+                                    width = when {
+                                        done -> 1.8.dp
+                                        t.priority == 3L -> 3.dp
+                                        t.priority == 2L -> 2.3.dp
+                                        else -> 1.8.dp
+                                    },
+                                    color = ring,
+                                    shape = CircleShape,
+                                ),
                             contentAlignment = Alignment.Center,
                         ) {
                             if (done) Icon(Icons.Filled.Check, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onPrimary)
@@ -411,23 +451,54 @@ private fun TaskRow(
                 Column(Modifier.weight(1f)) {
                     Text(
                         t.title, style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = if (done) FontWeight.Normal else FontWeight.Medium,
+                        fontWeight = when {
+                            done -> FontWeight.Normal
+                            t.priority == 3L -> FontWeight.SemiBold
+                            else -> FontWeight.Medium
+                        },
                         textDecoration = if (done) TextDecoration.LineThrough else null,
                         color = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                     )
                     val hasDuePill = t.due != null && !done
+                    val hasPriorityTag = !done && t.priority >= 2L
                     val hasSubPill = subProgress != null && subProgress.second > 0
-                    if (hasDuePill || hasSubPill) {
+                    if (hasDuePill || hasPriorityTag || hasSubPill) {
                         FlowRow(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.padding(top = 6.dp),
                         ) {
+                            if (hasPriorityTag) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Pal.priorityTint(t.priority, dark))
+                                        .padding(horizontal = 9.dp, vertical = 3.dp),
+                                ) {
+                                    Text(
+                                        if (t.priority == 3L) "高优先级" else "中优先级",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Pal.priorityInk(t.priority, dark),
+                                    )
+                                }
+                            }
                             if (hasDuePill) {
-                                val overdue = t.due!! < System.currentTimeMillis()
-                                val pillBg = if (overdue) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                                val due = t.due!!
+                                val now = System.currentTimeMillis()
+                                // 逾期看截止时间：有结束时间就按 end，和 TaskGrouper 同一口径。
+                                val deadline = t.end?.takeIf { it > 0L } ?: due
+                                val missed = deadline < now
+                                val missedBeforeToday = missed &&
+                                    deadline < Ui.local(now).date.atStartOfDayIn(Ui.zone).toEpochMilliseconds()
+                                val label = when {
+                                    missedBeforeToday -> "逾期 · "
+                                    missed -> "已过 · "
+                                    else -> ""
+                                } + Ui.dueTag(due) + (t.end?.takeIf { it > 0L }?.let { " – " + Ui.time(it) } ?: "")
+                                val pillBg = if (missed) MaterialTheme.colorScheme.error
                                 else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                                val pillFg = if (overdue) MaterialTheme.colorScheme.onErrorContainer
+                                val pillFg = if (missed) MaterialTheme.colorScheme.onError
                                 else MaterialTheme.colorScheme.onPrimaryContainer
                                 Box(
                                     modifier = Modifier
@@ -436,9 +507,9 @@ private fun TaskRow(
                                         .padding(horizontal = 10.dp, vertical = 3.dp),
                                 ) {
                                     Text(
-                                        Ui.dueTag(t.due!!) + if (t.end != null) " – " + Ui.time(t.end!!) else "",
+                                        label,
                                         fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium,
+                                        fontWeight = if (missed) FontWeight.SemiBold else FontWeight.Medium,
                                         color = pillFg,
                                     )
                                 }
@@ -460,10 +531,6 @@ private fun TaskRow(
                             }
                         }
                     }
-                }
-                if (t.priority > 0L && !done) {
-                    Spacer(Modifier.width(8.dp))
-                    Box(Modifier.size(8.dp).background(Pal.priority(t.priority), CircleShape))
                 }
             }
         }
