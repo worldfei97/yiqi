@@ -112,4 +112,38 @@ class AutoBackupTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun `pre-sync安全副本纳入管理列表展示标签并参与滚动清理`() {
+        val dir = tmpDir()
+        try {
+            val db = memDb()
+            db.yiqi.ideasQueries.insertIdea("同步前数据", baseNow, "i-sync", baseNow)
+
+            val oldSync = AutoBackup.writeSafetyCopy(
+                backupDir = dir,
+                db = db,
+                nowMillis = baseNow,
+                kind = "pre-sync",
+                maxKeep = 5,
+            )
+            val newSync = AutoBackup.writeSafetyCopy(
+                backupDir = dir,
+                db = db,
+                nowMillis = baseNow + 60_000L,
+                kind = "pre-sync",
+                maxKeep = 5,
+            )
+            val listed = AutoBackup.list(dir)
+            assertEquals(2, listed.size)
+            assertEquals(newSync.name, listed[0].name)
+            assertTrue(AutoBackup.displayName(newSync).startsWith("同步前安全副本"))
+
+            val pruned = AutoBackup.prune(dir, maxKeep = 1)
+            assertEquals(1, pruned)
+            assertEquals(listOf(newSync.name), AutoBackup.list(dir).map { it.name })
+            assertTrue(!oldSync.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

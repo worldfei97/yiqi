@@ -404,8 +404,14 @@ class Tier4UserJourneysE2ETest {
             assertEquals(unfiledId, note.list_id)
             assertEquals(pngSha, dbD.yiqi.attachmentsQueries.selectForNote(note._id).executeAsList().single().sha256)
 
-            AutoBackup.runNow(backupDir, dbD, FIXED_NOW + DAY_MS, maxKeep = 1)
-            assertTrue(File(backupDir, "pre-sync-20261125.zip").exists())
+            val preSyncFile = File(backupDir, "pre-sync-20261125.zip")
+            assertTrue(AutoBackup.list(backupDir).any { it.name == preSyncFile.name })
+            AutoBackup.runNow(backupDir, dbD, FIXED_NOW + DAY_MS, maxKeep = 2)
+            assertTrue(preSyncFile.exists())
+            assertEquals(2, AutoBackup.list(backupDir).size)
+            AutoBackup.prune(backupDir, maxKeep = 1)
+            assertFalse(preSyncFile.exists())
+            assertEquals(1, AutoBackup.list(backupDir).size)
         }
     }
 

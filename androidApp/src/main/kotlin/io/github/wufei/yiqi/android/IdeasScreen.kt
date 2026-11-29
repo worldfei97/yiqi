@@ -441,7 +441,7 @@ fun IdeasScreen(
             onDelete = { idx ->
                 val target = images[idx]
                 val now = System.currentTimeMillis()
-                app.db.yiqi.attachmentsQueries.softDeleteAttachment(now, now, target._id)
+                app.db.yiqi.attachmentsQueries.softDeleteDetachedAttachment(now, now, target._id)
                 if (images.size == 1) imagePreview = null
                 onBump()
             },
@@ -1207,7 +1207,7 @@ private fun EditIdeaDialog(idea: Ideas, onBump: () -> Unit, onDismiss: () -> Uni
                                 IdeaActions.updateIdea(app.db, idea._id, trimmed, now)
                             }
                             removedIds.forEach { attId ->
-                                app.db.yiqi.attachmentsQueries.softDeleteAttachment(now, now, attId)
+                                app.db.yiqi.attachmentsQueries.softDeleteDetachedAttachment(now, now, attId)
                             }
                             val saved = app.db.yiqi.attachmentsQueries.selectForIdea(idea._id).executeAsList()
                             val nextSort = (saved.maxOfOrNull { it.sort } ?: -1L) + 1L

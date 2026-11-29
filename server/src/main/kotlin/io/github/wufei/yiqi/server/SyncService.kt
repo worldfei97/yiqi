@@ -138,7 +138,25 @@ class SyncService(
         if (deleted < 0L) badRequest("Field 'deleted' must be >= 0")
         val rawData = JsonHelpers.run { obj.reqObject("data") }
         val normalized = spec.normalize(rawData)
+        if (spec.name == "attachments") {
+            validateAttachmentPath(normalized.values[2] as String)
+        }
         return PushItem(spec, uuid, updatedAt, deleted, normalized.values, normalized.json)
+    }
+
+    private fun validateAttachmentPath(path: String) {
+        if (path.isBlank() || path.length > 512) {
+            badRequest("Unsafe attachment path")
+        }
+        if (path.startsWith("/") || path.startsWith("\\") || path.contains(':') ||
+            path.any { it.code < 0x20 || it in "*?\"<>|" }
+        ) {
+            badRequest("Unsafe attachment path")
+        }
+        val segments = path.replace('\\', '/').split('/')
+        if (segments.any { it.isEmpty() || it == "." || it == ".." || it.length > 240 }) {
+            badRequest("Unsafe attachment path")
+        }
     }
 
     private fun processStandardPush(
@@ -150,6 +168,27 @@ class SyncService(
     ) {
         val spec = item.spec
         val existing = selectStandardRow(conn, spec, accountId, item.uuid)
+        if (spec.name == "lists" && item.uuid == UNFILED_LIST_UUID && item.deleted > 0L) {
+            if (existing == null) {
+                val newSeq = db.nextSeq(conn, accountId)
+                insertStandardRow(conn, spec, accountId, item.uuid, newSeq, item.updatedAt, 0L, item.values)
+                rejected += rejectedJson(
+                    spec.name,
+                    PullChange(spec.name, newSeq, item.uuid, item.updatedAt, 0L, item.normalizedData),
+                )
+            } else if (existing.deleted > 0L) {
+                val newSeq = db.nextSeq(conn, accountId)
+                val healedUpdatedAt = maxOf(item.updatedAt, existing.updatedAt)
+                updateStandardRow(conn, spec, accountId, item.uuid, newSeq, healedUpdatedAt, 0L, item.values)
+                rejected += rejectedJson(
+                    spec.name,
+                    PullChange(spec.name, newSeq, item.uuid, healedUpdatedAt, 0L, item.normalizedData),
+                )
+            } else {
+                rejected += rejectedJson(spec.name, existing)
+            }
+            return
+        }
         if (existing == null) {
             val newSeq = db.nextSeq(conn, accountId)
             insertStandardRow(conn, spec, accountId, item.uuid, newSeq, item.updatedAt, item.deleted, item.values)
@@ -228,65 +267,102 @@ class SyncService(
         val concurrentWindow = abs(item.updatedAt - existing.updatedAt) < 1000L
 
         if (concurrentWindow) {
-            val mergedCount = maxOf(count, existing.count)
-            val mergedUpdatedAt = maxOf(item.updatedAt, existing.updatedAt)
-            val mergedCreated = minOf(created, existing.created)
-            val mergedDeleted = if (mergedCount > 0L && (item.deleted == 0L || existing.deleted == 0L)) {
-                0L
-            } else if (item.updatedAt >= existing.updatedAt) {
-                item.deleted
+            if (item.deleted == 0L && existing.deleted == 0L) {
+                val mergedCount = maxOf(count, existing.count)
+                val mergedUpdatedAt = maxOf(item.updatedAt, existing.updatedAt)
+                val mergedCreated = minOf(created, existing.created)
+                val mergedMemo = when {
+                    item.updatedAt == existing.updatedAt && memo.isNotBlank() && existing.memo.isNotBlank() ->
+                        maxOf(memo, existing.memo)
+                    item.updatedAt >= existing.updatedAt && memo.isNotBlank() -> memo
+                    existing.memo.isNotBlank() -> existing.memo
+                    else -> memo
+                }
+
+                val serverChanged =
+                    mergedCount != existing.count ||
+                        mergedMemo != existing.memo ||
+                        mergedCreated != existing.created ||
+                        mergedUpdatedAt > existing.updatedAt
+
+                val finalSeq = if (serverChanged) {
+                    val newSeq = db.nextSeq(conn, accountId)
+                    updateHabitLogByUuid(
+                        conn = conn,
+                        accountId = accountId,
+                        uuid = canonicalUuid,
+                        serverSeq = newSeq,
+                        updatedAt = mergedUpdatedAt,
+                        deleted = 0L,
+                        count = mergedCount,
+                        memo = mergedMemo,
+                        created = mergedCreated,
+                    )
+                    newSeq
+                } else {
+                    existing.serverSeq
+                }
+
+                val incomingMatchesResult =
+                    mergedCount == count &&
+                        item.deleted == 0L &&
+                        mergedMemo == memo
+
+                if (incomingMatchesResult) {
+                    accepted += acceptedJson("habit_logs", item.uuid, finalSeq, divergentUuid)
+                } else {
+                    rejected += buildJsonObject {
+                        put("table", "habit_logs")
+                        put("uuid", canonicalUuid)
+                        if (clientUuidIfDivergent != null) put("client_uuid", clientUuidIfDivergent)
+                        put("server_seq", finalSeq)
+                        put("updated_at", mergedUpdatedAt)
+                        put("deleted", 0L)
+                        put("data", habitLogDataJson(existing.habitUuid, existing.logDate, mergedCount, mergedMemo, mergedCreated))
+                    }
+                }
             } else {
-                existing.deleted
-            }
-            val mergedMemo = when {
-                item.updatedAt == existing.updatedAt && memo.isNotBlank() && existing.memo.isNotBlank() ->
-                    maxOf(memo, existing.memo)
-                item.updatedAt >= existing.updatedAt && memo.isNotBlank() -> memo
-                existing.memo.isNotBlank() -> existing.memo
-                else -> memo
-            }
-
-            val serverChanged =
-                mergedCount != existing.count ||
-                    mergedMemo != existing.memo ||
-                    mergedDeleted != existing.deleted ||
-                    mergedCreated != existing.created ||
-                    mergedUpdatedAt > existing.updatedAt
-
-            val finalSeq = if (serverChanged) {
-                val newSeq = db.nextSeq(conn, accountId)
-                updateHabitLogByUuid(
-                    conn = conn,
-                    accountId = accountId,
-                    uuid = canonicalUuid,
-                    serverSeq = newSeq,
-                    updatedAt = mergedUpdatedAt,
-                    deleted = mergedDeleted,
-                    count = mergedCount,
-                    memo = mergedMemo,
-                    created = mergedCreated,
-                )
-                newSeq
-            } else {
-                existing.serverSeq
-            }
-
-            val incomingMatchesResult =
-                mergedCount == count &&
-                    mergedDeleted == item.deleted &&
-                    mergedMemo == memo
-
-            if (incomingMatchesResult) {
-                accepted += acceptedJson("habit_logs", item.uuid, finalSeq, divergentUuid)
-            } else {
-                rejected += buildJsonObject {
-                    put("table", "habit_logs")
-                    put("uuid", canonicalUuid)
-                    if (clientUuidIfDivergent != null) put("client_uuid", clientUuidIfDivergent)
-                    put("server_seq", finalSeq)
-                    put("updated_at", mergedUpdatedAt)
-                    put("deleted", mergedDeleted)
-                    put("data", habitLogDataJson(existing.habitUuid, existing.logDate, mergedCount, mergedMemo, mergedCreated))
+                val incomingWins = when {
+                    item.updatedAt > existing.updatedAt -> true
+                    item.updatedAt < existing.updatedAt -> false
+                    else -> item.deleted > existing.deleted || (item.deleted == existing.deleted && count >= existing.count)
+                }
+                if (incomingWins) {
+                    val mergedCreated = minOf(created, existing.created)
+                    val serverChanged =
+                        item.deleted != existing.deleted ||
+                            count != existing.count ||
+                            memo != existing.memo ||
+                            mergedCreated != existing.created ||
+                            item.updatedAt > existing.updatedAt
+                    val finalSeq = if (serverChanged) {
+                        val newSeq = db.nextSeq(conn, accountId)
+                        updateHabitLogByUuid(
+                            conn = conn,
+                            accountId = accountId,
+                            uuid = canonicalUuid,
+                            serverSeq = newSeq,
+                            updatedAt = item.updatedAt,
+                            deleted = item.deleted,
+                            count = count,
+                            memo = memo,
+                            created = mergedCreated,
+                        )
+                        newSeq
+                    } else {
+                        existing.serverSeq
+                    }
+                    accepted += acceptedJson("habit_logs", item.uuid, finalSeq, divergentUuid)
+                } else {
+                    rejected += buildJsonObject {
+                        put("table", "habit_logs")
+                        put("uuid", canonicalUuid)
+                        if (clientUuidIfDivergent != null) put("client_uuid", clientUuidIfDivergent)
+                        put("server_seq", existing.serverSeq)
+                        put("updated_at", existing.updatedAt)
+                        put("deleted", existing.deleted)
+                        put("data", habitLogDataJson(existing.habitUuid, existing.logDate, existing.count, existing.memo, existing.created))
+                    }
                 }
             }
         } else if (item.updatedAt > existing.updatedAt) {
@@ -686,6 +762,7 @@ class SyncService(
 
     companion object {
         const val MAX_PULL_LIMIT = 1000
+        const val UNFILED_LIST_UUID = "7c3a1d9e-4b2f-4c6a-8d5e-1f0a2b3c4d5e"
 
         private val TABLE_SPECS = listOf(
             TableSpec(

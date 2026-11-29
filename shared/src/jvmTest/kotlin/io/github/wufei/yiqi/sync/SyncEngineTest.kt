@@ -14,14 +14,19 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import com.sun.net.httpserver.HttpServer
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
 import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
@@ -535,6 +540,378 @@ class SyncEngineTest {
             runCatching { server.stop() }
             root.deleteRecursively()
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Tier 5 Adversarial Tests (G1-G7)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun habitLogsWithin1000msConvergeRegardlessOfSyncOrderAndRespectNewerTombstone() {
+        val root = Files.createTempDirectory("yiqi-sync-t5-hl-").toFile()
+        val serverData = File(root, "server").apply { mkdirs() }
+        val server = YiqiServer(
+            ServerConfig(host = "127.0.0.1", port = 0, dataDir = serverData.toPath()),
+        ).start()
+        val baseUrl = "http://127.0.0.1:${server.port}"
+        val now = 1_764_700_000_000L
+        val deviceA = openDevice(root, "device-a", "dev-a", now)
+        val deviceB = openDevice(root, "device-b", "dev-b", now)
+        try {
+            // Seed two habits shared across A and B
+            deviceA.db.yiqi.habitsQueries.insertHabit("喝水A", "", 0L, 1L, 0L, 1L, 1L, 8L, "杯", null, 20261127L, 0L, 0L, now, "h-1", now)
+            deviceA.db.yiqi.habitsQueries.insertHabit("喝水B", "", 0L, 1L, 0L, 1L, 1L, 8L, "杯", null, 20261127L, 0L, 1L, now, "h-2", now)
+            deviceA.db.yiqi.habitsQueries.insertHabit("喝水C", "", 0L, 1L, 0L, 1L, 1L, 8L, "杯", null, 20261127L, 0L, 2L, now, "h-3", now)
+
+            deviceA.engine.register(baseUrl, "t5hl@example.com", "secret123")
+            deviceA.engine.syncNow(includeMedia = false)
+            deviceB.engine.login(baseUrl, "t5hl@example.com", "secret123")
+            deviceB.engine.syncNow(includeMedia = false)
+
+            val h1A = deviceA.db.yiqi.habitsQueries.selectHabitIdByUuid("h-1").executeAsOne()
+            val h1B = deviceB.db.yiqi.habitsQueries.selectHabitIdByUuid("h-1").executeAsOne()
+            val h2A = deviceA.db.yiqi.habitsQueries.selectHabitIdByUuid("h-2").executeAsOne()
+            val h2B = deviceB.db.yiqi.habitsQueries.selectHabitIdByUuid("h-2").executeAsOne()
+            val h3A = deviceA.db.yiqi.habitsQueries.selectHabitIdByUuid("h-3").executeAsOne()
+            val h3B = deviceB.db.yiqi.habitsQueries.selectHabitIdByUuid("h-3").executeAsOne()
+
+            // Case 1 (G1): A has count=5 @ t=20_000, B has count=2 @ t=20_200 -> B syncs first -> A syncs -> B syncs
+            deviceA.db.yiqi.habit_logsQueries.insertLog(h1A, "h-1", 20261127L, 5L, "A5", now + 20_000L, "hl-1a", now + 20_000L)
+            deviceB.db.yiqi.habit_logsQueries.insertLog(h1B, "h-1", 20261127L, 2L, "B2", now + 20_200L, "hl-1b", now + 20_200L)
+            deviceB.engine.syncNow(includeMedia = false)
+            deviceA.engine.syncNow(includeMedia = false)
+            deviceB.engine.syncNow(includeMedia = false)
+            assertEquals(5L, deviceA.db.yiqi.habit_logsQueries.selectLogsForHabit(h1A).executeAsList().single().count)
+            assertEquals(5L, deviceB.db.yiqi.habit_logsQueries.selectLogsForHabit(h1B).executeAsList().single().count)
+
+            // Case 2 (G1): Reverse sync order (A syncs first -> B syncs -> A syncs)
+            deviceA.db.yiqi.habit_logsQueries.insertLog(h2A, "h-2", 20261127L, 5L, "A5", now + 30_000L, "hl-2a", now + 30_000L)
+            deviceB.db.yiqi.habit_logsQueries.insertLog(h2B, "h-2", 20261127L, 2L, "B2", now + 30_200L, "hl-2b", now + 30_200L)
+            deviceA.engine.syncNow(includeMedia = false)
+            deviceB.engine.syncNow(includeMedia = false)
+            deviceA.engine.syncNow(includeMedia = false)
+            assertEquals(5L, deviceA.db.yiqi.habit_logsQueries.selectLogsForHabit(h2A).executeAsList().single().count)
+            assertEquals(5L, deviceB.db.yiqi.habit_logsQueries.selectLogsForHabit(h2B).executeAsList().single().count)
+
+            // Case 3 (G5): Newer explicit tombstone within <1000ms (count=5 @ t=40_000 vs deleted @ t=40_200)
+            deviceA.db.yiqi.habit_logsQueries.insertLog(h3A, "h-3", 20261127L, 5L, "", now + 40_000L, "hl-3a", now + 40_000L)
+            deviceB.db.yiqi.habit_logsQueries.insertLog(h3B, "h-3", 20261127L, 0L, "", now + 40_000L, "hl-3b", now + 40_200L)
+            deviceB.db.driver.execute(
+                null,
+                "UPDATE habit_logs SET deleted = ?, updated_at = ? WHERE uuid = 'hl-3b'",
+                2,
+                { bindLong(0, now + 40_200L); bindLong(1, now + 40_200L) },
+            )
+            deviceA.engine.syncNow(includeMedia = false)
+            deviceB.engine.syncNow(includeMedia = false)
+            deviceA.engine.syncNow(includeMedia = false)
+            val finalA3 = deviceA.db.yiqi.habit_logsQueries.selectAllLogs().executeAsList().single { it.habit == h3A }
+            val finalB3 = deviceB.db.yiqi.habit_logsQueries.selectAllLogs().executeAsList().single { it.habit == h3B }
+            assertTrue(finalA3.deleted > 0L, "A should respect newer tombstone within 1000ms")
+            assertTrue(finalB3.deleted > 0L, "B should keep newer tombstone within 1000ms")
+        } finally {
+            runCatching { deviceA.db.driver.close() }
+            runCatching { deviceB.db.driver.close() }
+            runCatching { server.stop() }
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun pullPaginationFailureDoesNotAdvanceCursorAndRetriesPage1() {
+        val root = Files.createTempDirectory("yiqi-sync-t5-g2-").toFile()
+        val now = 1_764_710_000_000L
+        val device = openDevice(root, "dev", "dev-g2", now)
+        val pullQueries = CopyOnWriteArrayList<String>()
+        val pullCounter = AtomicInteger(0)
+        val mockServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        mockServer.createContext("/") { ex ->
+            val path = ex.requestURI.path
+            val query = ex.requestURI.rawQuery ?: ""
+            ex.requestBody.use { it.readBytes() }
+            when {
+                path == "/api/v1/auth/login" -> {
+                    respondJson(ex, 200, """{"account_id":"acc1","email":"g2@example.com","access_token":"tok","refresh_token":"ref","expires_at":${now + 3_600_000L}}""")
+                }
+                path == "/api/v1/sync/pull" -> {
+                    pullQueries += query
+                    val call = pullCounter.incrementAndGet()
+                    when (call) {
+                        1 -> respondJson(
+                            ex,
+                            200,
+                            """{"latest_seq":5,"has_more":true,"changes":[{"table":"ideas","server_seq":5,"uuid":"idea-p1","updated_at":1000,"deleted":0,"data":{"content":"第一页想法","created":1000}}]}""",
+                        )
+                        2 -> respondJson(ex, 500, """{"error":"injected_page2_fail","message":"boom"}""")
+                        3 -> respondJson(
+                            ex,
+                            200,
+                            """{"latest_seq":5,"has_more":true,"changes":[{"table":"ideas","server_seq":5,"uuid":"idea-p1","updated_at":1000,"deleted":0,"data":{"content":"第一页想法","created":1000}}]}""",
+                        )
+                        else -> respondJson(ex, 200, """{"latest_seq":5,"has_more":false,"changes":[]}""")
+                    }
+                }
+                path == "/api/v1/sync/push" -> {
+                    respondJson(ex, 200, """{"latest_seq":5,"accepted":[],"rejected":[]}""")
+                }
+                else -> respondJson(ex, 404, """{"error":"not_found"}""")
+            }
+        }
+        mockServer.start()
+        try {
+            val baseUrl = "http://127.0.0.1:${mockServer.address.port}"
+            device.engine.login(baseUrl, "g2@example.com", "secret123")
+
+            assertFailsWith<SyncException> {
+                device.engine.syncNow(includeMedia = false)
+            }
+            assertEquals(0L, device.engine.currentState().lastPulledSeq, "Page 2 failure must not advance in-memory cursor")
+            assertEquals(0, device.db.yiqi.ideasQueries.selectAliveIdeas().executeAsList().size)
+
+            val retryRes = device.engine.syncNow(includeMedia = false)
+            assertEquals(1, retryRes.pulled)
+            assertEquals(5L, device.engine.currentState().lastPulledSeq)
+            assertEquals("第一页想法", device.db.yiqi.ideasQueries.selectAliveIdeas().executeAsList().single().content)
+            assertTrue(pullQueries.size >= 4)
+            assertTrue(pullQueries[2].startsWith("since_seq=0"), "Retry must start from since_seq=0, got ${pullQueries[2]}")
+        } finally {
+            runCatching { device.db.driver.close() }
+            runCatching { mockServer.stop(0) }
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun mediaPathTraversalIsSanitizedAndNeverEscapesMediaDir() {
+        val root = Files.createTempDirectory("yiqi-sync-t5-g3-").toFile()
+        val isolatedParent = File(root, "isolated").apply { mkdirs() }
+        val nestedDir = File(isolatedParent, "nested").apply { mkdirs() }
+        val mediaB = File(nestedDir, "mediaB").apply { mkdirs() }
+        val stateB = File(nestedDir, "syncB").apply { mkdirs() }
+        val now = 1_764_720_000_000L
+        val driverB = JdbcSqliteDriver("jdbc:sqlite:" + File(nestedDir, "yiqi.db").absolutePath)
+        val dbB = SchemaMigrations.openAndMigrate(driverB, now)
+        val engineB = SyncEngine(dbB, mediaB, stateB, "dev-g3", "G3")
+
+        val payload = "safe-media-content".toByteArray()
+        val sha = NoteUtils.sha256(payload)
+        val mockServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        mockServer.createContext("/") { ex ->
+            val path = ex.requestURI.path
+            ex.requestBody.use { it.readBytes() }
+            when {
+                path == "/api/v1/auth/login" -> {
+                    respondJson(ex, 200, """{"account_id":"acc1","email":"g3@example.com","access_token":"tok","refresh_token":"ref","expires_at":${now + 3_600_000L}}""")
+                }
+                path == "/api/v1/sync/pull" -> {
+                    respondJson(
+                        ex,
+                        200,
+                        """{"latest_seq":2,"has_more":false,"changes":[
+                            {"table":"ideas","server_seq":1,"uuid":"idea-trav","updated_at":1000,"deleted":0,"data":{"content":"恶意路径","created":1000}},
+                            {"table":"attachments","server_seq":2,"uuid":"att-trav","updated_at":1001,"deleted":0,"data":{"note_uuid":null,"idea_uuid":"idea-trav","path":"../../escape.txt","mime":"text/plain","size":${payload.size},"duration":0,"sort":0,"sha256":"$sha"}}
+                        ]}""",
+                    )
+                }
+                path == "/api/v1/sync/push" -> {
+                    respondJson(ex, 200, """{"latest_seq":2,"accepted":[],"rejected":[]}""")
+                }
+                path == "/api/v1/media/exists" -> {
+                    respondJson(ex, 200, """{"existing":["$sha"],"missing":[]}""")
+                }
+                path == "/api/v1/media/$sha" -> {
+                    ex.responseHeaders.add("Content-Type", "application/octet-stream")
+                    ex.sendResponseHeaders(200, payload.size.toLong())
+                    ex.responseBody.use { it.write(payload) }
+                }
+                else -> respondJson(ex, 404, """{"error":"not_found"}""")
+            }
+        }
+        mockServer.start()
+        try {
+            val baseUrl = "http://127.0.0.1:${mockServer.address.port}"
+            engineB.login(baseUrl, "g3@example.com", "secret123")
+            val res = engineB.syncNow(includeMedia = true)
+            assertEquals(1, res.downloadedMedia)
+            assertFalse(File(isolatedParent, "escape.txt").exists(), "Must NEVER escape outside mediaDir")
+            assertFalse(File(nestedDir, "escape.txt").exists(), "Must NEVER escape into parent dir")
+            val safeTarget = File(mediaB, "escape.txt")
+            assertTrue(safeTarget.isFile, "Sanitized file should reside strictly inside mediaDir")
+            assertEquals(sha, NoteUtils.sha256(safeTarget))
+            assertEquals("escape.txt", dbB.yiqi.attachmentsQueries.selectAllAttachments().executeAsList().single().path)
+        } finally {
+            runCatching { driverB.close() }
+            runCatching { mockServer.stop(0) }
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun duplicateSha256AttachmentsMaterializeAllDistinctPathsOnDisk() {
+        val root = Files.createTempDirectory("yiqi-sync-t5-g4-").toFile()
+        val serverData = File(root, "server").apply { mkdirs() }
+        val server = YiqiServer(
+            ServerConfig(host = "127.0.0.1", port = 0, dataDir = serverData.toPath()),
+        ).start()
+        val baseUrl = "http://127.0.0.1:${server.port}"
+        val now = 1_764_730_000_000L
+        val a = openDevice(root, "a", "dev-a", now)
+        val b = openDevice(root, "b", "dev-b", now)
+        try {
+            a.db.yiqi.listsQueries.insertList("笔记", 1L, 0L, 2L, "list-dup", now)
+            val listId = a.db.yiqi.listsQueries.selectListIdByUuid("list-dup").executeAsOne()
+            a.db.yiqi.notesQueries.insertNote(listId, "N1", "body1", null, now, now, "n-dup-1", now)
+            a.db.yiqi.notesQueries.insertNote(listId, "N2", "body2", null, now, now, "n-dup-2", now)
+            val n1 = a.db.yiqi.notesQueries.selectNoteIdByUuid("n-dup-1").executeAsOne()
+            val n2 = a.db.yiqi.notesQueries.selectNoteIdByUuid("n-dup-2").executeAsOne()
+
+            val png = E2ETestSupport.createPngBytes("identical-bytes")
+            val sha = NoteUtils.sha256(png)
+            File(a.mediaDir, "a.png").writeBytes(png)
+            File(a.mediaDir, "b.png").writeBytes(png)
+            a.db.yiqi.attachmentsQueries.insertNoteAttachment(n1, "a.png", "image/png", png.size.toLong(), 0L, 0L, sha, "att-dup-a", now)
+            a.db.yiqi.attachmentsQueries.insertNoteAttachment(n2, "b.png", "image/png", png.size.toLong(), 0L, 0L, sha, "att-dup-b", now)
+
+            a.engine.register(baseUrl, "dup@example.com", "secret123")
+            val resA = a.engine.syncNow()
+            assertEquals(1, resA.uploadedMedia, "Server deduplicates upload per SHA-256")
+
+            b.engine.login(baseUrl, "dup@example.com", "secret123")
+            val resB = b.engine.syncNow()
+            assertEquals(0, resB.failedMediaDownloads)
+            assertTrue(File(b.mediaDir, "a.png").isFile, "a.png must exist on Device B")
+            assertTrue(File(b.mediaDir, "b.png").isFile, "b.png must ALSO exist on Device B")
+            assertEquals(sha, NoteUtils.sha256(File(b.mediaDir, "a.png")))
+            assertEquals(sha, NoteUtils.sha256(File(b.mediaDir, "b.png")))
+        } finally {
+            runCatching { a.db.driver.close() }
+            runCatching { b.db.driver.close() }
+            runCatching { server.stop() }
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun nonJson200HtmlPortalResponseThrowsSyncException() {
+        val root = Files.createTempDirectory("yiqi-sync-t5-g6a-").toFile()
+        val now = 1_764_740_000_000L
+        val device = openDevice(root, "dev", "dev-g6a", now)
+        val mockServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        mockServer.createContext("/") { ex ->
+            val path = ex.requestURI.path
+            ex.requestBody.use { it.readBytes() }
+            when (path) {
+                "/api/v1/auth/login" -> {
+                    respondJson(ex, 200, """{"account_id":"acc1","email":"g6@example.com","access_token":"tok","refresh_token":"ref","expires_at":${now + 3_600_000L}}""")
+                }
+                "/api/v1/sync/pull" -> {
+                    val html = "<html><body>Captive Portal Login</body></html>".toByteArray(StandardCharsets.UTF_8)
+                    ex.responseHeaders.add("Content-Type", "text/html")
+                    ex.sendResponseHeaders(200, html.size.toLong())
+                    ex.responseBody.use { it.write(html) }
+                }
+                else -> respondJson(ex, 404, """{"error":"not_found"}""")
+            }
+        }
+        mockServer.start()
+        try {
+            val baseUrl = "http://127.0.0.1:${mockServer.address.port}"
+            device.engine.login(baseUrl, "g6@example.com", "secret123")
+            val ex = assertFailsWith<SyncException> {
+                device.engine.syncNow(includeMedia = false)
+            }
+            assertEquals("invalid_response", ex.code)
+            assertEquals(0L, device.engine.currentState().lastSyncAt)
+        } finally {
+            runCatching { device.db.driver.close() }
+            runCatching { mockServer.stop(0) }
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun mediaUploadHttp413FailureIsSurfacedAndDoesNotAdvanceLastSyncAt() {
+        val root = Files.createTempDirectory("yiqi-sync-t5-g6b-").toFile()
+        val serverData = File(root, "server").apply { mkdirs() }
+        val server = YiqiServer(
+            ServerConfig(host = "127.0.0.1", port = 0, dataDir = serverData.toPath(), maxMediaBytes = 16L),
+        ).start()
+        val baseUrl = "http://127.0.0.1:${server.port}"
+        val now = 1_764_750_000_000L
+        val a = openDevice(root, "a", "dev-g6b", now, clock = { now + 5_000L })
+        try {
+            a.db.yiqi.listsQueries.insertList("笔记", 1L, 0L, 2L, "list-big", now)
+            val listId = a.db.yiqi.listsQueries.selectListIdByUuid("list-big").executeAsOne()
+            a.db.yiqi.notesQueries.insertNote(listId, "大图", "", null, now, now, "n-big", now)
+            val noteId = a.db.yiqi.notesQueries.selectNoteIdByUuid("n-big").executeAsOne()
+            val png = E2ETestSupport.createPngBytes("oversized-for-limit-16")
+            File(a.mediaDir, "big.png").writeBytes(png)
+            a.db.yiqi.attachmentsQueries.insertNoteAttachment(noteId, "big.png", "image/png", png.size.toLong(), 0L, 0L, NoteUtils.sha256(png), "att-big", now)
+
+            a.engine.register(baseUrl, "g6b@example.com", "secret123")
+            val res = a.engine.syncNow()
+            assertEquals(0, res.uploadedMedia)
+            assertEquals(1, res.failedMediaUploads)
+            assertEquals(0L, res.syncedAt, "lastSyncAt must not advance when media upload fails")
+            assertEquals(0L, a.engine.currentState().lastSyncAt)
+            assertTrue(res.lastSyncResult.contains("失败"), "lastSyncResult should indicate failure: ${res.lastSyncResult}")
+        } finally {
+            runCatching { a.db.driver.close() }
+            runCatching { server.stop() }
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun unfiledListUuidImmuneToRemoteTombstone() {
+        val root = Files.createTempDirectory("yiqi-sync-t5-g7-").toFile()
+        val now = 1_764_760_000_000L
+        val device = openDevice(root, "dev", "dev-g7", now)
+        device.db.yiqi.listsQueries.insertList("未分类", 0xFF8E8E93L, 0L, 2L, SchemaMigrations.UNFILED_LIST_UUID, now)
+
+        val mockServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        mockServer.createContext("/") { ex ->
+            val path = ex.requestURI.path
+            ex.requestBody.use { it.readBytes() }
+            when (path) {
+                "/api/v1/auth/login" -> {
+                    respondJson(ex, 200, """{"account_id":"acc1","email":"g7@example.com","access_token":"tok","refresh_token":"ref","expires_at":${now + 3_600_000L}}""")
+                }
+                "/api/v1/sync/pull" -> {
+                    respondJson(
+                        ex,
+                        200,
+                        """{"latest_seq":1,"has_more":false,"changes":[
+                            {"table":"lists","server_seq":1,"uuid":"${SchemaMigrations.UNFILED_LIST_UUID}","updated_at":${now + 50_000L},"deleted":${now + 50_000L},"data":{"name":"未分类","color":-7434605,"icon":0,"grp":"","sort":0,"pin":0,"default_kind":2}}
+                        ]}""",
+                    )
+                }
+                "/api/v1/sync/push" -> {
+                    respondJson(ex, 200, """{"latest_seq":1,"accepted":[],"rejected":[]}""")
+                }
+                else -> respondJson(ex, 404, """{"error":"not_found"}""")
+            }
+        }
+        mockServer.start()
+        try {
+            val baseUrl = "http://127.0.0.1:${mockServer.address.port}"
+            device.engine.login(baseUrl, "g7@example.com", "secret123")
+            device.engine.syncNow(includeMedia = false)
+            val unfiled = device.db.yiqi.listsQueries.selectAllLists().executeAsList()
+                .single { it.uuid == SchemaMigrations.UNFILED_LIST_UUID }
+            assertEquals(0L, unfiled.deleted, "UNFILED_LIST_UUID must remain deleted=0 despite remote tombstone")
+        } finally {
+            runCatching { device.db.driver.close() }
+            runCatching { mockServer.stop(0) }
+            root.deleteRecursively()
+        }
+    }
+
+    private fun respondJson(ex: com.sun.net.httpserver.HttpExchange, status: Int, jsonBody: String) {
+        val bytes = jsonBody.toByteArray(StandardCharsets.UTF_8)
+        ex.responseHeaders.add("Content-Type", "application/json")
+        ex.sendResponseHeaders(status, bytes.size.toLong())
+        ex.responseBody.use { it.write(bytes) }
     }
 
     private fun httpPutBytes(url: String, token: String, bytes: ByteArray) {

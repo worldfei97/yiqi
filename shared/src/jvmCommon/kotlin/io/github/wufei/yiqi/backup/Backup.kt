@@ -11,6 +11,7 @@ import io.github.wufei.yiqi.db.Ideas
 import io.github.wufei.yiqi.db.Lists
 import io.github.wufei.yiqi.db.Notes
 import io.github.wufei.yiqi.db.Reminders
+import io.github.wufei.yiqi.db.SchemaMigrations
 import io.github.wufei.yiqi.db.Series
 import io.github.wufei.yiqi.db.Subs
 import io.github.wufei.yiqi.db.Tags
@@ -137,6 +138,8 @@ object Backup {
 
             if (schema <= 13L) {
                 DataMigrator.migrate(db, nowMillis)
+            } else {
+                SchemaMigrations.backfillUuidsInTx(db, nowMillis)
             }
 
             // 为缺失 sha256 的导入附件补全内容指纹（若随包带有媒体字节）
@@ -187,9 +190,18 @@ object Backup {
                 }
             }
             if (json == null) throw IllegalArgumentException("备份内容不完整：缺少 data.json")
-            return Payload(Json.parseToJsonElement(String(json, StandardCharsets.UTF_8)).jsonObject, media)
+            return Payload(parseJsonObject(json), media)
         }
-        return Payload(Json.parseToJsonElement(String(bytes, StandardCharsets.UTF_8)).jsonObject, HashMap())
+        return Payload(parseJsonObject(bytes), HashMap())
+    }
+
+    private fun parseJsonObject(rawBytes: ByteArray): JsonObject {
+        val element = try {
+            Json.parseToJsonElement(String(rawBytes, StandardCharsets.UTF_8))
+        } catch (e: Exception) {
+            throw IllegalArgumentException("备份文件格式无效", e)
+        }
+        return element as? JsonObject ?: throw IllegalArgumentException("备份文件格式无效")
     }
 
     private fun snapshot(db: Db, settings: JsonObject?): JsonObject = buildJsonObject {

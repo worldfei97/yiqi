@@ -250,21 +250,27 @@ class Tier3CrossFeatureE2ETest {
     }
 
     @Test
-    fun T3_06_autoBackupRetentionIgnoresManualAndPreSyncBackups() = withTempDir("t3-06-") { dir ->
+    fun T3_06_autoBackupRetentionIgnoresManualAndManagesPreSyncBackups() = withTempDir("t3-06-") { dir ->
         val backupDir = File(dir, "backups").apply { mkdirs() }
         val manual = File(backupDir, "yiqi-backup-20261125-090000.zip").apply { writeText("manual-data") }
-        val preSync = File(backupDir, "pre-sync-20261125-090100.zip").apply { writeText("presync-data") }
+        val preSyncOld = File(backupDir, "pre-sync-20261125-090100.zip").apply { writeText("presync-old") }
 
         useFileDb(dir) { db ->
-            IdeaActions.createIdea(db, "保留手工与预同步备份", nowMillis = FIXED_NOW)
-            for (i in 0 until 9) {
+            IdeaActions.createIdea(db, "保留手工并纳管同步前安全副本", nowMillis = FIXED_NOW)
+            for (i in 0 until 8) {
                 AutoBackup.runNow(backupDir, db, FIXED_NOW + i * DAY_MS, maxKeep = 7)
             }
             assertEquals(7, AutoBackup.list(backupDir).size)
             assertTrue(manual.exists())
-            assertTrue(preSync.exists())
             assertEquals("manual-data", manual.readText())
-            assertEquals("presync-data", preSync.readText())
+            assertFalse(preSyncOld.exists(), "Older pre-sync safety backup should be rolled by AutoBackup retention")
+
+            val preSyncFresh = AutoBackup.writeSafetyCopy(backupDir, db, FIXED_NOW + 9 * DAY_MS, "pre-sync", maxKeep = 7)
+            val listed = AutoBackup.list(backupDir)
+            assertEquals(7, listed.size)
+            assertEquals(preSyncFresh.name, listed.first().name)
+            assertTrue(AutoBackup.displayName(preSyncFresh).startsWith("同步前安全副本"))
+            assertTrue(manual.exists())
         }
     }
 

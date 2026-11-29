@@ -345,8 +345,14 @@ object DesktopApp {
         }
     }
 
-    fun unfiledListId(): Long =
-        db.yiqi.listsQueries.selectAllLists().executeAsList().first { it.uuid == UNFILED_LIST_UUID }._id
+    fun unfiledListId(): Long {
+        val active = db.yiqi.listsQueries.selectAllLists().executeAsList()
+            .firstOrNull { it.uuid == UNFILED_LIST_UUID && it.deleted == 0L }
+        if (active != null) return active._id
+        ensureUnfiledList()
+        return db.yiqi.listsQueries.selectAllLists().executeAsList()
+            .first { it.uuid == UNFILED_LIST_UUID && it.deleted == 0L }._id
+    }
 
     fun bump() {
         dataVersion.value = dataVersion.value + 1
@@ -394,8 +400,12 @@ object DesktopApp {
             SwingUtilities.invokeLater {
                 result.onSuccess { r ->
                     ensureUnfiledList()
-                    autoSyncError.value = null
-                    if (r.pulled > 0 || r.pushed > 0 || r.uploadedMedia > 0 || r.downloadedMedia > 0) {
+                    autoSyncError.value = if (r.failedMediaUploads > 0 || r.failedMediaDownloads > 0) {
+                        r.lastSyncResult
+                    } else {
+                        null
+                    }
+                    if (r.pulled > 0 || r.pushed > 0 || r.rejected > 0 || r.uploadedMedia > 0 || r.downloadedMedia > 0) {
                         bump()
                     } else {
                         syncUiTick.value = syncUiTick.value + 1L
@@ -952,8 +962,12 @@ object DesktopApp {
                         SwingUtilities.invokeLater {
                             autoSyncRunningUi.value = false
                             finished?.onSuccess { res ->
-                                autoSyncError.value = null
-                                if (res.pulled > 0 || res.pushed > 0 ||
+                                autoSyncError.value = if (res.failedMediaUploads > 0 || res.failedMediaDownloads > 0) {
+                                    res.lastSyncResult
+                                } else {
+                                    null
+                                }
+                                if (res.pulled > 0 || res.pushed > 0 || res.rejected > 0 ||
                                     res.uploadedMedia > 0 || res.downloadedMedia > 0
                                 ) {
                                     bump()

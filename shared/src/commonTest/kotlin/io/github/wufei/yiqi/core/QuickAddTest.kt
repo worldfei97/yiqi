@@ -71,4 +71,9 @@ class QuickAddTest {
         )
         assertEquals("评审", span.title, "段与日期都应摘净，只剩标题")
     }
+
+    @Test fun `非法24点不误匹配4点`() {
+        quick("测试 24:00", "none", "测试 24:00", 0)
+        quick("测试 25点", "none", "测试 25点", 0)
+    }
 }

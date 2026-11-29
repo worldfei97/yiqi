@@ -151,17 +151,16 @@ object WindowsMedia {
     }
 
     /**
-     * 安全删除 mediaDir 下不再被任何记事引用的磁盘媒体文件。
-     * 调用方应在数据库记录删除后调用，确保共享同一文件名的其他记事不受影响。
+     * 安全删除 mediaDir 下不再被任何附件记录（含回收站/软删墓碑行）引用的磁盘媒体文件。
+     * 调用方应在数据库记录删除后调用，确保共享同一文件名的其他记事/想法及回收站恢复不受影响。
      */
-    fun deleteUnusedMediaFiles(db: Db, candidatePaths: Collection<String>) {
+    fun deleteUnusedMediaFiles(db: Db, candidatePaths: Collection<String>, mediaDir: File = DesktopApp.mediaDir) {
         if (candidatePaths.isEmpty()) return
         val stillReferenced = db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
-            .filter { it.deleted == 0L }
             .mapTo(HashSet()) { it.path }
         for (path in candidatePaths.distinct()) {
             if (path.isNotBlank() && path !in stillReferenced) {
-                val file = DesktopApp.mediaDir.resolve(path)
+                val file = mediaDir.resolve(path)
                 // 删除前先停掉可能正在播放的同一音频，避免 Windows 文件句柄被占用或播放器继续读到已删文件
                 DesktopAudioPlayer.stopIfMatches(file)
                 runCatching { file.delete() }

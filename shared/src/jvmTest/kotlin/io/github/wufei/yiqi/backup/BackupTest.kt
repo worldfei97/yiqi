@@ -300,4 +300,32 @@ class BackupTest {
             mediaDir.deleteRecursively()
         }
     }
+
+    @Test fun `schema14空白uuid导入时自动补全且非JSON损坏输入抛出清晰中文错误`() {
+        val db = memDb()
+        val v14BlankUuid = """
+            {
+              "app":"yiqi","format":1,"schema":14,"exported":1800000000000,
+              "tables":{
+                "ideas":[{"_id":1,"content":"无uuid想法","created":100,"deleted":0,"uuid":"","updated_at":0}],
+                "tasks":[]
+              }
+            }
+        """.trimIndent()
+        val mediaDir = tmpDir()
+        try {
+            val res = Backup.importFrom(v14BlankUuid.toByteArray(), db, mediaDir)
+            assertEquals(1, res.ideas)
+            val idea = db.yiqi.ideasQueries.selectAliveIdeas().executeAsList().single()
+            kotlin.test.assertFalse(idea.uuid.isNullOrBlank(), "schema=14 blank uuid should be backfilled on import")
+            kotlin.test.assertTrue(idea.updated_at > 0L)
+
+            val corruptErr = assertFailsWith<IllegalArgumentException> {
+                Backup.importFrom("corrupt-not-a-zip-or-json".toByteArray(), db, mediaDir)
+            }
+            assertEquals("备份文件格式无效", corruptErr.message)
+        } finally {
+            mediaDir.deleteRecursively()
+        }
+    }
 }

@@ -301,7 +301,7 @@ fun HabitsPane(
             Spacer(Modifier.height(10.dp))
 
             if (entries.isEmpty()) {
-                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Box(Modifier.weight(1f).fillMaxWidth()) {
                     EmptyMascotState(
                         text = "养成每天的小习惯",
                         kind = DomainKind.HABIT,

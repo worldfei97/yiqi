@@ -29,6 +29,7 @@ import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlin.math.abs
 
 /**
  * 自托管账号同步引擎（阶段 H）。
@@ -178,7 +179,7 @@ class SyncEngine(
     fun revokeDevice(targetDeviceId: String) {
         val current = ensureFreshToken()
         val encoded = URLEncoder.encode(targetDeviceId, StandardCharsets.UTF_8).replace("+", "%20")
-        ensureOk(request(current.serverUrl, current, "DELETE", "/api/v1/auth/devices/$encoded"))
+        ensureOk(request(current.serverUrl, current, "DELETE", "/api/v1/auth/devices/$encoded"), requireNonEmptyJson = false)
         if (targetDeviceId == current.deviceId) {
             session = null
             if (sessionFile.isFile) sessionFile.delete()
@@ -213,6 +214,7 @@ class SyncEngine(
         val pendingDeferred = state.deferred
 
         // Step 1 · Pull：按 server_seq 翻页拉全，再与上次挂起变更合并后统一落库（父表优先）
+        // 游标 since 仅在本地推进；只有整轮 Pull 翻页并落库成功后才提交到 state.lastPulledSeq，避免翻页中途失败丢页。
         var since = state.lastPulledSeq
         val collected = ArrayList<SyncChange>()
         while (true) {
@@ -236,9 +238,16 @@ class SyncEngine(
                     data = o["data"] as? JsonObject ?: JsonObject(emptyMap()),
                 )
             }
-            since = obj.long("latest_seq", since)
-            state = state.copy(lastPulledSeq = since)
-            if (!obj.bool("has_more", false)) break
+            val nextSince = obj.long("latest_seq", since)
+            val hasMore = obj.bool("has_more", false)
+            if (!hasMore) {
+                since = nextSince
+                break
+            }
+            if (nextSince <= since) {
+                throw SyncException(200, "invalid_response", "服务端同步游标未推进，请稍后重试")
+            }
+            since = nextSince
         }
 
         val mergedIncoming = LinkedHashMap<String, SyncChange>(pendingDeferred.size + collected.size)
@@ -258,7 +267,7 @@ class SyncEngine(
         }
         val (applyResult, deferred) = applyAll(mergedIncoming.values.toList(), appliedKeys)
         pulled = applyResult
-        state = state.copy(deferred = deferred)
+        state = state.copy(lastPulledSeq = since, deferred = deferred)
         saveStateFile(state)
 
         // Step 2 · Push：按「每行已同步修订号」增量推送，避免整库回推与时钟漂移影响
@@ -313,15 +322,26 @@ class SyncEngine(
         // Step 3 · 媒体（非阻塞语义：调用方应在后台线程运行整个 syncNow）
         var uploaded = 0
         var downloaded = 0
+        var failedMediaUploads = 0
+        var failedMediaDownloads = 0
         if (includeMedia) {
-            val media = syncMedia(current)
-            uploaded = media.first
-            downloaded = media.second
+            val media = syncMediaInternal(current)
+            uploaded = media.uploaded
+            downloaded = media.downloaded
+            failedMediaUploads = media.failedUploads
+            failedMediaDownloads = media.failedDownloads
         }
 
+        val mediaFailed = failedMediaUploads > 0 || failedMediaDownloads > 0
+        val summary = buildString {
+            append("拉取 $pulled · 推送 $pushed · 媒体 ↑$uploaded ↓$downloaded")
+            if (mediaFailed) {
+                append(" · 失败 ↑$failedMediaUploads ↓$failedMediaDownloads")
+            }
+        }
         state = state.copy(
-            lastSyncAt = clock(),
-            lastSyncResult = "拉取 $pulled · 推送 $pushed · 媒体 ↑$uploaded ↓$downloaded",
+            lastSyncAt = if (mediaFailed) state.lastSyncAt else clock(),
+            lastSyncResult = summary,
         )
         saveStateFile(state)
         return SyncResult(
@@ -335,6 +355,8 @@ class SyncEngine(
             syncedAt = state.lastSyncAt,
             deferred = state.deferred.size,
             lastSyncResult = state.lastSyncResult,
+            failedMediaUploads = failedMediaUploads,
+            failedMediaDownloads = failedMediaDownloads,
         )
     }
 
@@ -342,7 +364,8 @@ class SyncEngine(
     @Synchronized
     fun flushPendingMedia(): Pair<Int, Int> {
         val current = ensureFreshToken()
-        return syncMedia(current)
+        val media = syncMediaInternal(current)
+        return media.uploaded to media.downloaded
     }
 
     private fun applyAll(changes: List<SyncChange>, appliedKeys: MutableSet<String>): Pair<Int, List<SyncChange>> {
@@ -411,6 +434,7 @@ class SyncEngine(
 
     private fun applyLists(c: SyncChange): ApplyOutcome {
         if (!shouldApply("lists", c)) return ApplyOutcome.STALE
+        val effectiveDeleted = if (c.uuid == SchemaMigrations.UNFILED_LIST_UUID) 0L else c.deleted
         val d = c.data
         val values = listOf(
             d.text("name"), d.long("color", 0L), d.long("icon", 0L), d.text("grp"),
@@ -424,7 +448,7 @@ class SyncEngine(
             ) {
                 bindString(0, values[0] as String); bindLong(1, values[1] as Long); bindLong(2, values[2] as Long)
                 bindString(3, values[3] as String); bindLong(4, values[4] as Long); bindLong(5, values[5] as Long)
-                bindLong(6, values[6] as Long); bindString(7, c.uuid); bindLong(8, c.deleted); bindLong(9, c.updatedAt)
+                bindLong(6, values[6] as Long); bindString(7, c.uuid); bindLong(8, effectiveDeleted); bindLong(9, c.updatedAt)
             }
         } else {
             exec(
@@ -433,9 +457,9 @@ class SyncEngine(
             ) {
                 bindString(0, values[0] as String); bindLong(1, values[1] as Long); bindLong(2, values[2] as Long)
                 bindString(3, values[3] as String); bindLong(4, values[4] as Long); bindLong(5, values[5] as Long)
-                bindLong(6, values[6] as Long); bindLong(7, c.deleted); bindLong(8, c.updatedAt); bindLong(9, existing)
+                bindLong(6, values[6] as Long); bindLong(7, effectiveDeleted); bindLong(8, c.updatedAt); bindLong(9, existing)
             }
-            if (c.deleted > 0L && c.uuid != SchemaMigrations.UNFILED_LIST_UUID) {
+            if (effectiveDeleted > 0L && c.uuid != SchemaMigrations.UNFILED_LIST_UUID) {
                 val hasAliveNotes = readAll(
                     "SELECT 1 FROM notes WHERE list_id = ? AND deleted = 0 LIMIT 1",
                     1,
@@ -644,18 +668,36 @@ class SyncEngine(
 
         // 先按 uuid 找，再按业务唯一键 (habit, log_date) 找（不同设备同日生成的 uuid 不同）
         var existingRow = readAll(
-            "SELECT _id, uuid, updated_at, count, deleted FROM habit_logs WHERE uuid = ? LIMIT 1",
+            "SELECT _id, uuid, updated_at, count, deleted, memo, created FROM habit_logs WHERE uuid = ? LIMIT 1",
             1,
             { bindString(0, c.uuid) },
-        ) { cursor -> HabitLogMeta(cursor.getLong(0) ?: 0L, cursor.getString(1) ?: "", cursor.getLong(2) ?: 0L, cursor.getLong(3) ?: 0L, cursor.getLong(4) ?: 0L) }
-            .firstOrNull()
+        ) { cursor ->
+            HabitLogMeta(
+                id = cursor.getLong(0) ?: 0L,
+                uuid = cursor.getString(1) ?: "",
+                updatedAt = cursor.getLong(2) ?: 0L,
+                count = cursor.getLong(3) ?: 0L,
+                deleted = cursor.getLong(4) ?: 0L,
+                memo = cursor.getString(5) ?: "",
+                created = cursor.getLong(6) ?: 0L,
+            )
+        }.firstOrNull()
         if (existingRow == null) {
             existingRow = readAll(
-                "SELECT _id, uuid, updated_at, count, deleted FROM habit_logs WHERE habit = ? AND log_date = ? LIMIT 1",
+                "SELECT _id, uuid, updated_at, count, deleted, memo, created FROM habit_logs WHERE habit = ? AND log_date = ? LIMIT 1",
                 2,
                 { bindLong(0, habitId); bindLong(1, logDate) },
-            ) { cursor -> HabitLogMeta(cursor.getLong(0) ?: 0L, cursor.getString(1) ?: "", cursor.getLong(2) ?: 0L, cursor.getLong(3) ?: 0L, cursor.getLong(4) ?: 0L) }
-                .firstOrNull()
+            ) { cursor ->
+                HabitLogMeta(
+                    id = cursor.getLong(0) ?: 0L,
+                    uuid = cursor.getString(1) ?: "",
+                    updatedAt = cursor.getLong(2) ?: 0L,
+                    count = cursor.getLong(3) ?: 0L,
+                    deleted = cursor.getLong(4) ?: 0L,
+                    memo = cursor.getString(5) ?: "",
+                    created = cursor.getLong(6) ?: 0L,
+                )
+            }.firstOrNull()
         }
         if (existingRow == null) {
             exec("INSERT INTO habit_logs (habit, habit_uuid, log_date, count, memo, created, uuid, deleted, updated_at) VALUES (?,?,?,?,?,?,?,?,?)", 9) {
@@ -666,15 +708,49 @@ class SyncEngine(
         }
 
         val delta = c.updatedAt - existingRow.updatedAt
-        val takeRemote = delta >= 0L
-        if (!takeRemote) return ApplyOutcome.STALE
-        // 同一自然日并发打卡：取 MAX(count) 防漏计次；本地计数更大时抬高时间戳以便本轮回推
-        val mergedCount = if (delta == 0L) maxOf(remoteCount, existingRow.count) else remoteCount
-        val finalUpdatedAt = if (delta == 0L && mergedCount > remoteCount) c.updatedAt + 1L else c.updatedAt
+        val concurrentWindow = abs(delta) < 1000L
+        if (concurrentWindow) {
+            if (c.deleted == 0L && existingRow.deleted == 0L) {
+                // 同一自然日 1000ms 并发窗口内双端均活跃打卡：取 MAX(count) 防漏计次；
+                // 若本地胜出导致合并结果大于远端，抬高 updated_at 以便本轮回推收敛双端与服务端。
+                val mergedCount = maxOf(remoteCount, existingRow.count)
+                val mergedCreated = minOf(created, existingRow.created)
+                val mergedMemo = when {
+                    c.updatedAt == existingRow.updatedAt && memo.isNotBlank() && existingRow.memo.isNotBlank() ->
+                        maxOf(memo, existingRow.memo)
+                    c.updatedAt >= existingRow.updatedAt && memo.isNotBlank() -> memo
+                    existingRow.memo.isNotBlank() -> existingRow.memo
+                    else -> memo
+                }
+                val needsRePush = mergedCount != remoteCount || mergedMemo != memo || mergedCreated != created
+                val finalUpdatedAt = if (needsRePush) maxOf(c.updatedAt, existingRow.updatedAt) + 1L else c.updatedAt
+                exec("UPDATE habit_logs SET habit=?, habit_uuid=?, log_date=?, count=?, memo=?, created=?, uuid=?, deleted=?, updated_at=? WHERE _id=?", 10) {
+                    bindLong(0, habitId); bindString(1, habitUuid); bindLong(2, logDate); bindLong(3, mergedCount)
+                    bindString(4, mergedMemo); bindLong(5, mergedCreated); bindString(6, c.uuid)
+                    bindLong(7, 0L); bindLong(8, finalUpdatedAt); bindLong(9, existingRow.id)
+                }
+                return ApplyOutcome.APPLIED
+            }
+            // 至少一方存在删除墓碑：按更晚 updated_at 裁决，同毫秒下墓碑优先，避免复活已明确删除的记录
+            val remoteWins = when {
+                delta > 0L -> true
+                delta < 0L -> false
+                else -> c.deleted > existingRow.deleted || (c.deleted == existingRow.deleted && remoteCount >= existingRow.count)
+            }
+            if (!remoteWins) return ApplyOutcome.STALE
+            exec("UPDATE habit_logs SET habit=?, habit_uuid=?, log_date=?, count=?, memo=?, created=?, uuid=?, deleted=?, updated_at=? WHERE _id=?", 10) {
+                bindLong(0, habitId); bindString(1, habitUuid); bindLong(2, logDate); bindLong(3, remoteCount)
+                bindString(4, memo); bindLong(5, minOf(created, existingRow.created)); bindString(6, c.uuid)
+                bindLong(7, c.deleted); bindLong(8, c.updatedAt); bindLong(9, existingRow.id)
+            }
+            return ApplyOutcome.APPLIED
+        }
+
+        if (delta < 0L) return ApplyOutcome.STALE
         exec("UPDATE habit_logs SET habit=?, habit_uuid=?, log_date=?, count=?, memo=?, created=?, uuid=?, deleted=?, updated_at=? WHERE _id=?", 10) {
-            bindLong(0, habitId); bindString(1, habitUuid); bindLong(2, logDate); bindLong(3, mergedCount)
-            bindString(4, memo); bindLong(5, created); bindString(6, c.uuid)
-            bindLong(7, c.deleted); bindLong(8, finalUpdatedAt); bindLong(9, existingRow.id)
+            bindLong(0, habitId); bindString(1, habitUuid); bindLong(2, logDate); bindLong(3, remoteCount)
+            bindString(4, memo); bindLong(5, minOf(created, existingRow.created)); bindString(6, c.uuid)
+            bindLong(7, c.deleted); bindLong(8, c.updatedAt); bindLong(9, existingRow.id)
         }
         return ApplyOutcome.APPLIED
     }
@@ -688,6 +764,7 @@ class SyncEngine(
         if (ideaUuid != null && ideaId == null) return ApplyOutcome.DEFERRED
         if (!shouldApply("attachments", c)) return ApplyOutcome.STALE
         val d = c.data
+        val safePath = sanitizeAttachmentFileName(d.text("path"), d.text("sha256"), c.uuid)
         val existing = idOf("attachments", c.uuid)
         if (existing == null) {
             exec(
@@ -696,7 +773,7 @@ class SyncEngine(
             ) {
                 bindLong(0, noteId)
                 bindLong(1, ideaId)
-                bindString(2, d.text("path")); bindString(3, d.text("mime")); bindLong(4, d.long("size", 0L))
+                bindString(2, safePath); bindString(3, d.text("mime")); bindLong(4, d.long("size", 0L))
                 bindLong(5, d.long("duration", 0L)); bindLong(6, d.long("sort", 0L)); bindString(7, d.text("sha256"))
                 bindString(8, c.uuid); bindLong(9, c.deleted); bindLong(10, c.updatedAt)
             }
@@ -707,7 +784,7 @@ class SyncEngine(
             ) {
                 bindLong(0, noteId)
                 bindLong(1, ideaId)
-                bindString(2, d.text("path")); bindString(3, d.text("mime")); bindLong(4, d.long("size", 0L))
+                bindString(2, safePath); bindString(3, d.text("mime")); bindLong(4, d.long("size", 0L))
                 bindLong(5, d.long("duration", 0L)); bindLong(6, d.long("sort", 0L)); bindString(7, d.text("sha256"))
                 bindLong(8, c.deleted); bindLong(9, c.updatedAt); bindLong(10, existing)
             }
@@ -870,25 +947,33 @@ class SyncEngine(
         val attachments = db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
         for (att in attachments) {
             if (att.sha256.isNotBlank()) continue
-            val file = mediaDir.resolve(att.path)
+            val file = safeResolveInMediaDir(mediaDir, att.path) ?: continue
             if (!file.isFile) continue
             val hash = runCatching { NoteUtils.sha256(file) }.getOrNull() ?: continue
             db.yiqi.attachmentsQueries.setAttachmentSha256(hash, now, att._id)
         }
     }
 
-    private fun syncMedia(current: SyncSession): Pair<Int, Int> {
+    private data class MediaSyncOutcome(
+        val uploaded: Int,
+        val downloaded: Int,
+        val failedUploads: Int,
+        val failedDownloads: Int,
+    )
+
+    private fun syncMediaInternal(current: SyncSession): MediaSyncOutcome {
         val attachments = db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
         val localByHash = HashMap<String, File>()
         for (att in attachments) {
             if (att.sha256.isBlank()) continue
-            val file = mediaDir.resolve(att.path)
+            val file = safeResolveInMediaDir(mediaDir, att.path) ?: continue
             if (file.isFile && localByHash[att.sha256] == null) localByHash[att.sha256] = file
         }
-        if (attachments.isEmpty()) return 0 to 0
+        if (attachments.isEmpty()) return MediaSyncOutcome(0, 0, 0, 0)
 
         // 上行：只上传服务端尚未持有的内容
         var uploaded = 0
+        var failedUploads = 0
         val uploadHashes = attachments
             .filter { it.deleted == 0L && it.sha256.isNotBlank() }
             .map { it.sha256 }
@@ -907,8 +992,12 @@ class SyncEngine(
             val missing = existsResp.array("missing").mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
             for (hash in missing) {
                 val file = localByHash[hash] ?: continue
-                val bytes = runCatching { file.readBytes() }.getOrNull() ?: continue
-                runCatching {
+                val bytes = runCatching { file.readBytes() }.getOrNull()
+                if (bytes == null) {
+                    failedUploads++
+                    continue
+                }
+                val ok = runCatching {
                     ensureOk(
                         request(
                             current.serverUrl,
@@ -918,40 +1007,87 @@ class SyncEngine(
                             raw = bytes,
                             contentType = "application/octet-stream",
                         ),
+                        requireNonEmptyJson = false,
                     )
-                    uploaded++
-                }
+                }.isSuccess
+                if (ok) uploaded++ else failedUploads++
             }
         }
 
-        // 下行：本地缺失的附件按 SHA-256 下载并校验
+        // 下行：本地缺失的每个附件逐一按安全路径落盘（同 SHA-256 仅下载一次并缓存复用）
         var downloaded = 0
-        val missingOnDisk = attachments
-            .filter { it.deleted == 0L && it.sha256.isNotBlank() }
-            .filter { !mediaDir.resolve(it.path).isFile }
-            .distinctBy { it.sha256 }
-        for (att in missingOnDisk) {
-            val bytes = runCatching {
-                val resp = request(current.serverUrl, current, "GET", "/api/v1/media/${att.sha256}")
-                if (resp.status !in 200..299) throw SyncException(resp.status, "media_error", "媒体下载失败")
-                resp.rawBody ?: ByteArray(0)
-            }.getOrNull() ?: continue
-            val actual = sha256Hex(bytes)
-            if (actual != att.sha256) continue
-            val target = uniqueMediaTarget(mediaDir, att.path, att.sha256)
-            runCatching {
+        var failedDownloads = 0
+        val cachedBytesBySha = HashMap<String, ByteArray>()
+        val failedDownloadShas = HashSet<String>()
+        val activeWithSha = attachments.filter { it.deleted == 0L && it.sha256.isNotBlank() }
+        for (att in activeWithSha) {
+            val safeName = sanitizeAttachmentFileName(att.path, att.sha256, att.uuid ?: "")
+            val existingTarget = safeResolveInMediaDir(mediaDir, safeName)
+            if (existingTarget != null && existingTarget.isFile &&
+                runCatching { sha256Hex(existingTarget.readBytes()) }.getOrNull() == att.sha256
+            ) {
+                if (att.path != safeName) {
+                    exec("UPDATE attachments SET path = ?, updated_at = ? WHERE _id = ?", 3) {
+                        bindString(0, safeName); bindLong(1, clock()); bindLong(2, att._id)
+                    }
+                }
+                localByHash.putIfAbsent(att.sha256, existingTarget)
+                continue
+            }
+
+            if (att.sha256 in failedDownloadShas) {
+                failedDownloads++
+                continue
+            }
+
+            var bytes = cachedBytesBySha[att.sha256]
+            if (bytes == null) {
+                val localSource = localByHash[att.sha256]
+                if (localSource != null && localSource.isFile) {
+                    val localBytes = runCatching { localSource.readBytes() }.getOrNull()
+                    if (localBytes != null && sha256Hex(localBytes) == att.sha256) {
+                        bytes = localBytes
+                        cachedBytesBySha[att.sha256] = localBytes
+                    }
+                }
+            }
+            if (bytes == null) {
+                val fetched = runCatching {
+                    val resp = request(current.serverUrl, current, "GET", "/api/v1/media/${att.sha256}")
+                    if (resp.status !in 200..299) throw SyncException(resp.status, "media_error", "媒体下载失败")
+                    resp.rawBody ?: ByteArray(0)
+                }.getOrNull()
+                if (fetched == null || sha256Hex(fetched) != att.sha256) {
+                    failedDownloadShas += att.sha256
+                    failedDownloads++
+                    continue
+                }
+                bytes = fetched
+                cachedBytesBySha[att.sha256] = fetched
+            }
+
+            val target = uniqueMediaTarget(mediaDir, safeName, att.sha256)
+            val written = runCatching {
                 target.parentFile?.mkdirs()
-                target.writeBytes(bytes)
-                if (target != mediaDir.resolve(att.path)) {
-                    val rel = target.relativeTo(mediaDir).invariantSeparatorsPath
+                if (!target.isFile || runCatching { sha256Hex(target.readBytes()) }.getOrNull() != att.sha256) {
+                    target.writeBytes(bytes)
+                }
+                val rel = mediaDir.canonicalFile.toPath().relativize(target.canonicalFile.toPath())
+                    .toString().replace('\\', '/')
+                if (rel != att.path) {
                     exec("UPDATE attachments SET path = ?, updated_at = ? WHERE _id = ?", 3) {
                         bindString(0, rel); bindLong(1, clock()); bindLong(2, att._id)
                     }
                 }
+            }.isSuccess
+            if (written) {
+                localByHash.putIfAbsent(att.sha256, target)
                 downloaded++
+            } else {
+                failedDownloads++
             }
         }
-        return uploaded to downloaded
+        return MediaSyncOutcome(uploaded, downloaded, failedUploads, failedDownloads)
     }
 
     private fun createPreSyncBackup(dir: File, now: Long): String {
@@ -960,7 +1096,9 @@ class SyncEngine(
             .format(Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()))
         val file = File(dir, "pre-sync-$stamp.zip")
         file.outputStream().use { out ->
-            Backup.exportTo(out, db) { name -> mediaDir.resolve(name).takeIf { it.isFile }?.readBytes() }
+            Backup.exportTo(out, db) { name ->
+                safeResolveInMediaDir(mediaDir, name)?.takeIf { it.isFile }?.readBytes()
+            }
         }
         return file.absolutePath
     }
@@ -973,17 +1111,39 @@ class SyncEngine(
         return false
     }
 
+    private fun sanitizeAttachmentFileName(rawPath: String, sha256: String, uuid: String): String {
+        val cleaned = runCatching { Backup.safeName(rawPath) }.getOrNull()
+        if (cleaned != null) return cleaned
+        val suffix = sha256.take(12).ifBlank { uuid.take(12).ifBlank { "file" } }
+            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+        return "media-$suffix.bin"
+    }
+
+    private fun safeResolveInMediaDir(mediaDir: File, relPath: String): File? {
+        val cleaned = runCatching { Backup.safeName(relPath) }.getOrNull() ?: return null
+        val rootPath = mediaDir.canonicalFile.toPath()
+        val resolved = File(mediaDir.canonicalFile, cleaned).canonicalFile.toPath()
+        if (!resolved.startsWith(rootPath) || resolved == rootPath) return null
+        return resolved.toFile()
+    }
+
     private fun uniqueMediaTarget(mediaDir: File, relPath: String, sha256: String): File {
-        val candidate = mediaDir.resolve(relPath)
+        val safeName = sanitizeAttachmentFileName(relPath, sha256, "")
+        val rootPath = mediaDir.canonicalFile.toPath()
+        val candidate = safeResolveInMediaDir(mediaDir, safeName)
+            ?: throw SecurityException("Unsafe media target path: $relPath")
         if (!candidate.isFile) return candidate
         if (runCatching { sha256Hex(candidate.readBytes()) }.getOrNull() == sha256) return candidate
-        val dot = relPath.lastIndexOf('.')
-        val base = if (dot > 0) relPath.substring(0, dot) else relPath
-        val ext = if (dot > 0) relPath.substring(dot) else ""
+        val dot = safeName.lastIndexOf('.')
+        val base = if (dot > 0) safeName.substring(0, dot) else safeName
+        val ext = if (dot > 0) safeName.substring(dot) else ""
         var n = 1
         while (true) {
             val name = "$base-sync$n$ext"
-            val f = mediaDir.resolve(name)
+            val f = File(mediaDir.canonicalFile, name).canonicalFile
+            if (!f.toPath().startsWith(rootPath) || f.toPath() == rootPath) {
+                throw SecurityException("Unsafe media target path: $name")
+            }
             if (!f.isFile) return f
             n++
         }
@@ -1051,10 +1211,17 @@ class SyncEngine(
         }
     }
 
-    private fun ensureOk(resp: HttpResponse): JsonObject {
+    private fun ensureOk(resp: HttpResponse, requireNonEmptyJson: Boolean = true): JsonObject {
         val body = resp.body
         if (resp.status in 200..299) {
-            return if (body.isBlank()) JsonObject(emptyMap()) else runCatching { Json.parseToJsonElement(body).jsonObject }.getOrElse { JsonObject(emptyMap()) }
+            if (body.isBlank()) {
+                if (requireNonEmptyJson) {
+                    throw SyncException(resp.status, "invalid_response", "服务器返回空响应，请确认地址指向 yiqi-sync 服务")
+                }
+                return JsonObject(emptyMap())
+            }
+            return runCatching { Json.parseToJsonElement(body).jsonObject }.getOrNull()
+                ?: throw SyncException(resp.status, "invalid_response", "服务器返回了无法识别的数据，请确认地址指向 yiqi-sync 服务")
         }
         var code = "http_${resp.status}"
         var message = body.take(300)
@@ -1157,7 +1324,15 @@ class SyncEngine(
         db.driver.execute(null, sql, parameters, binders)
     }
 
-    private data class HabitLogMeta(val id: Long, val uuid: String, val updatedAt: Long, val count: Long, val deleted: Long)
+    private data class HabitLogMeta(
+        val id: Long,
+        val uuid: String,
+        val updatedAt: Long,
+        val count: Long,
+        val deleted: Long,
+        val memo: String = "",
+        val created: Long = 0L,
+    )
 
     companion object {
         private const val PUSH_BATCH = 200
@@ -1292,6 +1467,8 @@ data class SyncResult(
     val syncedAt: Long,
     val deferred: Int,
     val lastSyncResult: String = "",
+    val failedMediaUploads: Int = 0,
+    val failedMediaDownloads: Int = 0,
 )
 
 data class SyncDevice(

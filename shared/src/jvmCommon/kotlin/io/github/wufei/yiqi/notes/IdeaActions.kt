@@ -98,7 +98,7 @@ object IdeaActions {
         var taskId = -1L
         db.yiqi.transaction {
             if (activeAttachments.isNotEmpty() && allowDropAttachments) {
-                db.yiqi.attachmentsQueries.softDeleteForIdea(nowMillis, nowMillis, ideaId)
+                db.yiqi.attachmentsQueries.dropForIdea(nowMillis, nowMillis, ideaId)
             }
             db.yiqi.tasksQueries.insertOneOff(
                 title = effectiveTitle,

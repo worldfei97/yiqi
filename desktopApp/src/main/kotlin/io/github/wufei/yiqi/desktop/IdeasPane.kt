@@ -33,6 +33,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -81,7 +82,9 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
@@ -160,7 +163,7 @@ fun IdeasPane(
             .sortedWith(compareByDescending<Lists> { it.pin }.thenBy { it.sort }.thenBy { it._id })
     }
 
-    var input by remember { mutableStateOf("") }
+    var input by remember { mutableStateOf(TextFieldValue("")) }
     var pendingAttachments by remember { mutableStateOf<List<StagedDesktopMedia>>(emptyList()) }
     var pasteHint by remember { mutableStateOf("") }
     var statusNotice by remember { mutableStateOf("") }
@@ -236,11 +239,21 @@ fun IdeasPane(
         }
     }
 
+    fun insertInputNewline() {
+        val text = input.text
+        val start = input.selection.min.coerceIn(0, text.length)
+        val end = input.selection.max.coerceIn(0, text.length)
+        input = TextFieldValue(
+            text = text.replaceRange(start, end, "\n"),
+            selection = TextRange(start + 1),
+        )
+    }
+
     val submitIdea = {
         if (audioRecorder.recording) {
             finishRecordingToPending()
         }
-        val text = input.trim()
+        val text = input.text.trim()
         if (text.isNotEmpty() || pendingAttachments.isNotEmpty()) {
             val now = System.currentTimeMillis()
             val toSave = pendingAttachments.map { m ->
@@ -258,7 +271,7 @@ fun IdeasPane(
             IdeaActions.createIdea(db, text, toSave, now)
             pendingAttachments = emptyList()
             pasteHint = ""
-            input = ""
+            input = TextFieldValue("")
             DesktopApp.bump()
         }
     }
@@ -360,7 +373,15 @@ fun IdeasPane(
                 modifier = Modifier.fillMaxWidth().focusRequester(quickAddFocus).onPreviewKeyEvent { ev ->
                     if (ev.type == KeyEventType.KeyDown) {
                         when {
-                            ev.key == Key.Enter && !ev.isShiftPressed && !ev.isCtrlPressed && !ev.isAltPressed -> {
+                            ev.key == Key.Enter && ev.isShiftPressed -> {
+                                insertInputNewline()
+                                true
+                            }
+                            ev.key == Key.Enter && ev.isCtrlPressed -> {
+                                insertInputNewline()
+                                true
+                            }
+                            ev.key == Key.Enter && !ev.isCtrlPressed && !ev.isAltPressed -> {
                                 submitIdea()
                                 true
                             }
@@ -369,11 +390,19 @@ fun IdeasPane(
                                 if (ev.isShiftPressed) {
                                     val text = WindowsMedia.readClipboardText()
                                     if (!text.isNullOrEmpty()) {
-                                        input = input + text
+                                        input = input.copy(
+                                            text = input.text + text,
+                                            selection = TextRange(input.text.length + text.length),
+                                        )
                                         true
                                     } else false
                                 } else if (WindowsMedia.preferClipboardText()) {
-                                    WindowsMedia.readClipboardText()?.let { input = input + it }
+                                    WindowsMedia.readClipboardText()?.let {
+                                        input = input.copy(
+                                            text = input.text + it,
+                                            selection = TextRange(input.text.length + it.length),
+                                        )
+                                    }
                                     true
                                 } else {
                                     pasteIdeaMedia()
@@ -535,7 +564,7 @@ fun IdeasPane(
                         )
                     }
                     if (filtered.isEmpty()) {
-                        item {
+                        item(span = StaggeredGridItemSpan.FullLine) {
                             EmptyMascotState(
                                 text = if (searchQuery.isNotBlank()) "没有匹配的想法" else "意有所栖，行有所归，灵光一闪先记在这里",
                                 kind = DomainKind.IDEA,
@@ -630,7 +659,7 @@ fun IdeasPane(
                 TextButton(onClick = {
                     attachmentDeleteTarget = null
                     val now = System.currentTimeMillis()
-                    db.yiqi.attachmentsQueries.softDeleteAttachment(now, now, att._id)
+                    db.yiqi.attachmentsQueries.softDeleteDetachedAttachment(now, now, att._id)
                     WindowsMedia.deleteUnusedMediaFiles(db, listOf(att.path))
                     DesktopApp.bump()
                 }) { Text("删除", color = Pal.danger) }
@@ -685,7 +714,7 @@ fun IdeasPane(
                     IdeaActions.updateIdea(db, idea._id, trimmed, now)
                 }
                 removedIds.forEach { id ->
-                    db.yiqi.attachmentsQueries.softDeleteAttachment(now, now, id)
+                    db.yiqi.attachmentsQueries.softDeleteDetachedAttachment(now, now, id)
                 }
                 val baseSort = (existingAttachments.maxOfOrNull { it.sort } ?: -1L) + 1L
                 staged.forEachIndexed { idx, m ->

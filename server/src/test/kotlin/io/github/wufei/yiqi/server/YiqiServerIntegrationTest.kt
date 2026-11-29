@@ -919,6 +919,105 @@ class YiqiServerIntegrationTest {
         assertContentEquals(bytes, downloaded)
     }
 
+    // 10. Tier 5 Adversarial Tests (G3, G5, G7)
+    @Test
+    fun habitLogsTombstoneInside1000msWindowIsNotResurrected() {
+        val devA = register("hl-tomb@example.com", deviceId = "dev-a")["access_token"]!!.jsonPrimitive.content
+        val devB = login("hl-tomb@example.com", deviceId = "dev-b")["access_token"]!!.jsonPrimitive.content
+
+        // Active check-in count=5 @ t=20_000
+        val p1 = pushChanges(
+            devA,
+            "dev-a",
+            buildJsonArray {
+                add(habitLogChange("log-x", "h1", 20261127L, count = 5L, updatedAt = 20_000L, deleted = 0L))
+            },
+        )
+        assertEquals(1, p1["accepted"]!!.jsonArray.size)
+
+        // Newer explicit tombstone within 200ms (< 1000ms) must NOT be resurrected
+        val p2 = pushChanges(
+            devB,
+            "dev-b",
+            buildJsonArray {
+                add(habitLogChange("log-x", "h1", 20261127L, count = 0L, updatedAt = 20_200L, deleted = 20_200L))
+            },
+        )
+        assertEquals(1, p2["accepted"]!!.jsonArray.size)
+        val afterDelete = pullChanges(devA, sinceSeq = 1L)["changes"]!!.jsonArray.single().jsonObject
+        assertEquals(20_200L, afterDelete["deleted"]!!.jsonPrimitive.long)
+
+        // Older active push arriving AFTER newer tombstone must be rejected and keep tombstone
+        val stale = pushChanges(
+            devA,
+            "dev-a",
+            buildJsonArray {
+                add(habitLogChange("log-y", "h1", 20261127L, count = 5L, updatedAt = 20_000L, deleted = 0L))
+            },
+        )
+        assertEquals(1, stale["rejected"]!!.jsonArray.size)
+        assertEquals(20_200L, stale["rejected"]!!.jsonArray[0].jsonObject["deleted"]!!.jsonPrimitive.long)
+    }
+
+    @Test
+    fun attachmentPathTraversalAndUnfiledListTombstoneRejectedSafely() {
+        val token = register("sec@example.com", deviceId = "dev-a")["access_token"]!!.jsonPrimitive.content
+        val sha = "b".repeat(64)
+
+        for (badPath in listOf("../../escape.txt", "/etc/passwd", "C:\\evil.png", "sub/../evil.txt", "..", "")) {
+            val payload = buildJsonObject {
+                put("device_id", "dev-a")
+                put("changes", buildJsonArray {
+                    add(buildJsonObject {
+                        put("table", "attachments")
+                        put("uuid", "att-bad-${badPath.hashCode()}")
+                        put("updated_at", 1000L)
+                        put("deleted", 0L)
+                        put("data", buildJsonObject {
+                            put("note_uuid", JsonNull)
+                            put("idea_uuid", "idea-1")
+                            put("path", badPath)
+                            put("mime", "text/plain")
+                            put("size", 10L)
+                            put("duration", 0L)
+                            put("sort", 0L)
+                            put("sha256", sha)
+                        })
+                    })
+                })
+            }.toString()
+            val (status, _) = request("POST", "/api/v1/sync/push", payload, token = token)
+            assertEquals(400, status, "Unsafe attachment path '$badPath' should return 400")
+        }
+
+        // UNFILED_LIST_UUID tombstone push is rejected and stays deleted=0
+        val unfiledUuid = SyncService.UNFILED_LIST_UUID
+        val res = pushChanges(
+            token,
+            "dev-a",
+            buildJsonArray {
+                add(buildJsonObject {
+                    put("table", "lists")
+                    put("uuid", unfiledUuid)
+                    put("updated_at", 50_000L)
+                    put("deleted", 50_000L)
+                    put("data", buildJsonObject {
+                        put("name", "未分类")
+                        put("color", 0L)
+                        put("icon", 0L)
+                        put("grp", "")
+                        put("sort", 0L)
+                        put("pin", 0L)
+                        put("default_kind", 2L)
+                    })
+                })
+            },
+        )
+        assertEquals(0, res["accepted"]!!.jsonArray.size)
+        assertEquals(1, res["rejected"]!!.jsonArray.size)
+        assertEquals(0L, res["rejected"]!!.jsonArray[0].jsonObject["deleted"]!!.jsonPrimitive.long)
+    }
+
     private fun ideaChange(
         uuid: String,
         content: String,

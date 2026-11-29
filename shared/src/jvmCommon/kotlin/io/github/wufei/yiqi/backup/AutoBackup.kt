@@ -24,7 +24,7 @@ object AutoBackup {
     const val DEFAULT_INTERVAL_MS = 24L * 60 * 60 * 1000
 
     /** 安全副本前缀：与自动备份同目录，但语义上标记操作发生前的完整快照。 */
-    private val SAFETY_PREFIXES = listOf("pre-import-", "pre-restore-")
+    private val SAFETY_PREFIXES = listOf("pre-import-", "pre-restore-", "pre-sync-")
     private val TIMESTAMP = Regex("(\\d{8}-\\d{6})")
 
     fun fileName(nowMillis: Long, zone: TimeZone = TimeZone.currentSystemDefault()): String =
@@ -61,6 +61,7 @@ object AutoBackup {
         val label = when {
             stem.startsWith("pre-import-") -> "导入前安全副本"
             stem.startsWith("pre-restore-") -> "恢复前安全副本"
+            stem.startsWith("pre-sync-") -> "同步前安全副本"
             else -> "自动备份"
         }
         return if (stamp.isEmpty()) stem else "$label · $stamp"

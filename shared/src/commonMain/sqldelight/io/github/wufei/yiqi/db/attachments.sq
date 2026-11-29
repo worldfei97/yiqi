@@ -49,11 +49,17 @@ DELETE FROM attachments WHERE _id = ?;
 softDeleteAttachment:
 UPDATE attachments SET deleted = ?, updated_at = ? WHERE _id = ? AND deleted = 0;
 
+softDeleteDetachedAttachment:
+UPDATE attachments SET note = NULL, idea = NULL, deleted = ?, updated_at = ? WHERE _id = ? AND deleted = 0;
+
 softDeleteForNote:
 UPDATE attachments SET deleted = ?, updated_at = ? WHERE note = ? AND deleted = 0;
 
 softDeleteForIdea:
 UPDATE attachments SET deleted = ?, updated_at = ? WHERE idea = ? AND deleted = 0;
+
+dropForIdea:
+UPDATE attachments SET idea = NULL, deleted = ?, updated_at = ? WHERE idea = ? AND deleted = 0;
 
 restoreForIdea:
 UPDATE attachments SET deleted = 0, updated_at = ? WHERE idea = ?;

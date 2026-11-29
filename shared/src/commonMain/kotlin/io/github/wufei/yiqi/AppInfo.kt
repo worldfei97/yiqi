@@ -4,5 +4,5 @@ package io.github.wufei.yiqi
 object AppInfo {
     const val appName = "意栖"
     const val developerName = "fei"
-    const val privacyNote = "完全离线，数据仅存本机"
+    const val privacyNote = "离线优先，数据存本机；可选自托管同步"
 }

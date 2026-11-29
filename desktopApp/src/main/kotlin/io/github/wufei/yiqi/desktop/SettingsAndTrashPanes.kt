@@ -664,7 +664,8 @@ fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
                                     },
                                     onPurge = {
                                         val commit = {
-                                            val candidatePaths = db.yiqi.attachmentsQueries.selectForIdea(idea._id).executeAsList().map { it.path }
+                                            val candidatePaths = db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
+                                                .filter { it.idea == idea._id }.map { it.path }
                                             db.yiqi.transaction {
                                                 db.yiqi.attachmentsQueries.deleteForIdea(idea._id)
                                                 db.yiqi.ideasQueries.deleteIdeaHard(idea._id)
@@ -737,7 +738,8 @@ fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
                                     },
                                     onPurge = {
                                         val commit = {
-                                            val candidatePaths = db.yiqi.attachmentsQueries.selectForNote(n._id).executeAsList().map { it.path }
+                                            val candidatePaths = db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
+                                                .filter { it.note == n._id }.map { it.path }
                                             db.yiqi.transaction {
                                                 db.yiqi.attachmentsQueries.deleteForNote(n._id)
                                                 db.yiqi.notesQueries.deleteNoteHard(n._id)
@@ -772,7 +774,9 @@ fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
                         try {
                             val deletedNoteIds = deletedNotes.mapTo(HashSet()) { it._id }
                             val deletedIdeaIds = deletedIdeas.mapTo(HashSet()) { it._id }
-                            val candidatePaths = db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
+                            val allAttachments = db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
+                            val deletedAttachmentIds = allAttachments.filter { it.deleted != 0L }.map { it._id }
+                            val candidatePaths = allAttachments
                                 .filter { (it.note in deletedNoteIds) || (it.idea in deletedIdeaIds) || it.deleted != 0L }
                                 .map { it.path }
                             db.yiqi.transaction {
@@ -786,6 +790,9 @@ fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
                                 db.yiqi.ideasQueries.purgeDeletedIdeas()
                                 db.yiqi.habit_logsQueries.deleteOrphanHabitLogs()
                                 db.yiqi.habitsQueries.purgeDeletedHabits()
+                                deletedAttachmentIds.forEach { attId ->
+                                    db.yiqi.attachmentsQueries.deleteAttachment(attId)
+                                }
                             }
                             WindowsMedia.deleteUnusedMediaFiles(db, candidatePaths)
                             WindowsMedia.clearThumbCache()

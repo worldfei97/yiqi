@@ -130,6 +130,77 @@ class Tier2BoundaryE2ETest {
     }
 
     @Test
+    fun T2_G1_06_droppedAndDeletedIdeaAttachmentsStayDeletedAcrossTrashRestore() = withTempDir("t2g1-06-") { dir ->
+        val mediaDir = File(dir, "media").apply { mkdirs() }
+        val dropPng = createPngBytes("drop-att")
+        val keepPng = createPngBytes("keep-att")
+        val singleDelPng = createPngBytes("single-del-att")
+        File(mediaDir, "drop.png").writeBytes(dropPng)
+        File(mediaDir, "keep.png").writeBytes(keepPng)
+        File(mediaDir, "single-del.png").writeBytes(singleDelPng)
+
+        useFileDb(dir) { db ->
+            // 1. Idea converted to Task with allowDropAttachments = true -> Trash restore must NOT resurrect dropped attachment
+            val ideaDrop = IdeaActions.createIdea(
+                db = db,
+                content = "带附件转待办后恢复",
+                attachments = listOf(
+                    IdeaActions.IdeaAttachmentInput("drop.png", "image/png", dropPng.size.toLong(), 0L, NoteUtils.sha256(dropPng)),
+                ),
+                nowMillis = FIXED_NOW,
+            )!!
+            assertNotNull(
+                IdeaActions.convertIdeaToTask(
+                    db = db,
+                    ideaId = ideaDrop,
+                    dueMillis = FIXED_NOW + HOUR_MS,
+                    allowDropAttachments = true,
+                    nowMillis = FIXED_NOW + 100L,
+                )
+            )
+            db.yiqi.transaction {
+                IdeaActions.restoreIdea(db, ideaDrop, FIXED_NOW + 200L)
+                db.yiqi.attachmentsQueries.restoreForIdea(FIXED_NOW + 200L, ideaDrop)
+            }
+            assertTrue(db.yiqi.attachmentsQueries.selectForIdea(ideaDrop).executeAsList().isEmpty())
+            assertTrue(db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList().single { it.path == "drop.png" }.deleted > 0L)
+
+            // 2. Individually deleted attachment stays deleted across Idea soft-delete + Trash restore,
+            //    while disk media is preserved until TrashAutoPurge deletes the DB row.
+            val idea2 = IdeaActions.createIdea(
+                db = db,
+                content = "保留与单删附件",
+                attachments = listOf(
+                    IdeaActions.IdeaAttachmentInput("keep.png", "image/png", keepPng.size.toLong(), 0L, NoteUtils.sha256(keepPng)),
+                    IdeaActions.IdeaAttachmentInput("single-del.png", "image/png", singleDelPng.size.toLong(), 0L, NoteUtils.sha256(singleDelPng)),
+                ),
+                nowMillis = FIXED_NOW,
+            )!!
+            val singleDelRow = db.yiqi.attachmentsQueries.selectForIdea(idea2).executeAsList().single { it.path == "single-del.png" }
+            db.yiqi.attachmentsQueries.softDeleteDetachedAttachment(FIXED_NOW + 150L, FIXED_NOW + 150L, singleDelRow._id)
+            assertEquals(0, NoteUtils.deleteUnusedMediaFiles(db, mediaDir, listOf("single-del.png")))
+            assertTrue(File(mediaDir, "single-del.png").isFile, "Media file referenced by Trash tombstone must stay on disk until purge")
+
+            IdeaActions.softDeleteIdea(db, idea2, FIXED_NOW + 250L)
+            db.yiqi.transaction {
+                IdeaActions.restoreIdea(db, idea2, FIXED_NOW + 300L)
+                db.yiqi.attachmentsQueries.restoreForIdea(FIXED_NOW + 300L, idea2)
+            }
+            val activeAfterRestore = db.yiqi.attachmentsQueries.selectForIdea(idea2).executeAsList()
+            assertEquals(listOf("keep.png"), activeAfterRestore.map { it.path })
+
+            // Once retention expires, TrashAutoPurge removes standalone tombstones and disk files
+            val purged = TrashAutoPurge.purgeExpired(db, FIXED_NOW + 150L + 30 * DAY_MS) { rel ->
+                File(mediaDir, rel).delete()
+            }
+            assertTrue(purged.purgedAttachments >= 2)
+            assertFalse(File(mediaDir, "single-del.png").exists())
+            assertFalse(File(mediaDir, "drop.png").exists())
+            assertTrue(File(mediaDir, "keep.png").isFile)
+        }
+    }
+
+    @Test
     fun T2_G1_04_convertMissingOrDeletedIdeaReturnsNull() = withTempDir("t2g1-04-") { dir ->
         useFileDb(dir) { db ->
             db.yiqi.listsQueries.insertList("工作", 1L, 0L, 2L, "l-w", FIXED_NOW)
