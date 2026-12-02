@@ -57,6 +57,7 @@ import androidx.compose.ui.window.Dialog
 import io.github.wufei.yiqi.db.Habits
 import io.github.wufei.yiqi.db.Ideas
 import io.github.wufei.yiqi.db.Notes
+import io.github.wufei.yiqi.db.Projects
 import io.github.wufei.yiqi.db.Tasks
 import io.github.wufei.yiqi.notes.Markdown
 import io.github.wufei.yiqi.notes.NoteUtils
@@ -65,6 +66,7 @@ import kotlinx.coroutines.delay
 private sealed interface SearchRow {
     data class Header(val title: String, val count: Int) : SearchRow
     data class TaskRow(val task: Tasks) : SearchRow
+    data class ProjectRow(val project: Projects) : SearchRow
     data class IdeaRow(val idea: Ideas) : SearchRow
     data class HabitRow(val habit: Habits) : SearchRow
     data class NoteRow(val note: Notes) : SearchRow
@@ -73,6 +75,7 @@ private sealed interface SearchRow {
 private fun SearchRow.key(): String? = when (this) {
     is SearchRow.Header -> null
     is SearchRow.TaskRow -> "t-${task._id}"
+    is SearchRow.ProjectRow -> "p-${project._id}"
     is SearchRow.IdeaRow -> "i-${idea._id}"
     is SearchRow.HabitRow -> "h-${habit._id}"
     is SearchRow.NoteRow -> "n-${note._id}"
@@ -89,6 +92,7 @@ fun DesktopGlobalSearchDialog(
     onOpenHabit: (Long) -> Unit,
     onOpenNote: (Long) -> Unit,
     onOpenIdea: (Long) -> Unit,
+    onOpenProject: (Long) -> Unit = {},
     onClose: () -> Unit,
 ) {
     val db = DesktopApp.db
@@ -107,6 +111,7 @@ fun DesktopGlobalSearchDialog(
     }
     val showIdeas = domainFilter == 0 || domainFilter == 1
     val showTasks = domainFilter == 0 || domainFilter == 2
+    val showProjects = domainFilter == 0 || domainFilter == 5
     val showHabits = domainFilter == 0 || domainFilter == 3
     val showNotes = domainFilter == 0 || domainFilter == 4
 
@@ -116,6 +121,10 @@ fun DesktopGlobalSearchDialog(
             if (showTasks && result.tasks.isNotEmpty()) {
                 add(SearchRow.Header("待办", result.tasks.size))
                 result.tasks.forEach { add(SearchRow.TaskRow(it)) }
+            }
+            if (showProjects && result.projects.isNotEmpty()) {
+                add(SearchRow.Header("项目", result.projects.size))
+                result.projects.forEach { add(SearchRow.ProjectRow(it)) }
             }
             if (showIdeas && result.ideas.isNotEmpty()) {
                 add(SearchRow.Header("想法", result.ideas.size))
@@ -160,6 +169,7 @@ fun DesktopGlobalSearchDialog(
         onClose()
         when {
             key.startsWith("t-") -> onOpenTask(key.removePrefix("t-").toLongOrNull() ?: return)
+            key.startsWith("p-") -> onOpenProject(key.removePrefix("p-").toLongOrNull() ?: return)
             key.startsWith("i-") -> onOpenIdea(key.removePrefix("i-").toLongOrNull() ?: return)
             key.startsWith("h-") -> onOpenHabit(key.removePrefix("h-").toLongOrNull() ?: return)
             key.startsWith("n-") -> onOpenNote(key.removePrefix("n-").toLongOrNull() ?: return)
@@ -203,7 +213,7 @@ fun DesktopGlobalSearchDialog(
                     onValueChange = { query = it },
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().focusRequester(focus).onPreviewKeyEvent { keyHandler(it) },
-                    placeholder = { Text("全局搜索想法、待办、习惯、记事…") },
+                    placeholder = { Text("全局搜索想法、待办、项目、习惯、记事…") },
                     singleLine = true,
                     leadingIcon = { Icon(Icons.Filled.Search, null, Modifier.size(18.dp)) },
                 )
@@ -217,6 +227,7 @@ fun DesktopGlobalSearchDialog(
                         0 to "全部",
                         1 to "想法${if (q.isNotEmpty()) " (${result.ideas.size})" else ""}",
                         2 to "待办${if (q.isNotEmpty()) " (${result.tasks.size})" else ""}",
+                        5 to "项目${if (q.isNotEmpty()) " (${result.projects.size})" else ""}",
                         3 to "习惯${if (q.isNotEmpty()) " (${result.habits.size})" else ""}",
                         4 to "记事${if (q.isNotEmpty()) " (${result.notes.size})" else ""}",
                     ).forEach { (idx, label) ->
@@ -246,7 +257,7 @@ fun DesktopGlobalSearchDialog(
                 Box(Modifier.weight(1f, fill = false).fillMaxWidth()) {
                     if (q.isEmpty()) {
                         Text(
-                            "输入关键词即可同时检索四域内容",
+                            "输入关键词即可同时检索想法、待办、项目、习惯与记事",
                             fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.outline,
                             modifier = Modifier.padding(12.dp),
@@ -279,6 +290,28 @@ fun DesktopGlobalSearchDialog(
                                             Text(t.title, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             if (t.due != null) {
                                                 Text(dateHead(t.due!!), fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                                            }
+                                        }
+                                    }
+                                    is SearchRow.ProjectRow -> {
+                                        val p = row.project
+                                        SearchResultRow(
+                                            selected = selectedKey == row.key(),
+                                            onClick = { activate(row.key()) },
+                                        ) {
+                                            Icon(listIcon(p.icon), null, Modifier.size(16.dp), tint = Pal.paint(Color(p.color.toInt()), dark))
+                                            Spacer(Modifier.width(10.dp))
+                                            Text(p.title, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            if (p.description.isNotBlank()) {
+                                                Text(
+                                                    p.description.take(18),
+                                                    fontSize = 11.sp,
+                                                    color = MaterialTheme.colorScheme.outline,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            } else {
+                                                Text("项目", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
                                             }
                                         }
                                     }

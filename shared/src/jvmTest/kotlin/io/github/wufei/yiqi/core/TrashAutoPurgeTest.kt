@@ -3,6 +3,7 @@ package io.github.wufei.yiqi.core
 import io.github.wufei.yiqi.db.memDb
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class TrashAutoPurgeTest {
@@ -137,5 +138,46 @@ class TrashAutoPurgeTest {
         assertEquals(setOf("h-recent"), db.yiqi.habitsQueries.selectAllHabits().executeAsList().map { it.uuid }.toSet())
         assertEquals(setOf("hl-recent"), db.yiqi.habit_logsQueries.selectAllLogs().executeAsList().map { it.uuid }.toSet())
         assertEquals(setOf("idea-orphan.m4a", "standalone-expired.png"), deletedFiles.toSet())
+    }
+
+    @Test
+    fun purgesExpiredProjectsAfterUnassigningTheirTasks() {
+        val db = memDb()
+        val now = 1_750_000_000_000L
+        val expiredAt = now - 30 * dayMs
+        val recentAt = now - 29 * dayMs
+        val createdAt = now - 40 * dayMs
+
+        // 过期软删项目 + 名下残留任务（含仍活跃的任务与已软删的任务）
+        db.yiqi.projectsQueries.insertProject(
+            "过期项目", "", 1L, 0L, null, 0L, 0L, 0L, createdAt, "pj-expired", expiredAt,
+        )
+        val expiredProjectId = db.yiqi.projectsQueries.selectProjectIdByUuid("pj-expired").executeAsOne()
+        db.yiqi.projectsQueries.softDeleteProject(expiredAt, expiredAt, expiredProjectId)
+        db.yiqi.tasksQueries.insertProjectTask("项目内残留任务", "", 0L, createdAt, null, null, expiredProjectId, 0L, "pt-left", createdAt)
+
+        // 最近软删项目（29 天，不应清理）
+        db.yiqi.projectsQueries.insertProject(
+            "最近删除项目", "", 1L, 0L, null, 0L, 0L, 0L, createdAt, "pj-recent", recentAt,
+        )
+        val recentProjectId = db.yiqi.projectsQueries.selectProjectIdByUuid("pj-recent").executeAsOne()
+        db.yiqi.projectsQueries.softDeleteProject(recentAt, recentAt, recentProjectId)
+        db.yiqi.tasksQueries.insertProjectTask("最近项目任务", "", 0L, createdAt, null, null, recentProjectId, 0L, "pt-recent", createdAt)
+
+        val result = TrashAutoPurge.purgeExpired(db, nowMillis = now)
+
+        assertEquals(1, result.purgedProjects)
+        assertEquals(0, result.purgedTasks, "名下任务行不随项目硬删，仅解绑")
+        assertEquals(1, result.totalPurged)
+
+        // 过期项目已硬删；名下任务先解绑（project_id = NULL），行本身保留
+        assertTrue(db.yiqi.projectsQueries.selectAllProjects().executeAsList().none { it.uuid == "pj-expired" })
+        val leftTask = db.yiqi.tasksQueries.selectAllTasks().executeAsList().first { it.uuid == "pt-left" }
+        assertNull(leftTask.project_id, "硬删项目前应先 unassign 避免悬空外键")
+
+        // 未过期项目与其任务原样保留
+        val recentTask = db.yiqi.tasksQueries.selectAllTasks().executeAsList().first { it.uuid == "pt-recent" }
+        assertEquals(recentProjectId, recentTask.project_id)
+        assertTrue(db.yiqi.projectsQueries.selectAllProjects().executeAsList().any { it.uuid == "pj-recent" })
     }
 }

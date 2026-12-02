@@ -6,8 +6,8 @@
 
 ## 四域正交模型
 
-- **想法（Ideas）**：临时的灵感/想法。零负担快速捕获（文字、图片/拍照、按住说话录音、Windows `Ctrl+Alt+Y` 全局速记浮条与 `Ctrl+V` 贴图），可一键**转待办 / 转习惯 / 归入记事**（附件随记事完整保留）。
-- **待办（Tasks）**：准备在**固定日期**要做的事情。必带日期、可选时段、优先级与子任务，支持自定义提醒偏移或关闭提醒、日历月/周/日时间轴与双端闹钟级强提醒；不再混入长期重复，未定日期可**退回想法**。
+- **想法（Ideas）**：临时的灵感/想法。零负担快速捕获（文字、图片/拍照、按住说话录音、Windows `Ctrl+Alt+Y` 全局速记浮条与 `Ctrl+V` 贴图），可一键**转待办 / 转习惯 / 归入记事**（附件随记事完整保留），也可转入项目成为项目主任务。
+- **待办（Tasks）**：准备在**固定日期**要做的事情。必带日期、可选时段、优先级与子任务，支持自定义提醒偏移或关闭提醒、日历月/周/日时间轴与双端闹钟级强提醒；不再混入长期重复，未定日期可**退回想法**。域内提供**项目（Projects）**一级结构化视图——项目 → 主任务 → 子任务三层拆解，主任务支持**待排期**（仅出现在项目视图，排期后自动进入「今天 / 最近 7 天 / 计划 / 日历」并触发提醒），子任务勾选实时推进项目加权进度条；删除项目可选「连同主任务移入回收站」或「仅删项目保留任务」。
 - **习惯（Habits）**：长久的规律的事。每天 / 每周指定星期 / 每周 N 次，单次勾选或计次打卡（如喝水 8 杯），早/中/晚分组、未达标智能提醒、连续天数（Streak）、月度补打日历与年度热力图；**隔天自动翻篇，不堆积逾期焦虑**。
 - **记事（Notes）**：长久保存的任意内容。自定义分类清单（色轮 + 20 图标、置顶排序）、Markdown 正文，聚焦**图片 / 视频 / 录音**三大多媒体附件，双端画廊、播放与原生录音互通。
 
@@ -15,12 +15,12 @@
 
 - **双端强提醒**：Android 系统闹钟级锁屏全屏提醒、可调响铃/仅震动与后台守护；Windows 单实例托盘常驻、置顶强提醒窗、休眠唤醒补发与开机自启。
 - **柔彩界面**：8 档强调色、跟随系统深浅色、「小栖」矢量角色互动，以及动态/静态双动效与原生粒子消散。
-- **离线逃生通道**：本地 SQLite 永远是一等数据源；ZIP 整库备份（`data.json + media/`）双端互通，另有每日滚动自动备份与回收站 30 天自动清理。
-- **自托管账号同步**：仓库内 `server` 模块提供邮箱密码注册登录、设备管理与 `server_seq` 单调游标增量同步（LWW 冲突裁决），媒体按 SHA-256 内容寻址秒传去重；首次同步前自动生成 `pre-sync-*.zip` 本地兜底备份，退出登录保留本地数据。
+- **离线逃生通道**：本地 SQLite 永远是一等数据源；ZIP 整库备份（`data.json + media/`，schema v15 含项目三层）双端互通，另有每日滚动自动备份与回收站 30 天自动清理。
+- **自托管账号同步**：仓库内 `server` 模块提供邮箱密码注册登录、设备管理与 `server_seq` 单调游标增量同步（LWW 冲突裁决，项目/主任务/子任务全表同步，乱序到达自动挂起重放），媒体按 SHA-256 内容寻址秒传去重；首次同步前自动生成 `pre-sync-*.zip` 本地兜底备份，退出登录保留本地数据。
 
 ## 技术栈与模块结构
 
-- `shared`：跨端业务核心（QuickAdd、HabitMath、TaskGrouper、Reminds、IdeaActions、SQLDelight Schema 与迁移、Backup、SyncEngine）及 JVM 单元/集成测试。
+- `shared`：跨端业务核心（QuickAdd、HabitMath、TaskGrouper、Reminds、IdeaActions、ProjectMath/ProjectActions、SQLDelight Schema 与迁移、Backup、SyncEngine）及 JVM 单元/集成测试。
 - `androidApp`：Android 客户端（Jetpack Compose + Material 3，`minSdk = 26`，`targetSdk = 35`）。
 - `desktopApp`：Windows 桌面客户端（Compose for Desktop、托盘常驻、全局热键、原生录音/波形回放与 MSI 打包）。
 - `server`：`yiqi-sync` 轻量自托管服务端（Kotlin JVM 17 + `jdk.httpserver` + SQLite WAL），含 `Dockerfile` 与 `docker-compose.yml`。
@@ -30,7 +30,7 @@
 ## 构建与测试（全程离线）
 
 ```powershell
-# 共享核心 + 同步引擎集成测试（含 4.sqm 迁移、HabitMath、Backup v14、SyncEngine × :server）
+# 共享核心 + 同步引擎集成测试（含 4/5.sqm 迁移、HabitMath、ProjectMath/ProjectActions、Backup v15、SyncEngine × :server）
 gradle.bat -p "F:\20_projects\yiqi" :shared:jvmTest --offline
 
 # 服务端单元与 HTTP 集成测试

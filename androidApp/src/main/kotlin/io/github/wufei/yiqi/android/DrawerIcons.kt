@@ -151,6 +151,21 @@ val IcPlan: ImageVector = smartVector("IcPlan").apply {
     )
 }.build()
 
+/** 项目：文件夹（外壳环 + 页签 + 内部三级阶梯线，示意「项目 → 主任务 → 子任务」）。 */
+val IcProject: ImageVector = smartVector("IcProject").apply {
+    addPath(
+        pathData = PathBuilder().apply {
+            roundRect(3f, 5f, 21f, 20f, 2f)
+            roundRect(5f, 7f, 19f, 18f, 1f)
+        }.nodes,
+        fill = SolidColorBlack, pathFillType = PathFillType.EvenOdd,
+    )
+    addPath(pathData = PathBuilder().apply { roundRect(3f, 5f, 9.4f, 8.8f, 1.2f) }.nodes, fill = SolidColorBlack)
+    addPath(pathData = PathBuilder().apply { roundRect(7.4f, 10.6f, 13.4f, 12.2f, 0.6f) }.nodes, fill = SolidColorBlack)
+    addPath(pathData = PathBuilder().apply { roundRect(7.4f, 13.6f, 16.4f, 15.2f, 0.6f) }.nodes, fill = SolidColorBlack)
+    addPath(pathData = PathBuilder().apply { roundRect(7.4f, 16.6f, 11.8f, 18.2f, 0.6f) }.nodes, fill = SolidColorBlack)
+}.build()
+
 /** 已完成：圆环 + 对勾。 */
 val IcDone: ImageVector = smartVector("IcDone").apply {
     addPath(

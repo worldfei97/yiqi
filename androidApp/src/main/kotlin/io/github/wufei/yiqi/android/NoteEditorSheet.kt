@@ -445,7 +445,7 @@ fun NoteEditorSheet(
         app.db.yiqi.listsQueries.selectAllLists().executeAsList()
             .firstOrNull { it._id == listId && it.deleted == 0L }
     }
-    val listName = selectedList?.name ?: "未分类"
+    val listName = selectedList?.takeIf { it.uuid != UNFILED_LIST_UUID }?.name ?: "无清单"
     val savedImages = remember(attachments) { orderedMediaAttachments(attachments, "image/") }
     val stagedImages = remember(staged) { staged.filter { it.mime.startsWith("image/") } }
     val imageFiles = remember(savedImages, stagedImages) {
@@ -884,12 +884,14 @@ fun NoteEditorSheet(
     if (showListPick) {
         val noteLists = remember(dataVersion) {
             app.db.yiqi.listsQueries.selectAllLists().executeAsList()
-                .filter { it.deleted == 0L && it.default_kind == 2L }
+                .filter { it.deleted == 0L && it.default_kind == 2L && it.uuid != UNFILED_LIST_UUID }
         }
         NoteListPickerDialog(
             noteLists = noteLists,
             selectedId = listId,
             dark = dark,
+            unfiledOptionId = app.unfiledListId(),
+            unfiledOptionLabel = "无清单（仅全部记事）",
             onSelect = { listId = it; showListPick = false },
             onCreateNew = { showListPick = false; showNewList = true },
             onDismiss = { showListPick = false },

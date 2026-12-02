@@ -99,6 +99,7 @@ import androidx.compose.ui.window.DialogProperties
 import io.github.wufei.yiqi.core.QuickAdd
 import io.github.wufei.yiqi.core.Reminds
 import io.github.wufei.yiqi.core.TaskGrouper
+import io.github.wufei.yiqi.db.Projects
 import io.github.wufei.yiqi.db.Tasks
 import io.github.wufei.yiqi.notes.IdeaActions
 import kotlinx.coroutines.delay
@@ -127,6 +128,7 @@ fun TasksPane(
     searchFocus: FocusRequester,
     onEdit: (Long, Long?, Long?) -> Unit,
     onOpenCalendar: () -> Unit = {},
+    onOpenProject: (Long) -> Unit = {},
     onModalStateChange: (Boolean) -> Unit = {},
 ) {
     val db = DesktopApp.db
@@ -136,6 +138,9 @@ fun TasksPane(
     }
     val lists = remember(version) {
         db.yiqi.listsQueries.selectAllLists().executeAsList().filter { it.deleted == 0L }
+    }
+    val projectsById = remember(version) {
+        db.yiqi.projectsQueries.selectAliveProjects().executeAsList().associateBy { it._id }
     }
     val subCountsByTask = remember(version) {
         db.yiqi.subsQueries.selectAllSubs().executeAsList()
@@ -527,6 +532,7 @@ fun TasksPane(
                     dark = dark,
                     buckets = planBuckets,
                     subCountsByTask = subCountsByTask,
+                    projectsById = projectsById,
                     selectingMode = selectingMode,
                     selectedIds = selectedIds,
                     onToggleSelect = { id ->
@@ -569,6 +575,7 @@ fun TasksPane(
                         }
                     },
                     onDelete = { task -> deletingTask = task },
+                    onOpenProject = onOpenProject,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             } else {
@@ -610,6 +617,7 @@ fun TasksPane(
                                     dark = dark,
                                     t = task,
                                     subProgress = subCountsByTask[task._id],
+                                    project = task.project_id?.let { projectsById[it] },
                                     selectingMode = selectingMode,
                                     selected = task._id in selectedIds,
                                     onToggleSelect = {
@@ -618,6 +626,7 @@ fun TasksPane(
                                     onDelete = { deletingTask = task },
                                     onReturnedToIdea = { statusNotice = "已退回「想法」" },
                                     onEdit = { id, pre -> onEdit(id, pre, null) },
+                                    onOpenProject = onOpenProject,
                                 )
                             }
                         }
@@ -718,12 +727,14 @@ private fun TaskRow(
     dark: Boolean,
     t: Tasks,
     subProgress: Pair<Int, Int>?,
+    project: Projects?,
     selectingMode: Boolean,
     selected: Boolean,
     onToggleSelect: () -> Unit,
     onDelete: () -> Unit,
     onReturnedToIdea: () -> Unit = {},
     onEdit: (Long, Long?) -> Unit,
+    onOpenProject: (Long) -> Unit = {},
 ) {
     val db = DesktopApp.db
     val density = LocalDensity.current
@@ -867,6 +878,28 @@ private fun TaskRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.height(22.dp),
                 ) {
+                    // 项目胶囊：彩色圆点 + 项目名，点击直达项目详情
+                    if (project != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(Pal.radiusCapsule))
+                                .background(Pal.paint(Color(project.color.toInt()), dark).copy(alpha = if (dark) 0.22f else 0.13f))
+                                .clickable { onOpenProject(project._id) }
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Box(Modifier.size(6.dp).clip(CircleShape).background(Pal.paint(Color(project.color.toInt()), dark)))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                project.title,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Pal.paint(Color(project.color.toInt()), dark),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                     if (!done && t.priority >= 2L) {
                         val pColor = Pal.priorityRing(t.priority, dark)
                         Box(

@@ -14,6 +14,9 @@ CREATE TABLE tasks (
   list_id INTEGER,
   "end" INTEGER,
   deleted INTEGER NOT NULL DEFAULT 0,
+  -- 项目待办：project_id != null 为项目主任务，允许 due = NULL（待排期，仅出现在项目视图）
+  project_id INTEGER,
+  sort INTEGER NOT NULL DEFAULT 0,
   -- 同步地基：一次性任务发 uuid；重复实例 uuid 为 NULL，按 (series, slot) 幂等
   uuid TEXT,
   updated_at INTEGER NOT NULL DEFAULT 0
@@ -21,6 +24,7 @@ CREATE TABLE tasks (
 
 CREATE UNIQUE INDEX task_occurrence ON tasks(series, slot);
 CREATE UNIQUE INDEX sync_uuid_tasks ON tasks(uuid) WHERE uuid IS NOT NULL;
+CREATE INDEX tasks_project ON tasks(project_id) WHERE project_id IS NOT NULL;
 
 insertInstance:
 INSERT OR IGNORE INTO tasks (title, note, priority, list_id, created, series, slot, due)
@@ -56,6 +60,35 @@ SELECT _id FROM tasks WHERE uuid = ?;
 
 updateOneOff:
 UPDATE tasks SET title = ?, note = ?, priority = ?, due = ?, "end" = ?, list_id = ?, updated_at = ? WHERE _id = ?;
+
+insertProjectTask:
+INSERT INTO tasks (title, note, priority, created, due, "end", project_id, sort, uuid, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+updateTaskWithProject:
+UPDATE tasks SET title = ?, note = ?, priority = ?, due = ?, "end" = ?, list_id = ?, project_id = ?, updated_at = ?
+WHERE _id = ?;
+
+selectTasksByProject:
+SELECT * FROM tasks WHERE project_id = ? AND deleted = 0 ORDER BY done ASC, sort ASC, _id ASC;
+
+setTaskProject:
+UPDATE tasks SET project_id = ?, updated_at = ? WHERE _id = ?;
+
+setTaskSort:
+UPDATE tasks SET sort = ?, updated_at = ? WHERE _id = ?;
+
+unassignProjectTasks:
+UPDATE tasks SET project_id = NULL, updated_at = ? WHERE project_id = ?;
+
+softDeleteProjectTasks:
+UPDATE tasks SET deleted = ?, updated_at = ? WHERE project_id = ? AND deleted = 0;
+
+restoreProjectTasksByTimestamp:
+UPDATE tasks SET deleted = 0, updated_at = ? WHERE project_id = ? AND deleted = ?;
+
+selectMaxSortInProject:
+SELECT MAX(sort) FROM tasks WHERE project_id = ? AND deleted = 0;
 
 restoreTask:
 UPDATE tasks SET deleted = 0, updated_at = ? WHERE _id = ?;

@@ -5,17 +5,18 @@ import app.cash.sqldelight.db.SqlDriver
 
 /**
  * 统一数据库 Schema 版本管理（Android `AndroidSqliteDriver` 与桌面 `JdbcSqliteDriver` 共用口径）：
- * - 新建库：直接 `Schema.create` 并写入 `PRAGMA user_version = 5`；
- * - 历史桌面库（`user_version == 0` 但表已存在）：按 `sqlite_master` / `PRAGMA table_info` 渐进补齐缺失列与 `4.sqm`；
- * - 常规版本号库（`0 < user_version < 5`）：走 `YiqiDatabase.Schema.migrate`；
- * - 补齐 9 张同步事实表的 `uuid` 与 `habit_logs.habit_uuid`。
+ * - 新建库：直接 `Schema.create` 并写入 `PRAGMA user_version = 6`；
+ * - 历史桌面库（`user_version == 0` 但表已存在）：按 `sqlite_master` / `PRAGMA table_info` 渐进补齐缺失列与 `4.sqm`/`5.sqm`；
+ * - 常规版本号库（`0 < user_version < 6`）：走 `YiqiDatabase.Schema.migrate`；
+ * - 补齐 10 张同步事实表的 `uuid` 与 `habit_logs.habit_uuid`。
  */
 object SchemaMigrations {
 
-    const val CURRENT_VERSION: Long = 5L
+    const val CURRENT_VERSION: Long = 6L
     const val UNFILED_LIST_UUID = "7c3a1d9e-4b2f-4c6a-8d5e-1f0a2b3c4d5e"
 
     private val SYNCED_TABLES = listOf(
+        "projects",
         "lists",
         "ideas",
         "tasks",
@@ -67,9 +68,9 @@ object SchemaMigrations {
         ).value
 
     /**
-     * 打开并升级到 v5：
-     * - 幂等处理 `user_version == 0`（新建 vs 历史未打版本号桌面库）、`1..4 -> 5`；
-     * - 校验并拒绝 `user_version > 5`；
+     * 打开并升级到 v6：
+     * - 幂等处理 `user_version == 0`（新建 vs 历史未打版本号桌面库）、`1..5 -> 6`；
+     * - 校验并拒绝 `user_version > 6`；
      * - 可选执行 `DataMigrator.migrate`（默认开启）或仅执行 `backfillUuids`。
      */
     fun openAndMigrate(
@@ -104,6 +105,9 @@ object SchemaMigrations {
                 if (!tableExists(driver, "ideas")) {
                     YiqiDatabase.Schema.migrate(driver, 4L, 5L).value
                 }
+                if (!tableExists(driver, "projects")) {
+                    YiqiDatabase.Schema.migrate(driver, 5L, 6L).value
+                }
                 writeUserVersion(driver, CURRENT_VERSION)
             }
             userVersion in 1L until CURRENT_VERSION -> {
@@ -131,7 +135,7 @@ object SchemaMigrations {
         driver.execute(null, "UPDATE tasks SET \"end\" = NULL WHERE \"end\" = 0", 0, null).value
 
     /**
-     * 为 9 张同步事实表补齐缺失的 UUID v4 与初始 `updated_at`，并回填 `habit_logs.habit_uuid`。
+     * 为 10 张同步事实表补齐缺失的 UUID v4 与初始 `updated_at`，并回填 `habit_logs.habit_uuid`。
      * 返回本次新生成 UUID 的行数。
      */
     fun backfillUuids(db: Db, nowMillis: Long): Int {

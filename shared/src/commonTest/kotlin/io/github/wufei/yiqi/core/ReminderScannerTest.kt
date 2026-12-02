@@ -12,7 +12,8 @@ class ReminderScannerTest {
     private fun task(due: Long?, end: Long? = null, done: Long = 0, deleted: Long = 0) = Tasks(
         _id = 1, title = "t", done = done, created = 0, due = due, remind = null, note = "",
         priority = 0, private_ = 0, series = null, slot = null, completed = null,
-        list_id = null, end = end, deleted = deleted, uuid = null, updated_at = 0,
+        list_id = null, end = end, deleted = deleted, project_id = null, sort = 0,
+        uuid = null, updated_at = 0,
     )
 
     private fun reminder(minutes: Long = 0, snooze: Long? = null, deleted: Long = 0) = Reminders(

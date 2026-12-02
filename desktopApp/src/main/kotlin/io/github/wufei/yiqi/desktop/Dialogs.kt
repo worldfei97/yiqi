@@ -485,13 +485,13 @@ fun RenameListDialog(list: Lists, onClose: () -> Unit) {
     )
 }
 
-/** 删除清单确认弹窗（记事自动回落「未分类」）。 */
+/** 删除清单确认弹窗（记事仍保留在「全部记事」中）。 */
 @Composable
 fun DeleteListDialog(list: Lists, onDeleted: (Long) -> Unit, onClose: () -> Unit) {
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("删除清单") },
-        text = { Text("删除「${list.name}」？其中的记事会回落到「未分类」，不会丢失。") },
+        text = { Text("删除「${list.name}」？其中的记事仍会保留在「全部记事」中，不会丢失。") },
         confirmButton = {
             TextButton(onClick = {
                 val db = DesktopApp.db

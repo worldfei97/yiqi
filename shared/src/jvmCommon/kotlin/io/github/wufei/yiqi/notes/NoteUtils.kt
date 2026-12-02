@@ -4,6 +4,7 @@ import io.github.wufei.yiqi.db.Db
 import io.github.wufei.yiqi.db.Habits
 import io.github.wufei.yiqi.db.Ideas
 import io.github.wufei.yiqi.db.Notes
+import io.github.wufei.yiqi.db.Projects
 import io.github.wufei.yiqi.db.Tasks
 import java.io.File
 import java.io.InputStream
@@ -18,19 +19,21 @@ object NoteUtils {
     const val SORT_CREATED = "created"
     const val SORT_TITLE = "title"
 
-    /** 跨「想法 / 待办 / 习惯 / 记事」四域全局搜索分组结果（兼容保留遗留 `ideaTasks` / `ideaNotes`）。 */
+    /** 跨「想法 / 待办 / 习惯 / 记事」四域全局搜索分组结果（含项目直达；兼容保留遗留 `ideaTasks` / `ideaNotes`）。 */
     data class GlobalSearchResult(
         val ideas: List<Ideas> = emptyList(),
         val tasks: List<Tasks> = emptyList(),
         val habits: List<Habits> = emptyList(),
         val notes: List<Notes> = emptyList(),
+        val projects: List<Projects> = emptyList(),
         @Deprecated("Legacy Plan-A compatibility field; will be removed after M2/M3 UI migration")
         val ideaTasks: List<Tasks> = emptyList(),
         @Deprecated("Legacy Plan-A compatibility field; will be removed after M2/M3 UI migration")
         val ideaNotes: List<Notes> = emptyList(),
     ) {
         val totalIdeas: Int get() = ideas.size + ideaTasks.size + ideaNotes.size
-        val isEmpty: Boolean get() = totalIdeas == 0 && tasks.isEmpty() && habits.isEmpty() && notes.isEmpty()
+        val isEmpty: Boolean
+            get() = totalIdeas == 0 && tasks.isEmpty() && habits.isEmpty() && notes.isEmpty() && projects.isEmpty()
     }
 
     /** 计算字节数组的 lowercase 64 位十六进制 SHA-256 摘要。 */
@@ -129,7 +132,8 @@ object NoteUtils {
     /**
      * 四域全局搜索：
      * - 想法：`ideas(deleted=0)` 按创建时间倒序（兼容保留未迁移的 `ideaTasks` / `ideaNotes`）；
-     * - 待办：`tasks(deleted=0, due!=null || done!=0)`；
+     * - 待办：`tasks(deleted=0, due!=null || done!=0 || project_id!=null)`，并匹配名下未删子任务标题；
+     * - 项目：`projects(deleted=0)` 匹配 `title` 或 `description`；
      * - 习惯：`habits(deleted=0)` 匹配 `title` 或 `description`；
      * - 记事：`notes(deleted=0, list_id!=null)`，Markdown 正文按纯文本检索。
      */
@@ -142,13 +146,19 @@ object NoteUtils {
         val allTasks = db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L }
         val allHabits = db.yiqi.habitsQueries.selectAliveHabits().executeAsList()
         val allNotes = db.yiqi.notesQueries.selectAllNotes().executeAsList().filter { it.deleted == 0L }
+        val allProjects = db.yiqi.projectsQueries.selectAliveProjects().executeAsList()
+        val allSubs = db.yiqi.subsQueries.selectAllSubs().executeAsList().filter { it.deleted == 0L }
+        val subTitlesByTask = allSubs.groupBy({ it.task }, { it.title })
 
         val ideas = allIdeas
             .filter { it.content.contains(q, ignoreCase = true) }
             .take(limitPerGroup)
 
         val ideaTasks = allTasks
-            .filter { it.due == null && it.done == 0L && (it.title.contains(q, true) || it.note.contains(q, true)) }
+            .filter {
+                it.due == null && it.done == 0L && it.project_id == null &&
+                    (it.title.contains(q, true) || it.note.contains(q, true))
+            }
             .sortedByDescending { it.created }
             .take(limitPerGroup)
 
@@ -158,8 +168,17 @@ object NoteUtils {
             .take(limitPerGroup)
 
         val tasks = allTasks
-            .filter { (it.due != null || it.done != 0L) && (it.title.contains(q, true) || it.note.contains(q, true)) }
+            .filter {
+                (it.due != null || it.done != 0L || it.project_id != null) && (
+                    it.title.contains(q, true) || it.note.contains(q, true) ||
+                        subTitlesByTask[it._id].orEmpty().any { it.contains(q, true) }
+                    )
+            }
             .sortedWith(compareBy<Tasks> { it.done != 0L }.thenBy { it.due == null }.thenByDescending { it.due ?: 0L })
+            .take(limitPerGroup)
+
+        val projects = allProjects
+            .filter { it.title.contains(q, ignoreCase = true) || it.description.contains(q, ignoreCase = true) }
             .take(limitPerGroup)
 
         val habits = allHabits
@@ -180,6 +199,7 @@ object NoteUtils {
             tasks = tasks,
             habits = habits,
             notes = notes,
+            projects = projects,
             ideaTasks = ideaTasks,
             ideaNotes = ideaNotes,
         )

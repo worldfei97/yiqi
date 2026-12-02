@@ -71,49 +71,68 @@ object IdeaActions {
         db.yiqi.attachmentsQueries.selectForIdea(ideaId).executeAsList().isEmpty()
 
     /**
-     * 想法 → 待办（强制带日期 `dueMillis`）：
+     * 想法 → 待办（普通待办强制带日期 `dueMillis`；项目主任务 [projectId] != null 时允许 `dueMillis = null` 待排期）：
      * 默认若想法带有附件且 `allowDropAttachments = false`，拒绝转换并返回 `null`；
      * 若 `allowDropAttachments = true`，软删该想法的附件后转为待办。
      */
     fun convertIdeaToTask(
         db: Db,
         ideaId: Long,
-        dueMillis: Long,
+        dueMillis: Long?,
         endMillis: Long? = null,
         priority: Long = 0L,
         reminders: List<Int> = listOf(0),
         allowDropAttachments: Boolean = false,
         nowMillis: Long,
+        projectId: Long? = null,
         taskUuid: String = UUID.randomUUID().toString(),
     ): Long? {
         val idea = db.yiqi.ideasQueries.selectIdeaById(ideaId).executeAsOneOrNull() ?: return null
         if (idea.deleted != 0L) return null
         val activeAttachments = db.yiqi.attachmentsQueries.selectForIdea(ideaId).executeAsList()
         if (activeAttachments.isNotEmpty() && !allowDropAttachments) return null
+        // 普通待办（无项目归属）维持 due 必填口径
+        if (projectId == null && dueMillis == null) return null
 
         val (splitTitle, splitBody) = MarkdownEditorLogic.splitIdeaToMarkdownNote(idea.content, "")
         val effectiveTitle = splitTitle.ifBlank { "（无标题想法）" }
-        val validEnd = endMillis?.takeIf { it > dueMillis }
+        val validEnd = if (dueMillis != null) endMillis?.takeIf { it > dueMillis } else null
 
         var taskId = -1L
         db.yiqi.transaction {
             if (activeAttachments.isNotEmpty() && allowDropAttachments) {
                 db.yiqi.attachmentsQueries.dropForIdea(nowMillis, nowMillis, ideaId)
             }
-            db.yiqi.tasksQueries.insertOneOff(
-                title = effectiveTitle,
-                note = splitBody,
-                priority = priority,
-                private_ = 0L,
-                created = idea.created,
-                due = dueMillis,
-                end = validEnd,
-                list_id = null,
-                uuid = taskUuid,
-                updated_at = nowMillis,
-            )
+            if (projectId == null) {
+                db.yiqi.tasksQueries.insertOneOff(
+                    title = effectiveTitle,
+                    note = splitBody,
+                    priority = priority,
+                    private_ = 0L,
+                    created = idea.created,
+                    due = dueMillis,
+                    end = validEnd,
+                    list_id = null,
+                    uuid = taskUuid,
+                    updated_at = nowMillis,
+                )
+            } else {
+                val sort = (db.yiqi.tasksQueries.selectMaxSortInProject(projectId).executeAsOneOrNull()?.MAX ?: 0L) + 1L
+                db.yiqi.tasksQueries.insertProjectTask(
+                    title = effectiveTitle,
+                    note = splitBody,
+                    priority = priority,
+                    created = idea.created,
+                    due = dueMillis,
+                    end = validEnd,
+                    project_id = projectId,
+                    sort = sort,
+                    uuid = taskUuid,
+                    updated_at = nowMillis,
+                )
+            }
             taskId = db.yiqi.tasksQueries.selectTaskIdByUuid(taskUuid).executeAsOne()
-            if (reminders.isNotEmpty()) {
+            if (dueMillis != null && reminders.isNotEmpty()) {
                 Reminds.replace(db, taskId, reminders, nowMillis)
             }
             db.yiqi.ideasQueries.softDeleteIdea(nowMillis, nowMillis, ideaId)
@@ -256,12 +275,12 @@ object IdeaActions {
 
     // region M1 兼容桥（供未迁移的双端 UI 与既有回归测试使用）
 
-    /** 统计顶部「想法」徽标总数：独立 `ideas` + 兼容旧无日期待办 + 兼容旧未归类记事。 */
+    /** 统计顶部「想法」徽标总数：独立 `ideas` + 兼容旧无日期待办（排除项目待排期主任务） + 兼容旧未归类记事。 */
     @Deprecated("Use countIdeas(db) after M2/M3 UI migration")
     fun countUnifiedIdeas(db: Db): Int {
         val independentIdeas = countIdeas(db)
         val noDateTasks = db.yiqi.tasksQueries.selectAllTasks().executeAsList()
-            .count { it.deleted == 0L && it.done == 0L && it.due == null }
+            .count { it.deleted == 0L && it.done == 0L && it.due == null && it.project_id == null }
         val unfiledIdeas = db.yiqi.notesQueries.selectAllNotes().executeAsList()
             .count { it.deleted == 0L && it.list_id == null }
         return independentIdeas + noDateTasks + unfiledIdeas

@@ -393,6 +393,7 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
     val tasks = remember(dataVersion) { app.db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted != 0L } }
     val habits = remember(dataVersion) { app.db.yiqi.habitsQueries.selectAllHabits().executeAsList().filter { it.deleted != 0L } }
     val notes = remember(dataVersion) { app.db.yiqi.notesQueries.selectAllNotes().executeAsList().filter { it.deleted != 0L } }
+    val projects = remember(dataVersion) { app.db.yiqi.projectsQueries.selectAllProjects().executeAsList().filter { it.deleted != 0L } }
     var filter by remember { mutableIntStateOf(0) } // 0=全部 1=想法 2=待办 3=习惯 4=记事
     var confirmEmpty by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
@@ -400,14 +401,17 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
     var purgeTask by remember { mutableStateOf<Tasks?>(null) }
     var purgeHabit by remember { mutableStateOf<Habits?>(null) }
     var purgeNote by remember { mutableStateOf<Notes?>(null) }
+    var purgeProject by remember { mutableStateOf<io.github.wufei.yiqi.db.Projects?>(null) }
 
-    val totalCount = ideas.size + tasks.size + habits.size + notes.size
+    val totalCount = ideas.size + tasks.size + habits.size + notes.size + projects.size
     val trashBusy = clearing || dissolve?.hasBusy() == true
     val showIdeas = (filter == 0 || filter == 1) && ideas.isNotEmpty()
     val showTasks = (filter == 0 || filter == 2) && tasks.isNotEmpty()
     val showHabits = (filter == 0 || filter == 3) && habits.isNotEmpty()
     val showNotes = (filter == 0 || filter == 4) && notes.isNotEmpty()
-    val visibleAny = showIdeas || showTasks || showHabits || showNotes
+    // 软删项目归入「待办」Tab（项目是待办域内的结构化视图）
+    val showProjects = (filter == 0 || filter == 2) && projects.isNotEmpty()
+    val visibleAny = showIdeas || showTasks || showHabits || showNotes || showProjects
 
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
@@ -553,6 +557,26 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                         }
                     }
                 }
+                if (showProjects) {
+                    projects.forEach { p ->
+                        item("p-${p._id}") {
+                            TrashRowCard(
+                                dissolveKey = "trash-p-${p._id}",
+                                domain = 2,
+                                domainLabel = "项目",
+                                title = p.title,
+                                deletedText = "删除于 " + Ui.dateHead(p.deleted),
+                                onRestore = {
+                                    // 联动恢复同墓碑（deleted == project.deleted）的项目主任务
+                                    io.github.wufei.yiqi.core.ProjectActions.restoreProject(app.db, p._id, true, System.currentTimeMillis())
+                                    Reminders.rescheduleAll(app)
+                                    onBump()
+                                },
+                                onPurge = { purgeProject = p },
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -560,7 +584,7 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
         AlertDialog(
             onDismissRequest = { confirmEmpty = false },
             title = { Text("清空回收站") },
-            text = { Text("彻底删除回收站里的全部想法、待办、习惯和记事（含附件媒体），不可恢复。确定清空吗？") },
+            text = { Text("彻底删除回收站里的全部想法、待办、项目、习惯和记事（含附件媒体），不可恢复。确定清空吗？") },
             confirmButton = {
                 TextButton(
                     enabled = !trashBusy,
@@ -578,6 +602,7 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                             val candidatePaths = allAttachments
                                 .filter { (it.note != null && it.note in deletedNoteIds) || (it.idea != null && it.idea in deletedIdeaIds) || it.deleted != 0L }
                                 .map { it.path }
+                            val now = System.currentTimeMillis()
                             app.db.yiqi.transaction {
                                 app.db.yiqi.tasksQueries.deleteOrphanReminders()
                                 app.db.yiqi.tasksQueries.deleteOrphanSubs()
@@ -589,6 +614,8 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                                 app.db.yiqi.ideasQueries.purgeDeletedIdeas()
                                 app.db.yiqi.habit_logsQueries.deleteOrphanHabitLogs()
                                 app.db.yiqi.habitsQueries.purgeDeletedHabits()
+                                projects.forEach { app.db.yiqi.tasksQueries.unassignProjectTasks(now, it._id) }
+                                app.db.yiqi.projectsQueries.purgeDeletedProjects()
                                 deletedAttachmentIds.forEach { attId ->
                                     app.db.yiqi.attachmentsQueries.deleteAttachment(attId)
                                 }
@@ -700,6 +727,34 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
             dismissButton = { TextButton(onClick = { purgeNote = null }) { Text("取消") } },
         )
     }
+    purgeProject?.let { p ->
+        AlertDialog(
+            onDismissRequest = { purgeProject = null },
+            title = { Text("永久删除") },
+            text = { Text("彻底删除项目「${p.title}」及名下已删除的主任务（含提醒与子任务）？不可恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    purgeProject = null
+                    val commit = {
+                        val doomed = app.db.yiqi.tasksQueries.selectAllTasks().executeAsList()
+                            .filter { it.project_id == p._id && it.deleted != 0L }
+                        app.db.yiqi.transaction {
+                            doomed.forEach { t ->
+                                app.db.yiqi.remindersQueries.deleteForTask(t._id)
+                                app.db.yiqi.subsQueries.deleteForTask(t._id)
+                                app.db.yiqi.tagsQueries.deleteForTask(t._id)
+                                app.db.yiqi.tasksQueries.deleteTaskHard(t._id)
+                            }
+                            app.db.yiqi.projectsQueries.deleteProjectHard(p._id)
+                        }
+                        onBump()
+                    }
+                    if (dissolve != null) dissolve.trigger("trash-p-${p._id}", DissolvePreset.SHATTER, commit) else commit()
+                }) { Text("永久删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { purgeProject = null }) { Text("取消") } },
+        )
+    }
 }
 
 @Composable
@@ -708,6 +763,7 @@ private fun TrashRowCard(
     domain: Int, // 1 想法 2 待办 3 习惯 4 记事
     title: String,
     deletedText: String,
+    domainLabel: String? = null,
     onRestore: () -> Unit,
     onPurge: () -> Unit,
 ) {
@@ -718,6 +774,7 @@ private fun TrashRowCard(
         3 -> ToyKind.MINT to "习惯"
         else -> ToyKind.CORAL to "记事"
     }
+    val tagLabel = domainLabel ?: domainName
     val tagTint = toyTint(kind)
     androidx.compose.material3.Surface(
         shape = RoundedCornerShape(18.dp),
@@ -736,7 +793,7 @@ private fun TrashRowCard(
                         .background(tagTint.fill)
                         .padding(horizontal = 8.dp, vertical = 2.dp),
                 ) {
-                    Text(domainName, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = tagTint.content)
+                    Text(tagLabel, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = tagTint.content)
                 }
                 Spacer(Modifier.width(8.dp))
                 Text(deletedText, fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)

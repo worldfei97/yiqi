@@ -166,7 +166,7 @@ fun IdeasPane(
     }
     val noteLists = remember(version) {
         db.yiqi.listsQueries.selectAllLists().executeAsList()
-            .filter { it.deleted == 0L && it.default_kind == 2L }
+            .filter { it.deleted == 0L && it.default_kind == 2L && it.uuid != UNFILED_LIST_UUID }
             .sortedWith(compareByDescending<Lists> { it.pin }.thenBy { it.sort }.thenBy { it._id })
     }
 
@@ -329,12 +329,12 @@ fun IdeasPane(
         }
     }
 
-    fun archiveIdeaToNotes(idea: Ideas, targetList: Lists) {
+    fun archiveIdeaToNotes(idea: Ideas, targetListId: Long, targetName: String) {
         val now = System.currentTimeMillis()
-        val noteId = IdeaActions.archiveIdeaToNote(db, idea._id, targetList._id, now)
+        val noteId = IdeaActions.archiveIdeaToNote(db, idea._id, targetListId, now)
         if (noteId != null) {
             lastArchivedNoteId = noteId
-            statusNotice = "已转为 Markdown 记事并归入「${targetList.name}」"
+            statusNotice = "已转为 Markdown 记事并归入「$targetName」"
             DesktopApp.bump()
         }
     }
@@ -622,7 +622,8 @@ fun IdeasPane(
                             onPickDate = { pickingDateIdea = idea },
                             onOpenTaskEditor = { requestTaskConversion(idea, todayQuickDueMillis(), null, openEditor = true) },
                             onConvertToHabit = { onConvertToHabit(idea) },
-                            onArchiveToList = { targetList -> archiveIdeaToNotes(idea, targetList) },
+                            onArchiveToAllNotes = { archiveIdeaToNotes(idea, DesktopApp.unfiledListId(), "全部记事") },
+                            onArchiveToList = { targetList -> archiveIdeaToNotes(idea, targetList._id, targetList.name) },
                             onOpenEdit = { editingIdea = idea },
                             onDelete = { deletingIdea = idea },
                             onRemoveAttachment = { att -> attachmentDeleteTarget = idea to att },
@@ -908,6 +909,7 @@ private fun IdeaCard(
     onPickDate: () -> Unit,
     onOpenTaskEditor: () -> Unit,
     onConvertToHabit: () -> Unit,
+    onArchiveToAllNotes: () -> Unit,
     onArchiveToList: (Lists) -> Unit,
     onOpenEdit: () -> Unit,
     onDelete: () -> Unit,
@@ -1054,12 +1056,21 @@ private fun IdeaCard(
                     }
                     IdeaActionChip("转习惯", DomainKind.HABIT, dark, onConvertToHabit)
                     Box {
-                        IdeaActionChip("归入记事", DomainKind.NOTE, dark) { showArchiveMenu = true }
+                        IdeaActionChip("归入记事", DomainKind.NOTE, dark) {
+                            if (noteLists.isEmpty()) onArchiveToAllNotes() else showArchiveMenu = true
+                        }
                         DesktopContextMenu(
                             expanded = showArchiveMenu,
                             offset = DpOffset.Zero,
                             onDismissRequest = { showArchiveMenu = false },
                         ) {
+                            DesktopMenuItem("全部记事（不指定清单）", icon = IcNote) {
+                                showArchiveMenu = false
+                                onArchiveToAllNotes()
+                            }
+                            if (noteLists.isNotEmpty()) {
+                                DesktopMenuDivider()
+                            }
                             noteLists.forEach { l ->
                                 DesktopMenuItem(l.name, icon = listIcon(l.icon)) {
                                     showArchiveMenu = false
@@ -1083,8 +1094,12 @@ private fun IdeaCard(
             DesktopMenuItem("编辑并转为待办…", Icons.Filled.Edit) { contextMenuOpen = false; onOpenTaskEditor() }
             DesktopMenuDivider()
             DesktopMenuItem("转为习惯…", IcHabit) { contextMenuOpen = false; onConvertToHabit() }
+            DesktopMenuDivider()
+            DesktopMenuItem("归入「全部记事」", icon = IcNote) {
+                contextMenuOpen = false
+                onArchiveToAllNotes()
+            }
             if (noteLists.isNotEmpty()) {
-                DesktopMenuDivider()
                 noteLists.forEach { l ->
                     DesktopMenuItem("归入记事「${l.name}」", icon = listIcon(l.icon)) {
                         contextMenuOpen = false

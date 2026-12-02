@@ -8,6 +8,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -53,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.wufei.yiqi.core.TaskGrouper
+import io.github.wufei.yiqi.db.Projects
 import io.github.wufei.yiqi.db.Tasks
 import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.atTime
@@ -99,6 +102,7 @@ fun PlanQuadrantsSection(
     dark: Boolean,
     buckets: List<TaskGrouper.PlanQuadrantBucket>,
     subCountsByTask: Map<Long, Pair<Int, Int>>,
+    projectsById: Map<Long, Projects> = emptyMap(),
     focusedQuadrant: TaskGrouper.PlanQuadrant?,
     onFocusQuadrant: (TaskGrouper.PlanQuadrant?) -> Unit,
     onCreateInQuadrant: (prefillDue: Long, prefillPriority: Long) -> Unit,
@@ -106,6 +110,7 @@ fun PlanQuadrantsSection(
     onToggleDone: (Tasks) -> Unit,
     onMoveQuadrant: (Tasks, TaskGrouper.PlanQuadrant) -> Unit,
     onDeleteTask: (Tasks) -> Unit,
+    onOpenProject: (Long) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var collapsedMap by remember { mutableStateOf(mapOf<TaskGrouper.PlanQuadrant, Boolean>()) }
@@ -157,6 +162,7 @@ fun PlanQuadrantsSection(
                         bucket = bucket,
                         collapsed = collapsed,
                         subCountsByTask = subCountsByTask,
+                        projectsById = projectsById,
                         onToggleCollapse = {
                             collapsedMap = collapsedMap + (q to !collapsed)
                         },
@@ -167,6 +173,7 @@ fun PlanQuadrantsSection(
                         onToggleDone = onToggleDone,
                         onMoveQuadrant = onMoveQuadrant,
                         onDeleteTask = onDeleteTask,
+                        onOpenProject = onOpenProject,
                     )
                 }
             }
@@ -213,12 +220,14 @@ private fun PlanQuadrantWindowCard(
     bucket: TaskGrouper.PlanQuadrantBucket,
     collapsed: Boolean,
     subCountsByTask: Map<Long, Pair<Int, Int>>,
+    projectsById: Map<Long, Projects>,
     onToggleCollapse: () -> Unit,
     onCreate: () -> Unit,
     onEditTask: (Long) -> Unit,
     onToggleDone: (Tasks) -> Unit,
     onMoveQuadrant: (Tasks, TaskGrouper.PlanQuadrant) -> Unit,
     onDeleteTask: (Tasks) -> Unit,
+    onOpenProject: (Long) -> Unit,
 ) {
     val q = bucket.quadrant
     val style = androidQuadrantStyle(q, dark)
@@ -309,10 +318,12 @@ private fun PlanQuadrantWindowCard(
                             task = task,
                             quadrant = q,
                             subProgress = subCountsByTask[task._id],
+                            project = task.project_id?.let { projectsById[it] },
                             onEdit = { onEditTask(task._id) },
                             onToggleDone = { onToggleDone(task) },
                             onMoveQuadrant = { target -> onMoveQuadrant(task, target) },
                             onDelete = { onDeleteTask(task) },
+                            onOpenProject = onOpenProject,
                         )
                     }
                     Spacer(Modifier.height(4.dp))
@@ -322,16 +333,19 @@ private fun PlanQuadrantWindowCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PlanQuadrantTaskRow(
     dark: Boolean,
     task: Tasks,
     quadrant: TaskGrouper.PlanQuadrant,
     subProgress: Pair<Int, Int>?,
+    project: Projects?,
     onEdit: () -> Unit,
     onToggleDone: () -> Unit,
     onMoveQuadrant: (TaskGrouper.PlanQuadrant) -> Unit,
     onDelete: () -> Unit,
+    onOpenProject: (Long) -> Unit,
 ) {
     val currentOnDelete by rememberUpdatedState(onDelete)
     @Suppress("DEPRECATION")
@@ -392,10 +406,32 @@ private fun PlanQuadrantTaskRow(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Row(
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    if (project != null) {
+                        val pc = Pal.paint(Color(project.color.toInt()), dark)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(pc.copy(alpha = if (dark) 0.24f else 0.15f))
+                                .clickable { onOpenProject(project._id) }
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Box(Modifier.size(6.dp).background(pc, CircleShape))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                project.title,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = pc,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                     if (dueLabel.isNotEmpty()) {
                         Text(
                             dueLabel,

@@ -95,6 +95,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.wufei.yiqi.core.ProjectActions
 import io.github.wufei.yiqi.core.QuickAdd
 import io.github.wufei.yiqi.core.Reminds
 import io.github.wufei.yiqi.notes.IdeaActions
@@ -132,6 +133,7 @@ fun EditorSheet(
     taskId: Long?,
     prefillDue: Long?,
     prefillPriority: Long? = null,
+    prefillProjectId: Long? = null,
     dataVersion: Int,
     onBump: () -> Unit,
     onClose: () -> Unit,
@@ -139,6 +141,9 @@ fun EditorSheet(
     val app = LocalContext.current.app
     val existing = remember(taskId, dataVersion) {
         taskId?.let { app.db.yiqi.tasksQueries.selectTaskById(it).executeAsOneOrNull() }
+    }
+    val activeProjects = remember(dataVersion) {
+        app.db.yiqi.projectsQueries.selectActiveProjects().executeAsList()
     }
     val draft = remember(taskId) { EditorDraft(app, "task:" + (taskId ?: "new")) }
     val restored = draft.restored
@@ -151,8 +156,14 @@ fun EditorSheet(
                 .map { sub -> SubDraft(title = sub.title, done = sub.done != 0L) }
         } ?: emptyList()
     }
-    val initialDue = remember(taskId, existing, prefillDue) {
-        existing?.due ?: prefillDue ?: defaultTodayDueMillis()
+    val initialDue = remember(taskId, existing, prefillDue, prefillProjectId) {
+        when {
+            existing != null -> existing.due
+            prefillDue != null -> prefillDue
+            // 在项目里新建：默认待排期（due=null 不挂提醒）
+            prefillProjectId != null -> null
+            else -> defaultTodayDueMillis()
+        }
     }
     var title by remember(taskId) { mutableStateOf(restored?.optString("title") ?: existing?.title.orEmpty()) }
     var note by remember(taskId) { mutableStateOf(restored?.optString("note") ?: existing?.note.orEmpty()) }
@@ -170,6 +181,11 @@ fun EditorSheet(
     }
     var priority by remember(taskId, prefillPriority) { mutableStateOf(restored?.optLong("priority") ?: initialPriority) }
     val listId = existing?.list_id
+    val initialProjectId = remember(taskId) { existing?.project_id ?: prefillProjectId }
+    var projectId by remember(taskId) {
+        mutableStateOf(restored?.nullableLong("projectId") ?: initialProjectId)
+    }
+    var showProjectPick by remember { mutableStateOf(false) }
     var reminders by remember(taskId) {
         mutableStateOf(
             restored?.optJSONArray("reminders")?.let { values ->
@@ -190,11 +206,13 @@ fun EditorSheet(
     var newSubTitle by remember(taskId) { mutableStateOf(restored?.optString("newSubTitle").orEmpty()) }
     val hasDraft = title != existing?.title.orEmpty() || note != existing?.note.orEmpty() ||
         due != initialDue || end != existing?.end || priority != initialPriority ||
+        projectId != initialProjectId ||
         reminders != originalReminders || newSubTitle.isNotEmpty() ||
         subs.map { it.title to it.done } != originalSubs.map { it.title to it.done }
     val payload = JSONObject().put("title", title).put("note", note)
-        .put("due", due).put("end", end ?: JSONObject.NULL)
+        .put("due", due ?: JSONObject.NULL).put("end", end ?: JSONObject.NULL)
         .put("priority", priority).put("reminders", JSONArray(reminders))
+        .put("projectId", projectId ?: JSONObject.NULL)
         .put("newSubTitle", newSubTitle)
         .put("subs", JSONArray().apply {
             subs.forEach {
@@ -243,6 +261,12 @@ fun EditorSheet(
             val pending = newSubTitle.trim()
             if (pending.isNotEmpty()) add(pending to false)
         }
+        // 无项目普通待办维持四域口径：必须排期；项目主任务允许待排期（due=null 不写提醒）
+        val effectiveDue = when {
+            due != null -> due
+            projectId == null -> defaultTodayDueMillis()
+            else -> null
+        }
         val outcome = runCatching {
             saveTask(
                 app = app,
@@ -250,9 +274,10 @@ fun EditorSheet(
                 title = title.trim(),
                 note = note.trim(),
                 priority = priority,
-                due = due,
+                due = effectiveDue,
                 end = end,
                 listId = listId,
+                projectId = projectId,
                 reminders = reminders,
                 subs = finalSubs,
             )
@@ -370,14 +395,14 @@ fun EditorSheet(
                 fun applyQuickDay(daysOffset: Int) {
                     val now = Ui.local(System.currentTimeMillis())
                     val target = now.date.plus(DatePeriod(days = daysOffset))
-                    val existingTime = Ui.local(due)
-                    val hour = existingTime.hour
-                    val minute = existingTime.minute
-                    due = target.atTime(hour, minute).toInstant(Ui.zone).toEpochMilliseconds()
-                    if (end != null && end!! <= due) end = null
+                    // 待排期（due=null）首次排期：默认取今天下一个整点的时间基准
+                    val base = due?.let { Ui.local(it) } ?: Ui.local(defaultTodayDueMillis())
+                    val newDue = target.atTime(base.hour, base.minute).toInstant(Ui.zone).toEpochMilliseconds()
+                    due = newDue
+                    if (end != null && end!! <= newDue) end = null
                 }
                 val today = Ui.local(System.currentTimeMillis()).date
-                val dueDate = Ui.local(due).date
+                val dueDate = due?.let { Ui.local(it).date }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(top = 2.dp),
@@ -385,7 +410,14 @@ fun EditorSheet(
                     DayPill("今天", dueDate == today) { applyQuickDay(0) }
                     DayPill("明天", dueDate == today.plus(DatePeriod(days = 1))) { applyQuickDay(1) }
                     DayPill("下周", dueDate == today.plus(DatePeriod(days = 7))) { applyQuickDay(7) }
-                    DayPill("选日期", dueDate != today && dueDate != today.plus(DatePeriod(days = 1)) && dueDate != today.plus(DatePeriod(days = 7))) { showDatePick = true }
+                    DayPill(
+                        "选日期",
+                        due != null && dueDate != today && dueDate != today.plus(DatePeriod(days = 1)) && dueDate != today.plus(DatePeriod(days = 7)),
+                    ) { showDatePick = true }
+                    // 项目主任务开放「暂不排期」：due=null 不写提醒，只出现在项目视图
+                    if (projectId != null) {
+                        DayPill("暂不排期", due == null) { due = null; end = null }
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
                 Surface(
@@ -395,10 +427,11 @@ fun EditorSheet(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)) {
-                        EditorRow("开始时间", Ui.dateHead(due) + " " + Ui.time(due)) {
+                        EditorRow("开始时间", due?.let { Ui.dateHead(it) + " " + Ui.time(it) } ?: "暂不排期") {
+                            if (due == null) due = defaultTodayDueMillis()
                             showTimePick = true
                         }
-                        EditorRow("结束时间", end?.let { Ui.time(it) } ?: "可选") { showEndPick = true }
+                        EditorRow("结束时间", end?.let { Ui.time(it) } ?: (if (due == null) "先排开始时间" else "可选"), enabled = due != null) { showEndPick = true }
                     }
                 }
 
@@ -408,6 +441,14 @@ fun EditorSheet(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
+                    val currentProject = activeProjects.firstOrNull { it._id == projectId }
+                    EditorToolPill(
+                        label = currentProject?.title ?: "所属项目",
+                        active = projectId != null,
+                        icon = currentProject?.let { listIcon(it.icon) } ?: Icons.AutoMirrored.Filled.List,
+                        iconTint = currentProject?.let { Pal.paint(Color(it.color.toInt()), dark) },
+                        onClick = { showProjectPick = true },
+                    )
                     EditorToolPill(
                         label = when {
                             priority == 2L -> "优先级·中"
@@ -733,7 +774,7 @@ fun EditorSheet(
                         }
                     }
                     val nowMs = System.currentTimeMillis()
-                    val expiredLabels = options.filter { (m, _) -> m in reminders && due - m * 60_000L <= nowMs }
+                    val expiredLabels = options.filter { (m, _) -> m in reminders && (due ?: Long.MAX_VALUE) - m * 60_000L <= nowMs }
                         .map { it.second }
                     if (expiredLabels.isNotEmpty()) {
                         Text(
@@ -762,7 +803,7 @@ fun EditorSheet(
     }
 
     if (showDatePick) {
-        val state = rememberDatePickerState(initialSelectedDateMillis = due)
+        val state = rememberDatePickerState(initialSelectedDateMillis = due ?: defaultTodayDueMillis())
         DatePickerDialog(
             onDismissRequest = { showDatePick = false },
             confirmButton = {
@@ -771,9 +812,10 @@ fun EditorSheet(
                     if (picked != null) {
                         val ld = java.time.Instant.ofEpochMilli(picked).atZone(java.time.ZoneOffset.UTC).toLocalDate()
                         val d = LocalDate(ld.year, ld.monthValue, ld.dayOfMonth)
-                        val base = Ui.local(due)
-                        due = d.atTime(base.hour, base.minute).toInstant(Ui.zone).toEpochMilliseconds()
-                        if (end != null && end!! <= due) end = null
+                        val base = due?.let { Ui.local(it) } ?: Ui.local(defaultTodayDueMillis())
+                        val newDue = d.atTime(base.hour, base.minute).toInstant(Ui.zone).toEpochMilliseconds()
+                        due = newDue
+                        if (end != null && end!! <= newDue) end = null
                     }
                     showDatePick = false
                     showTimePick = true
@@ -785,7 +827,7 @@ fun EditorSheet(
         ) { DatePicker(state) }
     }
     if (showTimePick) {
-        val base = Ui.local(due)
+        val base = due?.let { Ui.local(it) } ?: Ui.local(defaultTodayDueMillis())
         val state = rememberTimePickerState(initialHour = base.hour, initialMinute = base.minute, is24Hour = true)
         var useDial by remember { mutableStateOf(false) }
         AlertDialog(
@@ -803,9 +845,10 @@ fun EditorSheet(
             text = { if (useDial) TimePicker(state) else ToyTimeInput(state) },
             confirmButton = {
                 ToyDialogConfirm {
-                    val d = Ui.local(due).date
-                    due = d.atTime(state.hour, state.minute).toInstant(Ui.zone).toEpochMilliseconds()
-                    if (end != null && end!! <= due) end = null
+                    val d = (due?.let { Ui.local(it) } ?: Ui.local(defaultTodayDueMillis())).date
+                    val newDue = d.atTime(state.hour, state.minute).toInstant(Ui.zone).toEpochMilliseconds()
+                    due = newDue
+                    if (end != null && end!! <= newDue) end = null
                     showTimePick = false
                 }
             },
@@ -817,13 +860,14 @@ fun EditorSheet(
             },
         )
     }
-    if (showEndPick) {
-        val base = end?.let { Ui.local(it) } ?: Ui.local(due)
+    if (showEndPick && due != null) {
+        val dueMs = due!!
+        val base = end?.let { Ui.local(it) } ?: Ui.local(dueMs)
         val state = rememberTimePickerState(initialHour = base.hour, initialMinute = base.minute, is24Hour = true)
         var useDial by remember { mutableStateOf(false) }
-        val day = Ui.local(due).date
+        val day = Ui.local(dueMs).date
         val picked = day.atTime(state.hour, state.minute).toInstant(Ui.zone).toEpochMilliseconds()
-        val validEnd = picked > due
+        val validEnd = picked > dueMs
         AlertDialog(
             onDismissRequest = { showEndPick = false },
             containerColor = MaterialTheme.colorScheme.surface,
@@ -883,6 +927,63 @@ fun EditorSheet(
             confirmButton = {},
         )
     }
+
+    // 「所属项目」选择：无项目 / 项目列表；切回无项目时若待排期自动回填今天默认时刻
+    if (showProjectPick) {
+        AlertDialog(
+            onDismissRequest = { showProjectPick = false },
+            title = { Text("所属项目") },
+            text = {
+                Column {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                projectId = null
+                                if (due == null) due = defaultTodayDueMillis()
+                                showProjectPick = false
+                            }
+                            .padding(horizontal = 4.dp),
+                    ) {
+                        RadioButton(
+                            selected = projectId == null,
+                            onClick = {
+                                projectId = null
+                                if (due == null) due = defaultTodayDueMillis()
+                                showProjectPick = false
+                            },
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("无项目（普通待办，必须排期）", fontSize = 15.sp)
+                    }
+                    activeProjects.forEach { p ->
+                        val pc = Pal.paint(Color(p.color.toInt()), dark)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { projectId = p._id; showProjectPick = false }
+                                .padding(horizontal = 4.dp),
+                        ) {
+                            RadioButton(selected = projectId == p._id, onClick = { projectId = p._id; showProjectPick = false })
+                            Spacer(Modifier.width(6.dp))
+                            Box(Modifier.size(10.dp).background(pc, CircleShape))
+                            Spacer(Modifier.width(8.dp))
+                            Text(p.title, fontSize = 15.sp)
+                        }
+                    }
+                    Text(
+                        "项目主任务可不排期（只出现在项目视图）；带日期才进「今天 / 最近7天 / 计划」并触发提醒",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.padding(top = 6.dp, start = 4.dp),
+                    )
+                }
+            },
+            confirmButton = { ToyDialogConfirm { showProjectPick = false } },
+        )
+    }
 }
 
 private fun saveTask(
@@ -891,28 +992,54 @@ private fun saveTask(
     title: String,
     note: String,
     priority: Long,
-    due: Long,
+    due: Long?,
     end: Long?,
     listId: Long?,
+    projectId: Long?,
     reminders: List<Int>,
     subs: List<Pair<String, Boolean>>,
 ) {
     val now = System.currentTimeMillis()
     if (existing != null) {
         app.db.yiqi.transaction {
-            app.db.yiqi.tasksQueries.updateOneOff(title, note, priority, due, end, listId, now, existing._id)
+            // 已有任务走 updateTaskWithProject 路径：项目归属与日期一并落库
+            app.db.yiqi.tasksQueries.updateTaskWithProject(
+                title, note, priority, due, end?.takeIf { it > 0L }, listId, projectId, now, existing._id,
+            )
+            // 挂入新项目时排到该项目队尾（sort=max+1），保证项目内顺序稳定
+            if (projectId != null && projectId != existing.project_id) {
+                val sort = (app.db.yiqi.tasksQueries.selectMaxSortInProject(projectId).executeAsOneOrNull()?.MAX ?: 0L) + 1L
+                app.db.yiqi.tasksQueries.setTaskSort(sort, now, existing._id)
+            }
             app.db.yiqi.subsQueries.softDeleteForTask(now, now, existing._id)
             subs.forEachIndexed { idx, (subTitle, done) ->
                 app.db.yiqi.subsQueries.insertSubFull(
                     existing._id, subTitle, if (done) 1L else 0L, idx.toLong(), 0L, UUID.randomUUID().toString(), now,
                 )
             }
-            Reminds.replace(app.db, existing._id, reminders, now)
+            // 待排期（due=null）不保留提醒；已排期按编辑器提醒偏移整组替换
+            Reminds.replace(app.db, existing._id, if (due != null) reminders else emptyList(), now)
+        }
+    } else if (projectId != null) {
+        // 新任务直接建在项目里：sort=max+1，仅排期时挂默认提醒
+        val id = ProjectActions.addMainTask(app.db, projectId, title, note, priority, due, end, now) ?: return
+        app.db.yiqi.transaction {
+            subs.forEachIndexed { idx, (subTitle, done) ->
+                app.db.yiqi.subsQueries.insertSubFull(
+                    id, subTitle, if (done) 1L else 0L, idx.toLong(), 0L, UUID.randomUUID().toString(), now,
+                )
+            }
+            if (due != null && reminders != listOf(0)) {
+                Reminds.replace(app.db, id, reminders, now)
+            }
         }
     } else {
         val uuid = UUID.randomUUID().toString()
         app.db.yiqi.transaction {
-            app.db.yiqi.tasksQueries.insertOneOff(title, note, priority, 0, now, due, end, listId, uuid, now)
+            app.db.yiqi.tasksQueries.insertOneOff(
+                title, note, priority, 0, now,
+                requireNotNull(due) { "普通待办必须排期" }, end, listId, uuid, now,
+            )
             val id = app.db.yiqi.tasksQueries.selectTaskIdByUuid(uuid).executeAsOne()
             subs.forEachIndexed { idx, (subTitle, done) ->
                 app.db.yiqi.subsQueries.insertSubFull(

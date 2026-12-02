@@ -14,7 +14,7 @@
 | 域 | 核心定位 | 时间属性 | 核心交互与能力 | 与其他域的边界与流转 |
 |---|---|---|---|---|
 | **想法（Ideas）** | 临时的灵感 / 想法 | 无排期（按捕获时间倒序） | 随手秒记（文字、按住说话录音、Windows `Ctrl+Alt+Y` 全局速记浮条与 `Ctrl+V` 贴图） | 暂存池；可一键**转待办**（定日期）、**转习惯**（设周期）或**归档进记事**（带走全部附件） |
-| **待办（Tasks）** | 准备**固定日期**要做的事情 | 强日期绑定（`due` 必填，可选 `end` 时段） | 智能分组（今天/最近7天/计划/已完成）、日历月/周/日时间轴、优先级、子任务、**双端闹钟级强提醒** | **移除重复规则**（周期性事项一律归习惯）；不再允许无日期游离态（未定日期退回「想法」） |
+| **待办（Tasks）** | 准备**固定日期**要做的事情 | 强日期绑定（`due` 必填，可选 `end` 时段） | 智能分组（今天/最近7天/计划/已完成）、日历月/周/日时间轴、优先级、子任务、**双端闹钟级强提醒**、**项目三层视图**（项目 → 主任务 → 子任务，待排期主任务仅在项目视图） | **移除重复规则**（周期性事项一律归习惯）；不再允许无日期游离态（未定日期退回「想法」；项目内允许待排期） |
 | **习惯（Habits）** | 长久的规律的做事 | 周期循环（每天 / 每周指定星期 / 每周 N 次） | 单次打勾或计次打卡（如喝水 8 杯）、早/中/晚时段分组、未达标按需提醒、连续坚持（Streak）与月历/热力图、暂停归档 | **隔天自动翻篇，绝不生成逾期任务堆积列表**；靠正向连续记录驱动长期自律 |
 | **记事（Notes）** | 长久保存的任意内容 | 长期沉淀（按置顶与更新时间） | Keep 式双列卡片 + Markdown 正文 + 自定义分类清单（色轮+20图标、置顶、排序）+ **图片 / 视频 / 录音**三大多媒体附件 | 知识与素材终点站；双端均支持图片画廊、视频播放、原生录音与应用内波形回放 |
 
@@ -52,15 +52,19 @@
 
 ## 三、数据库模型演进与平滑迁移（SQLDelight `4.sqm`）
 
-### 3.1 核心表结构（9 张同步事实表）
+### 3.1 核心表结构（10 张同步事实表）
 
 所有表统一具备同步三元组：`uuid TEXT NOT NULL`（跨端唯一身份）、`updated_at INTEGER NOT NULL`（客户端修改毫秒时间戳，用于 LWW 裁决）、`deleted INTEGER NOT NULL DEFAULT 0`（0=在册，>0=软删毫秒墓碑）。
 
 1. **`ideas`（新增 · 独立想法表）**
    - 列：`_id`, `content`, `created`, `deleted`, `uuid`, `updated_at`
    - 解决旧版 `tasks(due=null)` 与 `notes(list_id=null)` 双表拼凑的历史包袱；附件通过 `attachments.idea` 直接挂载。
-2. **`tasks`（收敛 · 固定日期待办表）**
-   - 列：`_id`, `title`, `note`, `due`（业务层强制非空）, `"end"`, `priority`, `done`, `completed`, `created`, `deleted`, `uuid`, `updated_at`（旧列 `series/slot/list_id/private/remind` 物理保留以兼容旧备份读取，新业务不再写入）。
+2. **`projects`（新增 · 项目表，v6）**
+   - 列：`_id`, `title`, `description`, `color`, `icon`, `target_date`（可空目标日 `YYYYMMDD`）, `status`（`0=进行中, 1=已完成, 2=已归档`）, `pin`, `sort`, `created`, `deleted`, `uuid`, `updated_at`
+   - 待办域内的一级结构化视图（不新增第五顶层域）：项目 → 主任务（`tasks.project_id`）→ 子任务（`subs`）三层拆解。
+3. **`tasks`（收敛 · 固定日期待办表 + 项目主任务）**
+   - 列：`_id`, `title`, `note`, `due`（普通待办业务层强制非空；`project_id != null` 的项目主任务允许 `due = NULL` 待排期）, `"end"`, `priority`, `done`, `completed`, `created`, `project_id`（v6 新增，指向 `projects._id`）, `sort`（v6 新增，项目内排序）, `deleted`, `uuid`, `updated_at`（旧列 `series/slot/list_id/private/remind` 物理保留以兼容旧备份读取，新业务不再写入）。
+   - 待排期主任务（`due = NULL`）只出现在项目视图，不进入「今天 / 最近 7 天 / 计划 / 日历」，也不触发提醒；排期后自动并入日程并挂默认提醒。
    - 配套子表：`reminders`（补 `deleted` 墓碑列）、`subs`（子任务，补 `deleted` 墓碑列）。
 3. **`habits`（新增 · 习惯定义表）**
    - 列：
@@ -82,7 +86,7 @@
 ### 3.2 存量数据零丢失自动迁移规则
 
 升级至新 Schema（以及导入旧版 v0.1/v0.2 备份 ZIP）时，在单事务内自动执行以下数据归位：
-1. **无日期待办 → 想法**：`tasks` 中 `due IS NULL AND done = 0 AND deleted = 0` 的条目（连同其子任务拼入正文）自动迁入 `ideas` 表，原行标记软删或清理。
+1. **无日期待办 → 想法**：`tasks` 中 `due IS NULL AND done = 0 AND deleted = 0 AND project_id IS NULL` 的条目（连同其子任务拼入正文）自动迁入 `ideas` 表，原行标记软删或清理；**项目内待排期主任务（`project_id != null`）绝不迁入想法**，保持原样。
 2. **未归类闪念记事 → 想法**：`notes` 中 `list_id IS NULL AND deleted = 0` 的条目迁入 `ideas` 表，其关联的 `attachments` 自动改挂 `idea = new_idea_id`（语音速记与贴图无缝保留）。
 3. **重复规则 `series` → 习惯**：
    - 将在册 `series(deleted = 0)` 自动转换为对应频率的 `habits`（每天→`DAILY`；每周→按 `start` 所在星期转为 `WEEKLY_DAYS`；每月→转为习惯或保留说明，默认提醒时间取 `start` 的本地时分）；
@@ -109,9 +113,9 @@
 
 ### 5.1 离线备份（Backup 升级与兼容）
 
-- ZIP 结构保持 `data.json + media/`（`app = "yiqi"`, `format = 1`, `schema = 14`）。
-- `tables` 扩充 `ideas`、`habits`、`habit_logs`；导出时包含全部未永久物理清除的媒体文件。
-- **向下兼容承诺**：`Backup.importFrom` 永久支持导入旧版 `schema <= 13` 的 ZIP/JSON 备份，导入后自动运行 3.2 节的数据归位逻辑。
+- ZIP 结构保持 `data.json + media/`（`app = "yiqi"`, `format = 1`, `schema = 15`，v15 新增 `projects` 表与 `tasks.project_id/sort` 列）。
+- `tables` 扩充 `ideas`、`habits`、`habit_logs`、`projects`；导出时包含全部未永久物理清除的媒体文件。
+- **向下兼容承诺**：`Backup.importFrom` 永久支持导入旧版 `schema <= 14` 的 ZIP/JSON 备份（缺 `projects` 表或缺新列时安全落默认值），导入后自动运行 3.2 节的数据归位逻辑。
 
 ### 5.2 账号与认证体系（`:server` 模块）
 
@@ -123,7 +127,7 @@
 
 为避免客户端本地时钟偏差导致按时间戳增量拉取漏数据，采用**「服务端单调序号拉取 + 客户端时间戳裁决」**双时钟机制：
 
-1. **传输外键 UUID 化**：同步报文绝不传输本地自增 `_id`；`habit_logs` 传 `habit_uuid`，`notes` 传 `list_uuid`，`reminders`/`subs` 传 `task_uuid`，`attachments` 传 `note_uuid` / `idea_uuid`。各端落库时映射为本地 `_id`。
+1. **传输外键 UUID 化**：同步报文绝不传输本地自增 `_id`；`habit_logs` 传 `habit_uuid`，`notes` 传 `list_uuid`，`reminders`/`subs` 传 `task_uuid`，`attachments` 传 `note_uuid` / `idea_uuid`，`tasks` 传 `project_uuid`（`projects` 父表优先落库；项目行未到达时任务挂起为 DEFERRED，待其到达后自动重放落库）。各端落库时映射为本地 `_id`。
 2. **同步流程（单次事务闭环）**：
    - **Step 1 · Pull**：`GET /api/v1/sync/pull?since_seq={last_pulled_seq}&limit=500`，按 `server_seq` 升序拉取云端变更集，客户端逐行执行 LWW 合并（远端 `updated_at > local.updated_at` 时覆盖本地），更新 `last_pulled_seq`。
    - **Step 2 · Push**：收集本地 `dirty = 1`（或 `updated_at > last_pushed_at`）的变更行，批量 `POST /api/v1/sync/push`；服务端对每行比较 `incoming.updated_at >= stored.updated_at`，胜出者写入并分配新 `server_seq`，返回最新游标与被服务端拒绝（远端更新）的行供客户端对齐。
@@ -183,6 +187,11 @@
    - 在 `shared` 实现 `SyncEngine`（服务器地址可配置、首次同步自动本地备份兜底、前后台触发与定时自动同步、媒体异步传输队列、离线队列重试）；
    - Android 与 Windows 设置页新增「账号与数据同步」专区（服务器配置、注册/登录、同步状态与最近同步时间、立即同步、设备管理、退出登录保留本地数据）；
    - 双端 + 服务端联调实测（想法秒记同步、待办排期提醒联动、习惯跨端打卡幂等、记事图片/视频/录音双向秒传回放），打包发布 `yiqi-1.0.apk` 与 `yiqi-1.0.msi`。
+
+5. **阶段 I · 项目（项目 → 主任务 → 子任务）三层结构（`shared` + `server` + 双端）** ✅（2026-12）
+   - **共享层**：SQLDelight Schema v6（`5.sqm`：新增 `projects` 表、`tasks.project_id/sort` 列与 `tasks_project` 索引），`ProjectMath`（加权进度：完成计满权、未完成按子任务比例、总进度 = sum/totalTasks）与 `ProjectActions`（项目 CRUD、主/子任务事务、排期联动提醒、删除双策略与同墓碑联动恢复）进 `shared`；`DataMigrator` 排除项目主任务，待排期主任务绝不迁入想法；
+   - **备份与同步**：Backup v15（`projects` 表 + `tasks.project_id/sort`，旧 `schema <= 14` 备份向下兼容）；SyncEngine 与 `:server` 全量支持 `projects`（`TABLE_PRIORITY` 父表优先、`tasks.project_uuid` 解析不到时 DEFERRED 挂起重放）；服务端对存量 `yiqi-server.db` 用 `PRAGMA table_info` 幂等补列；
+   - **双端 UI**：Windows 侧栏「待办」分区新增项目入口与活跃项目快捷列表（右键管理），`ProjectsPane` 提供总览双列卡片与单项目三层树形大纲（快添条、快捷排期菜单、子任务行内编辑、子任务全勾选一键完成主任务提示）；Android 抽屉同名入口 + `ProjectsScreen`（总览/详情/编辑 BottomSheet）；已排期主任务在「今天 / 最近 7 天 / 计划 / 日历」显示可点击彩色项目胶囊，编辑器支持「所属项目」与「暂不排期」；回收站与全局搜索接入项目。
 
 ### v1.0 验收与发布收口（2026-11-27）
 - [x] `:shared:jvmTest`、`:server:test`、`:desktopApp:test` 全绿；`e2e -Mode all` 服务端 12/12、产物 12/12。

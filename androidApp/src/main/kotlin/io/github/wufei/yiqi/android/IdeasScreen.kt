@@ -412,13 +412,15 @@ fun IdeasScreen(
     archiveIdeaFor?.let { idea ->
         val noteLists = remember(dataVersion) {
             app.db.yiqi.listsQueries.selectAllLists().executeAsList()
-                .filter { it.deleted == 0L && it.default_kind == 2L }
+                .filter { it.deleted == 0L && it.default_kind == 2L && it.uuid != UNFILED_LIST_UUID }
         }
         val defaultListId = remember(dataVersion) { app.unfiledListId() }
         NoteListPickerDialog(
             noteLists = noteLists,
             selectedId = defaultListId,
             dark = dark,
+            unfiledOptionId = defaultListId,
+            unfiledOptionLabel = "全部记事（不指定清单）",
             onSelect = { targetListId ->
                 archiveIdeaFor = null
                 IdeaActions.archiveIdeaToNote(

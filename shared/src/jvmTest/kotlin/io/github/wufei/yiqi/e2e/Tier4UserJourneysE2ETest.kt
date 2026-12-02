@@ -47,9 +47,9 @@ import kotlin.time.ExperimentalTime
 class Tier4UserJourneysE2ETest {
 
     /**
-     * Scenario 1: v0.2 Loyal Offline User Upgrading to v1.0 & Backup v14 Onboarding.
-     * Seeds a populated v0.2 DB + schema<=13 backup -> upgrades to v5 with DataMigrator ->
-     * verifies 4-domain integrity across reopen -> exports Backup v14 -> imports onto fresh client DB.
+     * Scenario 1: v0.2 Loyal Offline User Upgrading to v1.0 & Backup Onboarding.
+     * Seeds a populated v0.2 DB + schema<=13 backup -> upgrades to v6 with DataMigrator ->
+     * verifies 4-domain integrity across reopen -> exports latest Backup -> imports onto fresh client DB.
      */
     @Test
     fun T4_01_v02LoyalOfflineUserUpgradesToV10AndMigratesBackup() = withTempDir("t4-01-") { dir ->
@@ -100,7 +100,7 @@ class Tier4UserJourneysE2ETest {
 
         // Phase 1: Upgrade v0.2 -> v1.0 & verify zero-loss migration
         useFileDb(clientADir, "yiqi.db") { dbA ->
-            assertEquals(5L, SchemaMigrations.readUserVersion(dbA.driver))
+            assertEquals(6L, SchemaMigrations.readUserVersion(dbA.driver))
             assertEquals(5, IdeaActions.countIdeas(dbA))
             assertEquals(1L, dbA.yiqi.habitsQueries.countAliveHabits().executeAsOne())
             assertEquals(2L, dbA.yiqi.tasksQueries.countAliveTasks().executeAsOne())

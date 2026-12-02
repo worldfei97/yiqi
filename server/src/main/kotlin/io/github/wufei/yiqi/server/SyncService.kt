@@ -785,6 +785,20 @@ class SyncService(
                 ),
             ),
             TableSpec(
+                "projects",
+                listOf(
+                    ColDef.Str("title", required = true),
+                    ColDef.Str("description", default = ""),
+                    ColDef.Int64("color", required = true),
+                    ColDef.Int64("icon", default = 0L),
+                    ColDef.Int64("target_date", nullable = true),
+                    ColDef.Int64("status", default = 0L),
+                    ColDef.Int64("pin", default = 0L),
+                    ColDef.Int64("sort", default = 0L),
+                    ColDef.Int64("created", required = true),
+                ),
+            ),
+            TableSpec(
                 "tasks",
                 listOf(
                     ColDef.Str("title", required = true),
@@ -798,6 +812,8 @@ class SyncService(
                     ColDef.Str("list_uuid", nullable = true),
                     ColDef.Int64("remind", nullable = true),
                     ColDef.Int64("private", default = 0L),
+                    ColDef.Str("project_uuid", nullable = true),
+                    ColDef.Int64("sort", default = 0L),
                 ),
             ),
             TableSpec(

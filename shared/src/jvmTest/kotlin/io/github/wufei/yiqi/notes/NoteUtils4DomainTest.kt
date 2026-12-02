@@ -63,6 +63,44 @@ class NoteUtils4DomainTest {
         }
     }
 
+    @Test fun `搜索命中项目标题与简介并直达项目且待排期主任务可按子任务标题检索`() {
+        val db = memDb()
+        try {
+            db.yiqi.projectsQueries.insertProject(
+                "装修工程", "意栖风格的改造计划", 1L, 0L, null, 0L, 0L, 0L, now, "pj-1", now,
+            )
+            val pid = db.yiqi.projectsQueries.selectProjectIdByUuid("pj-1").executeAsOne()
+            // 项目主任务：待排期（due=null）——应进入 tasks 组并支持子任务标题检索
+            db.yiqi.tasksQueries.insertProjectTask("主任务", "", 0L, now, null, null, pid, 0L, "pt-1", now)
+            val ptId = db.yiqi.tasksQueries.selectTaskIdByUuid("pt-1").executeAsOne()
+            db.yiqi.subsQueries.insertSubFull(ptId, "意栖验收单", 0L, 0L, 0L, "sub-hit", now)
+            // 软删项目不应出现
+            db.yiqi.projectsQueries.insertProject(
+                "意栖废弃项目", "", 1L, 0L, null, 0L, 0L, 0L, now, "pj-del", now,
+            )
+            val delPid = db.yiqi.projectsQueries.selectProjectIdByUuid("pj-del").executeAsOne()
+            db.yiqi.projectsQueries.softDeleteProject(now + 1, now + 1, delPid)
+
+            val hitTitle = NoteUtils.searchAcrossDomains(db, "装修")
+            assertEquals(1, hitTitle.projects.size)
+            assertEquals("装修工程", hitTitle.projects.single().title)
+            assertTrue(!hitTitle.isEmpty)
+
+            val hitDesc = NoteUtils.searchAcrossDomains(db, "改造计划")
+            assertEquals(1, hitDesc.projects.size)
+
+            // 待排期项目主任务按子任务标题命中
+            val hitSub = NoteUtils.searchAcrossDomains(db, "验收单")
+            assertEquals(1, hitSub.tasks.size)
+            assertEquals("主任务", hitSub.tasks.single().title)
+            assertEquals(0, hitSub.ideaTasks.size, "项目主任务绝不落入遗留 ideaTasks 桶")
+
+            assertTrue(NoteUtils.searchAcrossDomains(db, "不存在的关键字XYZQWE").projects.isEmpty())
+        } finally {
+            db.driver.close()
+        }
+    }
+
     @Test fun `sha256 标准向量与流式文件一致性校验`() {
         assertEquals(
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",

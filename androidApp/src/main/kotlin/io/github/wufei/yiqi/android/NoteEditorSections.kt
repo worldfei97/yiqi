@@ -266,6 +266,8 @@ internal fun NoteListPickerDialog(
     noteLists: List<Lists>,
     selectedId: Long?,
     dark: Boolean,
+    unfiledOptionId: Long? = null,
+    unfiledOptionLabel: String = "无清单（仅全部记事）",
     onSelect: (Long) -> Unit,
     onCreateNew: () -> Unit,
     onDismiss: () -> Unit,
@@ -275,6 +277,23 @@ internal fun NoteListPickerDialog(
         title = { Text("清单") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (unfiledOptionId != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                            .clickable { onSelect(unfiledOptionId) }
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                    ) {
+                        RadioButton(selectedId == unfiledOptionId, onClick = { onSelect(unfiledOptionId) })
+                        Spacer(Modifier.width(4.dp))
+                        Icon(IcNote, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            unfiledOptionLabel, fontSize = 15.sp, maxLines = 2,
+                            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
                 noteLists.forEach { l ->
                     Row(
                         verticalAlignment = Alignment.CenterVertically,

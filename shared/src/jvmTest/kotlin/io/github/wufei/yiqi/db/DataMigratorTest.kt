@@ -180,4 +180,40 @@ class DataMigratorTest {
             db.driver.close()
         }
     }
+
+    @Test fun `项目内待排期主任务在反复迁移后保持原样不被迁入ideas`() {
+        val db = memDb()
+        try {
+            val pid = db.yiqi.projectsQueries.insertProject(
+                title = "装修", description = "", color = 1L, icon = 0L, target_date = null,
+                status = 0L, pin = 0L, sort = 0L, created = 1000L, uuid = "p-1", updated_at = 1000L,
+            ).let { db.yiqi.projectsQueries.selectProjectIdByUuid("p-1").executeAsOne() }
+
+            // 项目内待排期主任务（due = null）——绝不可被 DataMigrator 吞掉转想法
+            db.yiqi.tasksQueries.insertProjectTask("选瓷砖", "", 0L, 1000L, null, null, pid, 0L, "pt-1", 1000L)
+            // 项目内已排期主任务
+            db.yiqi.tasksQueries.insertProjectTask("约师傅", "", 2L, 1000L, now + 3600_000L, null, pid, 1L, "pt-2", 1000L)
+            // 项目内已软删主任务
+            db.yiqi.tasksQueries.insertProjectTask("废弃项", "", 0L, 1000L, null, null, pid, 2L, "pt-3", 1000L)
+            val trashed = db.yiqi.tasksQueries.selectTaskIdByUuid("pt-3").executeAsOne()
+            db.yiqi.tasksQueries.softDeleteTask(2000L, 2000L, trashed)
+
+            // 普通无日期待办仍按口径迁入想法
+            db.yiqi.tasksQueries.insertOneOff("普通无日期", "", 0L, 0L, 1000L, null, null, null, "t-plain", 1000L)
+
+            val res1 = DataMigrator.migrate(db, now)
+            assertEquals(1, res1.migratedUndatedTasks, "仅普通无日期待办迁入想法")
+            assertEquals(1, db.yiqi.ideasQueries.selectAliveIdeas().executeAsList().single().let { if (it.content == "普通无日期") 1 else 0 })
+
+            // 项目主任务原样保留（反复迁移幂等）
+            repeat(3) { DataMigrator.migrate(db, now + it * 100L) }
+            val remaining = db.yiqi.tasksQueries.selectAllTasks().executeAsList()
+            assertEquals(setOf("pt-1", "pt-2", "pt-3"), remaining.map { it.uuid }.toSet())
+            assertNull(remaining.first { it.uuid == "pt-1" }.due)
+            assertEquals(now + 3600_000L, remaining.first { it.uuid == "pt-2" }.due)
+            assertEquals(1, db.yiqi.ideasQueries.selectAliveIdeas().executeAsList().size, "想法不再增加")
+        } finally {
+            db.driver.close()
+        }
+    }
 }

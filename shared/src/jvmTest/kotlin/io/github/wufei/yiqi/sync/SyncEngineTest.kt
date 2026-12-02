@@ -1,6 +1,7 @@
 package io.github.wufei.yiqi.sync
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import io.github.wufei.yiqi.core.ProjectActions
 import io.github.wufei.yiqi.core.Reminds
 import io.github.wufei.yiqi.db.Db
 import io.github.wufei.yiqi.db.SchemaMigrations
@@ -956,6 +957,85 @@ class SyncEngineTest {
             val pullRes = b.engine.syncNow(includeMedia = false)
             assertTrue(pullRes.pulled > 0)
             assertTrue(b.engine.currentState().lastContentAt > content1At)
+        } finally {
+            runCatching { a.db.driver.close() }
+            runCatching { b.db.driver.close() }
+            runCatching { server.stop() }
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun projectsThreeTierSyncAcrossTwoDevicesWithDeferredTaskResolution() {
+        val root = Files.createTempDirectory("yiqi-sync-projects-").toFile()
+        val serverData = File(root, "server").apply { mkdirs() }
+        val server = YiqiServer(
+            ServerConfig(host = "127.0.0.1", port = 0, dataDir = serverData.toPath()),
+        ).start()
+        val baseUrl = "http://127.0.0.1:${server.port}"
+        val now = 1_764_900_000_000L
+        val a = openDevice(root, "a", "dev-a", now)
+        val b = openDevice(root, "b", "dev-b", now)
+        try {
+            // ---- 设备 A：项目 + 待排期主任务 + 已排期主任务 + 子任务 ----
+            val pid = ProjectActions.createProject(a.db, "装修新家", "三室两厅", 0xFF4778E8L, 3L, 20261231L, nowMillis = now)!!
+            val unscheduled = ProjectActions.addMainTask(a.db, pid, "选瓷砖", nowMillis = now)!!
+            val scheduled = ProjectActions.addMainTask(a.db, pid, "约师傅", priority = 2L, due = now + 86_400_000L, nowMillis = now + 1)!!
+            val subId = ProjectActions.addSubtask(a.db, scheduled, "水电验收", nowMillis = now + 2)!!
+
+            a.engine.register(baseUrl, "projects@example.com", "secret123")
+            a.engine.syncNow(includeMedia = false)
+
+            // ---- 设备 B：全量拉取，三层关系与进度一致 ----
+            b.engine.login(baseUrl, "projects@example.com", "secret123")
+            b.engine.syncNow(includeMedia = false)
+
+            val projectB = b.db.yiqi.projectsQueries.selectAliveProjects().executeAsList().single()
+            assertEquals("装修新家", projectB.title)
+            assertEquals(20261231L, projectB.target_date)
+
+            val tasksB = b.db.yiqi.tasksQueries.selectTasksByProject(projectB._id).executeAsList()
+            assertEquals(2, tasksB.size)
+            val unscheduledB = tasksB.first { it.title == "选瓷砖" }
+            val scheduledB = tasksB.first { it.title == "约师傅" }
+            assertNull(unscheduledB.due, "待排期主任务同步后 due 应保持 NULL")
+            assertEquals(now + 86_400_000L, scheduledB.due)
+            assertEquals(projectB._id, scheduledB.project_id)
+
+            val subsB = b.db.yiqi.subsQueries.selectForTask(scheduledB._id).executeAsList()
+            assertEquals(1, subsB.size)
+            assertEquals("水电验收", subsB.single().title)
+
+            // ---- 子任务并发勾选：B 勾选，A 拉取后一致 ----
+            ProjectActions.toggleSubtask(b.db, subsB.single()._id, true, now + 100)
+            b.engine.syncNow(includeMedia = false)
+            a.engine.syncNow(includeMedia = false)
+            val subA = a.db.yiqi.subsQueries.selectSubById(subId).executeAsOne()
+            assertEquals(1L, subA.done, "A 应看到 B 的子任务勾选")
+
+            // ---- DEFERRED 重放：B 本地丢失项目行后，任务更新挂起直至项目行到达 ----
+            b.db.yiqi.projectsQueries.deleteProjectHard(projectB._id)
+            ProjectActions.updateMainTask(a.db, scheduled, "约师傅（改期）", "", 2L, now + 200_000_000L, null, null, pid, now + 300)
+            a.engine.syncNow(includeMedia = false)
+            b.engine.syncNow(includeMedia = false)
+
+            assertEquals(
+                "约师傅",
+                b.db.yiqi.tasksQueries.selectAllTasks().executeAsList().first { it.title.startsWith("约师傅") }.title,
+                "项目行缺失时任务更新应 DEFERRED 而非裸写 project_id",
+            )
+
+            // A 更新项目（更晚 updated_at）→ B 拉到项目行后重放挂起的任务变更
+            ProjectActions.updateProject(a.db, pid, "装修新家", "三室两厅（预算更新）", 0xFF4778E8L, 3L, 20261231L, now + 400)
+            a.engine.syncNow(includeMedia = false)
+            b.engine.syncNow(includeMedia = false)
+
+            val restoredProjectB = b.db.yiqi.projectsQueries.selectAliveProjects().executeAsList().single()
+            assertEquals("三室两厅（预算更新）", restoredProjectB.description)
+            val resolvedTask = b.db.yiqi.tasksQueries.selectAllTasks().executeAsList().first { it.title.startsWith("约师傅") }
+            assertEquals("约师傅（改期）", resolvedTask.title)
+            assertEquals(restoredProjectB._id, resolvedTask.project_id, "DEFERRED 重放后 project_id 应正确落库")
+            assertEquals(0, b.engine.currentState().deferred.size, "挂起队列应已清空")
         } finally {
             runCatching { a.db.driver.close() }
             runCatching { b.db.driver.close() }

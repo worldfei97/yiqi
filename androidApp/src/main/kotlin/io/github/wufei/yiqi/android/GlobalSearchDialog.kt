@@ -73,11 +73,12 @@ fun GlobalSearchDialog(
     onOpenTask: (Long) -> Unit,
     onOpenHabit: (Long) -> Unit,
     onOpenNote: (Long) -> Unit,
+    onOpenProject: (Long) -> Unit,
     onClose: () -> Unit,
 ) {
     val app = LocalContext.current.app
     var query by remember { mutableStateOf("") }
-    var scopeFilter by remember { mutableIntStateOf(0) } // 0 全部 1 想法 2 待办 3 习惯 4 记事
+    var scopeFilter by remember { mutableIntStateOf(0) } // 0 全部 1 想法 2 待办 3 习惯 4 记事 5 项目
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         delay(80)
@@ -92,12 +93,14 @@ fun GlobalSearchDialog(
     val showTasks = scopeFilter == 0 || scopeFilter == 2
     val showHabits = scopeFilter == 0 || scopeFilter == 3
     val showNotes = scopeFilter == 0 || scopeFilter == 4
+    val showProjects = scopeFilter == 0 || scopeFilter == 5
 
     val visibleCount =
         (if (showIdeas) result.ideas.size else 0) +
             (if (showTasks) result.tasks.size else 0) +
             (if (showHabits) result.habits.size else 0) +
-            (if (showNotes) result.notes.size else 0)
+            (if (showNotes) result.notes.size else 0) +
+            (if (showProjects) result.projects.size else 0)
 
     Dialog(
         onDismissRequest = onClose,
@@ -169,13 +172,14 @@ fun GlobalSearchDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 ) {
-                    // 全圆角糖果胶囊 + 四域糖果色（想法黄 / 待办蓝 / 习惯绿 / 记事珊瑚；全部用淡紫）
+                    // 全圆角糖果胶囊 + 四域糖果色（想法黄 / 待办蓝 / 习惯绿 / 记事珊瑚 / 项目同待办天蓝）
                     val scopeCandy = listOf(
                         Toy.lavender to Toy.lavenderDeep,
                         Toy.sunny to Toy.sunnyDeep,
                         Toy.sky to Toy.macaronBlueDeep,
                         Toy.mint to Toy.macaronMintDeep,
                         Toy.coral to Toy.macaronCoralDeep,
+                        Toy.sky to Toy.macaronBlueDeep,
                     )
                     listOf(
                         0 to "全部",
@@ -183,6 +187,7 @@ fun GlobalSearchDialog(
                         2 to "待办${if (result.tasks.isNotEmpty()) " ${result.tasks.size}" else ""}",
                         3 to "习惯${if (result.habits.isNotEmpty()) " ${result.habits.size}" else ""}",
                         4 to "记事${if (result.notes.isNotEmpty()) " ${result.notes.size}" else ""}",
+                        5 to "项目${if (result.projects.isNotEmpty()) " ${result.projects.size}" else ""}",
                     ).forEach { (idx, label) ->
                         val (fill, ink) = scopeCandy[idx]
                         ToyChoicePill(
@@ -309,6 +314,26 @@ fun GlobalSearchDialog(
                                     subtitle = snippet,
                                     trailing = if (n.pin != 0L) "置顶" else "",
                                     onClick = { onClose(); onOpenNote(n._id) },
+                                )
+                            }
+                        }
+                        if (showProjects && result.projects.isNotEmpty()) {
+                            item(key = "sec-projects") {
+                                SearchGroupHeader("项目", result.projects.size)
+                            }
+                            items(result.projects.size, key = { "gs-p-${result.projects[it]._id}" }) { i ->
+                                val p = result.projects[i]
+                                val pc = Pal.paint(Color(p.color.toInt()), dark)
+                                SearchResultCard(
+                                    leading = { Icon(listIcon(p.icon), null, Modifier.size(18.dp), tint = pc) },
+                                    title = p.title,
+                                    subtitle = p.description,
+                                    trailing = when (p.status) {
+                                        io.github.wufei.yiqi.core.ProjectMath.ProjectStatus.COMPLETED -> "已完成"
+                                        io.github.wufei.yiqi.core.ProjectMath.ProjectStatus.ARCHIVED -> "已归档"
+                                        else -> if (p.pin != 0L) "置顶" else ""
+                                    },
+                                    onClick = { onClose(); onOpenProject(p._id) },
                                 )
                             }
                         }

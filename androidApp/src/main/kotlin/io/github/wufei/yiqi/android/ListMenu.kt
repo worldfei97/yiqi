@@ -109,7 +109,7 @@ fun ListMenuDialog(list: Lists, onDismiss: () -> Unit, onBump: () -> Unit, onDel
         AlertDialog(
             onDismissRequest = { showDelete = false },
             title = { Text("删除清单") },
-            text = { Text("删除「${list.name}」？其中的记事会移入「未分类」。") },
+            text = { Text("删除「${list.name}」？其中的记事仍会保留在「全部记事」中。") },
             confirmButton = {
                 TextButton(onClick = {
                     val now = System.currentTimeMillis()

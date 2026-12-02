@@ -163,13 +163,14 @@ fun NotesPane(
     val db = DesktopApp.db
     val scope = rememberCoroutineScope()
     val dissolve = LocalDissolveController.current
-    val listId = listKey.removePrefix("note:").toLongOrNull()
+    val unfiledId = remember(version) { DesktopApp.unfiledListId() }
+    val listId = listKey.removePrefix("note:").toLongOrNull()?.takeIf { it != unfiledId }
     var sortMode by remember { mutableStateOf(DesktopApp.prefNoteSort()) }
     var showSortMenu by remember { mutableStateOf(false) }
     var exportNotice by remember { mutableStateOf("") }
     val lists = remember(version) {
         db.yiqi.listsQueries.selectAllLists().executeAsList()
-            .filter { it.deleted == 0L && it.default_kind == 2L }
+            .filter { it.deleted == 0L && it.default_kind == 2L && it.uuid != UNFILED_LIST_UUID }
             .sortedWith(compareByDescending<Lists> { it.pin }.thenBy { it.sort }.thenBy { it._id })
     }
     val listById = remember(lists) { lists.associateBy { it._id } }

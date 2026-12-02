@@ -3,8 +3,9 @@ package io.github.wufei.yiqi.core
 import io.github.wufei.yiqi.db.Db
 
 /**
- * 回收站自动清理：永久移除软删除超过保留天数（默认 30 天）的任务、记事、想法与习惯，
+ * 回收站自动清理：永久移除软删除超过保留天数（默认 30 天）的项目、任务、记事、想法与习惯，
  * 并同步清理其子任务/提醒/标签/打卡记录/附件记录，以及不再被任何附件引用的媒体文件。
+ * 过期软删项目先 `project_id = NULL` 解绑名下任务，避免悬空外键。
  */
 object TrashAutoPurge {
 
@@ -17,8 +18,10 @@ object TrashAutoPurge {
         val purgedAttachments: Int,
         val purgedIdeas: Int = 0,
         val purgedHabits: Int = 0,
+        val purgedProjects: Int = 0,
     ) {
-        val totalPurged: Int get() = purgedTasks + purgedNotes + purgedIdeas + purgedHabits
+        val totalPurged: Int
+            get() = purgedTasks + purgedNotes + purgedIdeas + purgedHabits + purgedProjects
     }
 
     /**
@@ -33,6 +36,8 @@ object TrashAutoPurge {
     ): Result {
         require(retentionMs >= 0L) { "retentionMs must be non-negative" }
 
+        val expiredProjects = db.yiqi.projectsQueries.selectAllProjects().executeAsList()
+            .filter { it.deleted > 0L && nowMillis - it.deleted >= retentionMs }
         val expiredTasks = db.yiqi.tasksQueries.selectAllTasks().executeAsList()
             .filter { it.deleted > 0L && nowMillis - it.deleted >= retentionMs }
         val expiredNotes = db.yiqi.notesQueries.selectAllNotes().executeAsList()
@@ -46,11 +51,11 @@ object TrashAutoPurge {
         val expiredStandaloneAttachments = allAttachments
             .filter { it.deleted > 0L && nowMillis - it.deleted >= retentionMs }
 
-        if (expiredTasks.isEmpty() && expiredNotes.isEmpty() &&
+        if (expiredProjects.isEmpty() && expiredTasks.isEmpty() && expiredNotes.isEmpty() &&
             expiredIdeas.isEmpty() && expiredHabits.isEmpty() &&
             expiredStandaloneAttachments.isEmpty()
         ) {
-            return Result(0, 0, 0, 0, 0)
+            return Result(0, 0, 0, 0, 0, 0)
         }
 
         val expiredNoteIds = expiredNotes.mapTo(HashSet(expiredNotes.size)) { it._id }
@@ -64,6 +69,11 @@ object TrashAutoPurge {
         val candidatePaths = deletedAttachmentRows.map { it.path }
 
         db.yiqi.transaction {
+            for (p in expiredProjects) {
+                // 先解绑名下任务，避免悬空 project_id 外键
+                db.yiqi.tasksQueries.unassignProjectTasks(nowMillis, p._id)
+                db.yiqi.projectsQueries.deleteProjectHard(p._id)
+            }
             for (t in expiredTasks) {
                 db.yiqi.remindersQueries.deleteForTask(t._id)
                 db.yiqi.subsQueries.deleteForTask(t._id)
@@ -103,6 +113,7 @@ object TrashAutoPurge {
             purgedAttachments = deletedAttachmentRows.size,
             purgedIdeas = expiredIdeas.size,
             purgedHabits = expiredHabits.size,
+            purgedProjects = expiredProjects.size,
         )
     }
 }

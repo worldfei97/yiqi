@@ -10,6 +10,7 @@ import io.github.wufei.yiqi.db.Habits
 import io.github.wufei.yiqi.db.Ideas
 import io.github.wufei.yiqi.db.Lists
 import io.github.wufei.yiqi.db.Notes
+import io.github.wufei.yiqi.db.Projects
 import io.github.wufei.yiqi.db.Reminders
 import io.github.wufei.yiqi.db.SchemaMigrations
 import io.github.wufei.yiqi.db.Series
@@ -46,23 +47,24 @@ import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 
 /**
- * 完整备份：data.json + 全部被引用的媒体文件（ZIP：`data.json + media/`，`app=yiqi`，`schema=14`）。
- * 旧版 schema <= 13 的 ZIP/JSON 仍可读——动态插行后自动运行 `DataMigrator.migrate` 完成四域数据归位。
+ * 完整备份：data.json + 全部被引用的媒体文件（ZIP：`data.json + media/`，`app=yiqi`，`schema=15`）。
+ * 旧版 schema <= 14 的 ZIP/JSON 仍可读——动态插行后自动运行 `DataMigrator.migrate` 完成四域数据归位；
+ * 旧备份缺 `projects` 表或 `tasks.project_id/sort` 时安全落默认值。
  */
 object Backup {
     const val MIME = "application/zip"
     const val APP = "yiqi"
     const val FORMAT = 1L
-    const val SCHEMA = 14L
+    const val SCHEMA = 15L
     private const val BLOB_PREFIX = "\u0001b64:"
     private val COLUMN = Regex("[A-Za-z_][A-Za-z0-9_]*")
     val TABLES = listOf(
         "lists", "ideas", "habits", "habit_logs", "series",
-        "tasks", "reminders", "subs", "tags", "notes", "attachments",
+        "projects", "tasks", "reminders", "subs", "tags", "notes", "attachments",
     )
     val CLEAR_ORDER = listOf(
         "attachments", "habit_logs", "habits", "ideas", "notes",
-        "reminders", "subs", "tags", "tasks", "series", "lists",
+        "reminders", "subs", "tags", "tasks", "projects", "series", "lists",
     )
 
     class Result(
@@ -72,6 +74,7 @@ object Backup {
         val settings: JsonObject?,
         val ideas: Int = 0,
         val habits: Int = 0,
+        val projects: Int = 0,
     )
 
     fun fileName(nowMillis: Long): String {
@@ -125,6 +128,7 @@ object Backup {
         var notes = 0
         var ideas = 0
         var habits = 0
+        var projects = 0
         db.yiqi.transaction {
             CLEAR_ORDER.forEach { table -> db.driver.execute(null, "DELETE FROM $table", 0, null) }
             for (table in TABLES) {
@@ -157,6 +161,7 @@ object Backup {
             notes = db.yiqi.notesQueries.selectAllNotes().executeAsList().count { it.deleted == 0L }
             ideas = db.yiqi.ideasQueries.countAliveIdeas().executeAsOne().toInt()
             habits = db.yiqi.habitsQueries.countAliveHabits().executeAsOne().toInt()
+            projects = db.yiqi.projectsQueries.selectAliveProjects().executeAsList().size
         }
 
         replaceMedia(mediaDir, staging)
@@ -167,6 +172,7 @@ object Backup {
             settings = root["settings"] as? JsonObject,
             ideas = ideas,
             habits = habits,
+            projects = projects,
         )
     }
 
@@ -215,6 +221,7 @@ object Backup {
             put("habits", JsonArray(db.yiqi.habitsQueries.selectAllHabits().executeAsList().map(::habitJson)))
             put("habit_logs", JsonArray(db.yiqi.habit_logsQueries.selectAllLogs().executeAsList().map(::habitLogJson)))
             put("series", JsonArray(db.yiqi.seriesQueries.selectAllSeries().executeAsList().map(::seriesJson)))
+            put("projects", JsonArray(db.yiqi.projectsQueries.selectAllProjects().executeAsList().map(::projectJson)))
             put("tasks", JsonArray(db.yiqi.tasksQueries.selectAllTasks().executeAsList().map(::taskJson)))
             put("reminders", JsonArray(db.yiqi.remindersQueries.selectAllReminders().executeAsList().map(::reminderJson)))
             put("subs", JsonArray(db.yiqi.subsQueries.selectAllSubs().executeAsList().map(::subJson)))
@@ -261,11 +268,19 @@ object Backup {
         put("uuid", r.uuid); put("deleted", r.deleted); put("updated_at", r.updated_at)
     }
 
+    private fun projectJson(r: Projects): JsonObject = buildJsonObject {
+        put("_id", r._id); put("title", r.title); put("description", r.description)
+        put("color", r.color); put("icon", r.icon); put("target_date", r.target_date)
+        put("status", r.status); put("pin", r.pin); put("sort", r.sort); put("created", r.created)
+        put("deleted", r.deleted); put("uuid", r.uuid); put("updated_at", r.updated_at)
+    }
+
     private fun taskJson(r: Tasks): JsonObject = buildJsonObject {
         put("_id", r._id); put("title", r.title); put("done", r.done); put("created", r.created)
         put("due", r.due); put("remind", r.remind); put("note", r.note); put("priority", r.priority)
         put("private", r.private_); put("series", r.series); put("slot", r.slot); put("completed", r.completed)
         put("list_id", r.list_id); put("end", r.end?.takeIf { it > 0L }); put("deleted", r.deleted)
+        put("project_id", r.project_id); put("sort", r.sort)
         put("uuid", r.uuid); put("updated_at", r.updated_at)
     }
 

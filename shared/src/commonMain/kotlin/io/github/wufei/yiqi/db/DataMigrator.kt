@@ -14,9 +14,9 @@ import kotlin.time.Instant
  * 1. 清理尚未完成的重复展开实例 `tasks(series IS NOT NULL AND done = 0)`（连同其 reminders/subs/tags）；
  * 2. 保留所有已完成的历史重复实例 `tasks(series IS NOT NULL AND done != 0)`，清空 `series`/`slot` 并补齐 `uuid`；
  * 3. 在册重复规则 `series(deleted = 0)` 自动转为 `habits`，并软删原 `series` 防止重跑；
- * 4. 无日期待办 `tasks(due IS NULL AND done = 0 AND deleted = 0)`（拼入子任务）迁入 `ideas`，并物理清理源行（不污染回收站）；
+ * 4. 无日期待办 `tasks(due IS NULL AND done = 0 AND deleted = 0 AND project_id IS NULL)`（拼入子任务）迁入 `ideas`，并物理清理源行（不污染回收站）；
  * 5. 未归类闪念 `notes(list_id IS NULL AND deleted = 0)` 迁入 `ideas`，并将附件改挂 `attachments.idea`，物理清理源 `notes` 行；
- * 6. 为 9 张同步事实表统一回填缺失的 UUID。
+ * 6. 为 10 张同步事实表统一回填缺失的 UUID。
  */
 object DataMigrator {
 
@@ -120,9 +120,10 @@ object DataMigrator {
                 migratedSeries++
             }
 
-            // 4. 无日期待办 tasks(due IS NULL AND done = 0 AND deleted = 0) -> ideas
+            // 4. 无日期待办 tasks(due IS NULL AND done = 0 AND deleted = 0 AND project_id IS NULL) -> ideas
+            //    项目主任务（project_id != null）允许 due = NULL 待排期，绝不可迁入 ideas
             val undatedActiveTasks = db.yiqi.tasksQueries.selectAllTasks().executeAsList()
-                .filter { it.due == null && it.done == 0L && it.deleted == 0L && it.series == null }
+                .filter { it.due == null && it.done == 0L && it.deleted == 0L && it.series == null && it.project_id == null }
             for (t in undatedActiveTasks) {
                 val activeSubs = db.yiqi.subsQueries.selectForTask(t._id).executeAsList()
                     .map { it.title to (it.done != 0L) }

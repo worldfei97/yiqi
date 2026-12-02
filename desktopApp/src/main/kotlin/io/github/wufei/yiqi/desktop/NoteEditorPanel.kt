@@ -194,7 +194,7 @@ internal fun NoteEditorPanel(
     }
     val noteLists = remember(version) {
         db.yiqi.listsQueries.selectAllLists().executeAsList()
-            .filter { it.deleted == 0L && it.default_kind == 2L }
+            .filter { it.deleted == 0L && it.default_kind == 2L && it.uuid != UNFILED_LIST_UUID }
             .sortedWith(compareByDescending<Lists> { it.pin }.thenBy { it.sort }.thenBy { it._id })
     }
     val livePin = remember(version, currentNoteId) {
@@ -784,7 +784,7 @@ internal fun NoteEditorPanel(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     ) { Text("导出 .md", fontSize = 12.sp, maxLines = 1, softWrap = false) }
                     Box {
-                        val listName = noteLists.firstOrNull { it._id == selectedListId }?.name ?: "未分类"
+                        val listName = noteLists.firstOrNull { it._id == selectedListId }?.name ?: "无清单"
                         TextButton(
                             onClick = { showListMenu = true },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
@@ -799,6 +799,16 @@ internal fun NoteEditorPanel(
                             )
                         }
                         DropdownMenu(expanded = showListMenu, onDismissRequest = { showListMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("无清单（仅全部记事）") },
+                                onClick = {
+                                    selectedListId = DesktopApp.unfiledListId()
+                                    showListMenu = false
+                                },
+                            )
+                            if (noteLists.isNotEmpty()) {
+                                HorizontalDivider()
+                            }
                             noteLists.forEach { l ->
                                 DropdownMenuItem(
                                     text = { Text(l.name) },

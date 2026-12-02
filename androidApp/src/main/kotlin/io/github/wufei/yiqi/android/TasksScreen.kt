@@ -88,7 +88,7 @@ import kotlinx.datetime.toInstant
 import io.github.wufei.yiqi.core.TaskGrouper
 import io.github.wufei.yiqi.db.Tasks
 
-/** 待办页：列表⇄日历双态。FAB 新建（与记事页一致）+ 分组列表 + 批量操作 + 搜索。 */
+/** 待办页：列表⇄日历双态。FAB 新建（与记事页一致）+ 分组列表 + 批量操作 + 搜索。项目视图路由到 ProjectsScreen。 */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun TasksScreen(
@@ -100,11 +100,39 @@ fun TasksScreen(
     onBump: () -> Unit,
     onOpenList: (String) -> Unit,
     onOpenGlobalSearch: () -> Unit,
-    onEdit: (Long, Long?, Long?) -> Unit,
+    onEdit: (Long, Long?, Long?, Long?) -> Unit,
 ) {
+    // 「项目」是待办域内的一级结构化视图：总览与详情独立成屏，不复用分组列表
+    if (listKey == "projects") {
+        ProjectsOverviewScreen(
+            dark = dark,
+            dataVersion = dataVersion,
+            drawerState = drawerState,
+            onBump = onBump,
+            onOpenProject = { onOpenList("project:$it") },
+        )
+        return
+    }
+    val routedProjectId = if (listKey.startsWith("project:")) listKey.removePrefix("project:").toLongOrNull() else null
+    if (routedProjectId != null) {
+        ProjectDetailScreen(
+            dark = dark,
+            projectId = routedProjectId,
+            dataVersion = dataVersion,
+            drawerState = drawerState,
+            onBump = onBump,
+            onOpenList = onOpenList,
+            onEdit = onEdit,
+        )
+        return
+    }
     val app = LocalContext.current.app
     val scope = rememberCoroutineScope()
     val all = remember(dataVersion) { app.db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L } }
+    // 项目胶囊：project_id != null 的任务卡显示所属项目（点按回跳项目详情）
+    val projectsById = remember(dataVersion) {
+        app.db.yiqi.projectsQueries.selectAliveProjects().executeAsList().associateBy { it._id }
+    }
     val subCountsByTask = remember(dataVersion) {
         app.db.yiqi.subsQueries.selectAllSubs().executeAsList()
             .filter { it.deleted == 0L }
@@ -184,11 +212,11 @@ fun TasksScreen(
                         } else {
                             calendarSelected.atTime(9, 0).toInstant(Ui.zone).toEpochMilliseconds()
                         }
-                        onEdit(-1L, prefill, null)
+                        onEdit(-1L, prefill, null, null)
                     } else if (listKey == "plan") {
-                        onEdit(-1L, androidTomorrow9amMillis(), focusedQuadrant?.priorityValue)
+                        onEdit(-1L, androidTomorrow9amMillis(), focusedQuadrant?.priorityValue, null)
                     } else {
-                        onEdit(-1L, null, null)
+                        onEdit(-1L, null, null, null)
                     }
                 }
             }
@@ -223,7 +251,7 @@ fun TasksScreen(
                     selectedDate = calendarSelected,
                     onSelectedDateChange = { calendarSelected = it },
                     onBump = onBump,
-                    onEdit = { id, prefill -> onEdit(id, prefill, null) },
+                    onEdit = { id, prefill -> onEdit(id, prefill, null, null) },
                 )
             } else if (listKey == "plan" && planQuadrantMode) {
                 val buckets = remember(all, dataVersion) {
@@ -233,10 +261,11 @@ fun TasksScreen(
                     dark = dark,
                     buckets = buckets,
                     subCountsByTask = subCountsByTask,
+                    projectsById = projectsById,
                     focusedQuadrant = focusedQuadrant,
                     onFocusQuadrant = { focusedQuadrant = it },
-                    onCreateInQuadrant = { due, prio -> onEdit(-1L, due, prio) },
-                    onEditTask = { id -> onEdit(id, null, null) },
+                    onCreateInQuadrant = { due, prio -> onEdit(-1L, due, prio, null) },
+                    onEditTask = { id -> onEdit(id, null, null, null) },
                     onToggleDone = ::toggleDone,
                     onMoveQuadrant = { task, target ->
                         val now = System.currentTimeMillis()
@@ -253,6 +282,7 @@ fun TasksScreen(
                         onBump()
                     },
                     onDeleteTask = { deleteFor = it },
+                    onOpenProject = { onOpenList("project:$it") },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             } else {
@@ -324,6 +354,7 @@ fun TasksScreen(
                                 dark = dark,
                                 t = rows[i],
                                 subProgress = subCountsByTask[rows[i]._id],
+                                project = rows[i].project_id?.let { projectsById[it] },
                                 selecting = selecting,
                                 isSelected = rows[i]._id in selected,
                                 onToggle = { toggleSelect(rows[i]._id) },
@@ -331,6 +362,7 @@ fun TasksScreen(
                                 onDelete = { deleteFor = rows[i] },
                                 onBump = onBump,
                                 onEdit = onEdit,
+                                onOpenProject = { id -> onOpenList("project:$id") },
                             )
                         }
                     }
@@ -400,13 +432,15 @@ private fun TaskRow(
     dark: Boolean,
     t: Tasks,
     subProgress: Pair<Int, Int>?,
+    project: io.github.wufei.yiqi.db.Projects?,
     selecting: Boolean,
     isSelected: Boolean,
     onToggle: () -> Unit,
     onToggleDone: () -> Unit,
     onDelete: () -> Unit,
     onBump: () -> Unit,
-    onEdit: (Long, Long?, Long?) -> Unit,
+    onEdit: (Long, Long?, Long?, Long?) -> Unit,
+    onOpenProject: (Long) -> Unit,
 ) {
     val done = t.done != 0L
     // SwipeToDismissBox 的 confirmValueChange 只在创建时捕获一次，读最新回调防数据刷新后拿到陈旧条目
@@ -460,7 +494,7 @@ private fun TaskRow(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
                     .combinedClickable(
-                        onClick = { if (selecting) onToggle() else onEdit(t._id, null, null) },
+                        onClick = { if (selecting) onToggle() else onEdit(t._id, null, null, null) },
                         onLongClick = { onToggle() },
                     )
                     // start 收紧到 8dp：保留 48dp 触摸热区，圆环与分组标题视觉对齐更利落
@@ -512,7 +546,8 @@ private fun TaskRow(
                     val hasDuePill = t.due != null && !done
                     val hasPriorityTag = !done && t.priority >= 2L
                     val hasSubPill = subProgress != null && subProgress.second > 0
-                    if (hasDuePill || hasPriorityTag || hasSubPill) {
+                    val hasProjectPill = project != null
+                    if (hasDuePill || hasPriorityTag || hasSubPill || hasProjectPill) {
                         FlowRow(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -530,6 +565,28 @@ private fun TaskRow(
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = Pal.priorityInk(t.priority, dark),
+                                    )
+                                }
+                            }
+                            // 彩色项目胶囊：项目色圆点 + 项目名，点按跳回项目详情
+                            if (project != null) {
+                                val pc = Pal.paint(Color(project.color.toInt()), dark)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(pc.copy(alpha = if (dark) 0.24f else 0.15f))
+                                        .clickable { onOpenProject(project._id) }
+                                        .padding(horizontal = 9.dp, vertical = 3.dp),
+                                ) {
+                                    Box(Modifier.size(7.dp).background(pc, CircleShape))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        project.title,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = pc,
+                                        maxLines = 1,
                                     )
                                 }
                             }

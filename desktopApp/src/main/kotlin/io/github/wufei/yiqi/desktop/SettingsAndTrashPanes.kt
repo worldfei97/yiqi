@@ -74,6 +74,8 @@ import androidx.compose.ui.unit.sp
 import com.sun.jna.platform.win32.WinUser
 import io.github.wufei.yiqi.AppInfo
 import io.github.wufei.yiqi.backup.Backup
+import io.github.wufei.yiqi.core.ProjectActions
+import io.github.wufei.yiqi.db.Projects
 import io.github.wufei.yiqi.db.SchemaMigrations
 import io.github.wufei.yiqi.notes.IdeaActions
 import io.github.wufei.yiqi.notes.Markdown
@@ -328,6 +330,7 @@ fun SettingsPane(onModalStateChange: (Boolean) -> Unit = {}) {
                                 "快速记想法浮条（全局可用）" to hotkeyStatus.spec.label(),
                                 "跨四域全局搜索（主窗）" to "Ctrl + K",
                                 "当前页搜索（主窗）" to "Ctrl + F",
+                                "收起 / 展开侧边栏" to "Ctrl + \\",
                                 "快速切换 想法 / 待办 / 习惯 / 记事" to "Ctrl + 1 / 2 / 3 / 4",
                                 "记事/想法粘贴截图或文件" to "Ctrl + V",
                                 "记事原地保存（不关窗）" to "Ctrl + S",
@@ -596,13 +599,16 @@ fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
     val deletedNotes = remember(version) {
         db.yiqi.notesQueries.selectAllNotes().executeAsList().filter { it.deleted != 0L }.sortedByDescending { it.deleted }
     }
+    val deletedProjects = remember(version) {
+        db.yiqi.projectsQueries.selectAllProjects().executeAsList().filter { it.deleted != 0L }.sortedByDescending { it.deleted }
+    }
     var tab by remember { mutableIntStateOf(1) }
     var confirmEmpty by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
     LaunchedEffect(confirmEmpty) { onModalStateChange(confirmEmpty) }
     DisposableEffect(Unit) { onDispose { onModalStateChange(false) } }
     val listState = rememberLazyListState()
-    val totalCount = deletedIdeas.size + deletedTasks.size + deletedHabits.size + deletedNotes.size
+    val totalCount = deletedIdeas.size + deletedTasks.size + deletedHabits.size + deletedNotes.size + deletedProjects.size
     val trashBusy = clearing || dissolve?.hasBusy() == true
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -613,7 +619,7 @@ fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
                 SingleChoiceSegmentedButtonRow(Modifier.width(470.dp)) {
                     listOf(
                         "想法 (${deletedIdeas.size})",
-                        "待办 (${deletedTasks.size})",
+                        "待办 (${deletedTasks.size + deletedProjects.size})",
                         "习惯 (${deletedHabits.size})",
                         "记事 (${deletedNotes.size})",
                     ).forEachIndexed { idx, label ->
@@ -682,6 +688,31 @@ fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
                             if (deletedIdeas.isEmpty()) item { EmptyMascotState("回收站里没有想法", kind = DomainKind.IDEA) }
                         }
                         1 -> {
+                            // 已软删项目：恢复时联动恢复同墓碑主任务；彻底清理前先解绑任务
+                            deletedProjects.forEach { p ->
+                                val dKey = "trash-p-${p._id}"
+                                item(key = dKey) {
+                                    TrashRow(
+                                        dKey, "项目 · ${p.title.ifBlank { "（无标题）" }}",
+                                        "项目 · 删除于 ${dateHead(p.deleted)} ${timeOf(p.deleted)}",
+                                        onRestore = {
+                                            ProjectActions.restoreProject(db, p._id, true, System.currentTimeMillis())
+                                            DesktopApp.bump()
+                                        },
+                                        onPurge = {
+                                            val commit = {
+                                                val now = System.currentTimeMillis()
+                                                db.yiqi.transaction {
+                                                    db.yiqi.tasksQueries.unassignProjectTasks(now, p._id)
+                                                    db.yiqi.projectsQueries.deleteProjectHard(p._id)
+                                                }
+                                                DesktopApp.bump()
+                                            }
+                                            if (dissolve != null) dissolve.trigger(dKey, DissolvePreset.DUST, commit) else commit()
+                                        },
+                                    )
+                                }
+                            }
                             items(deletedTasks.size, key = { "trash-t-${deletedTasks[it]._id}" }) { i ->
                                 val t = deletedTasks[i]
                                 val dKey = "trash-t-${t._id}"
@@ -702,7 +733,7 @@ fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
                                     },
                                 )
                             }
-                            if (deletedTasks.isEmpty()) item { EmptyMascotState("回收站里没有待办", kind = DomainKind.TASK) }
+                            if (deletedTasks.isEmpty() && deletedProjects.isEmpty()) item { EmptyMascotState("回收站里没有待办", kind = DomainKind.TASK) }
                         }
                         2 -> {
                             items(deletedHabits.size, key = { "trash-h-${deletedHabits[it]._id}" }) { i ->
@@ -766,7 +797,7 @@ fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
         AlertDialog(
             onDismissRequest = { confirmEmpty = false },
             title = { Text("清空回收站") },
-            text = { Text("将永久删除回收站内全部 ${deletedIdeas.size} 条想法、${deletedTasks.size} 条待办、${deletedHabits.size} 个习惯与 ${deletedNotes.size} 条记事（及不再被引用的附件文件），无法恢复。") },
+            text = { Text("将永久删除回收站内全部 ${deletedIdeas.size} 条想法、${deletedTasks.size} 条待办、${deletedProjects.size} 个项目、${deletedHabits.size} 个习惯与 ${deletedNotes.size} 条记事（及不再被引用的附件文件），无法恢复。") },
             confirmButton = {
                 TextButton(
                     enabled = !trashBusy,
@@ -781,11 +812,14 @@ fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
                             val candidatePaths = allAttachments
                                 .filter { (it.note in deletedNoteIds) || (it.idea in deletedIdeaIds) || it.deleted != 0L }
                                 .map { it.path }
+                            val now = System.currentTimeMillis()
                             db.yiqi.transaction {
                                 db.yiqi.tasksQueries.deleteOrphanReminders()
                                 db.yiqi.tasksQueries.deleteOrphanSubs()
                                 db.yiqi.tasksQueries.deleteOrphanTags()
                                 db.yiqi.tasksQueries.purgeDeletedTasks()
+                                deletedProjects.forEach { db.yiqi.tasksQueries.unassignProjectTasks(now, it._id) }
+                                db.yiqi.projectsQueries.purgeDeletedProjects()
                                 db.yiqi.notesQueries.deleteOrphanAttachments()
                                 db.yiqi.notesQueries.purgeDeletedNotes()
                                 db.yiqi.ideasQueries.deleteOrphanIdeaAttachments()

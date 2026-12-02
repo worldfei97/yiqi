@@ -1,5 +1,6 @@
 package io.github.wufei.yiqi.backup
 
+import io.github.wufei.yiqi.core.ProjectMath
 import io.github.wufei.yiqi.db.memDb
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -324,6 +325,91 @@ class BackupTest {
                 Backup.importFrom("corrupt-not-a-zip-or-json".toByteArray(), db, mediaDir)
             }
             assertEquals("备份文件格式无效", corruptErr.message)
+        } finally {
+            mediaDir.deleteRecursively()
+        }
+    }
+
+    @Test fun `v15项目三层数据ZIP往返（项目-主任务-子任务含待排期与排序）`() {
+        val db = memDb()
+        try {
+            db.yiqi.projectsQueries.insertProject(
+                title = "装修", description = "三室两厅", color = 0xFF3FAE7AL, icon = 7L,
+                target_date = 20261231L, status = 0L, pin = 1L, sort = 0L,
+                created = now, uuid = "pj-round", updated_at = now,
+            )
+            val pid = db.yiqi.projectsQueries.selectProjectIdByUuid("pj-round").executeAsOne()
+
+            // 待排期主任务
+            db.yiqi.tasksQueries.insertProjectTask("选瓷砖", "浅色系", 0L, now, null, null, pid, 0L, "pt-round-1", now)
+            // 已排期主任务 + 子任务
+            db.yiqi.tasksQueries.insertProjectTask("约师傅", "", 2L, now, now + 86_400_000L, null, pid, 1L, "pt-round-2", now)
+            val scheduledId = db.yiqi.tasksQueries.selectTaskIdByUuid("pt-round-2").executeAsOne()
+            db.yiqi.subsQueries.insertSubFull(scheduledId, "水电验收", 1L, 0L, 0L, "sub-round-a", now)
+            db.yiqi.subsQueries.insertSubFull(scheduledId, "防水闭水", 0L, 1L, 0L, "sub-round-b", now)
+
+            val out = ByteArrayOutputStream()
+            Backup.exportTo(out, db)
+
+            val db2 = memDb()
+            val mediaDir = tmpDir()
+            try {
+                val res = Backup.importFrom(out.toByteArray(), db2, mediaDir)
+                assertEquals(1, res.projects)
+                assertEquals(2, res.tasks)
+
+                val restoredProject = db2.yiqi.projectsQueries.selectAliveProjects().executeAsList().single()
+                assertEquals("装修", restoredProject.title)
+                assertEquals(1L, restoredProject.pin)
+                assertEquals(20261231L, restoredProject.target_date)
+
+                val restoredTasks = db2.yiqi.tasksQueries.selectTasksByProject(restoredProject._id).executeAsList()
+                assertEquals(2, restoredTasks.size)
+                val unscheduled = restoredTasks.first { it.uuid == "pt-round-1" }
+                assertEquals(0L, unscheduled.sort)
+                assertNull(unscheduled.due, "待排期主任务 due 应保持 NULL")
+                val scheduled = restoredTasks.first { it.uuid == "pt-round-2" }
+                assertEquals(now + 86_400_000L, scheduled.due)
+
+                val subs = db2.yiqi.subsQueries.selectForTask(scheduled._id).executeAsList()
+                assertEquals(listOf("水电验收" to 1L, "防水闭水" to 0L), subs.map { it.title to it.done })
+
+                // 进度口径双端一致：约师傅（有子任务 1/2）贡献 0.5，选瓷砖贡献 0 → 总进度 0.25
+                val summary = ProjectMath.summarizeProject(
+                    restoredProject, restoredTasks,
+                    db2.yiqi.subsQueries.selectAllSubs().executeAsList().filter { it.deleted == 0L }.groupBy { it.task },
+                    kotlinx.datetime.TimeZone.UTC, now,
+                )
+                assertEquals(0.25f, summary.progress)
+            } finally {
+                mediaDir.deleteRecursively()
+                db2.driver.close()
+            }
+        } finally {
+            db.driver.close()
+        }
+    }
+
+    @Test fun `v14旧备份向下兼容-缺projects表与tasks项目列时安全落默认值`() {
+        val db = memDb()
+        // 模拟 v14 备份：tasks 行没有 project_id / sort，tables 里没有 projects
+        val v14 = """
+            {
+              "app":"yiqi","format":1,"schema":14,"exported":1800000000000,
+              "tables":{
+                "tasks":[{"_id":1,"title":"旧普通待办","done":0,"created":100,"due":200,"remind":null,"note":"","priority":0,"private":0,"series":null,"slot":null,"completed":null,"list_id":null,"end":null,"deleted":0,"uuid":"t-v14","updated_at":100}]
+              }
+            }
+        """.trimIndent()
+        val mediaDir = tmpDir()
+        try {
+            val res = Backup.importFrom(v14.toByteArray(), db, mediaDir)
+            assertEquals(1, res.tasks)
+            assertEquals(0, res.projects)
+            val t = db.yiqi.tasksQueries.selectAllTasks().executeAsList().single()
+            assertEquals("旧普通待办", t.title)
+            assertNull(t.project_id, "旧备份缺列应落默认 NULL")
+            assertEquals(0L, t.sort)
         } finally {
             mediaDir.deleteRecursively()
         }

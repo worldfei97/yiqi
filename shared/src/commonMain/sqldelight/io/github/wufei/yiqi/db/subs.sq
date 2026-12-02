@@ -32,6 +32,21 @@ SELECT * FROM subs WHERE task = ? AND deleted = 0 ORDER BY sort;
 selectSubIdByUuid:
 SELECT _id FROM subs WHERE uuid = ?;
 
+toggleSubDone:
+UPDATE subs SET done = ?, updated_at = ? WHERE _id = ?;
+
+updateSubTitle:
+UPDATE subs SET title = ?, updated_at = ? WHERE _id = ?;
+
+updateSubSort:
+UPDATE subs SET sort = ?, updated_at = ? WHERE _id = ?;
+
+selectSubById:
+SELECT * FROM subs WHERE _id = ?;
+
+selectMaxSortForTask:
+SELECT MAX(sort) FROM subs WHERE task = ? AND deleted = 0;
+
 countOrphans:
 SELECT COUNT(*) FROM subs s LEFT JOIN tasks t ON t._id = s.task WHERE t._id IS NULL;
 

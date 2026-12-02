@@ -417,6 +417,11 @@ object DesktopApp {
     fun prefTrashAutoPurge(): Boolean = prefs.getProperty("trash_auto_purge", "true").toBoolean()
     fun prefAutoSyncEnabled(): Boolean = prefs.getProperty("sync_auto_enabled", "true").toBoolean()
 
+    fun prefSidebarCollapsed(): Boolean = prefs.getProperty("sidebar_collapsed", "false").toBoolean()
+    fun setSidebarCollapsed(collapsed: Boolean) = setPref("sidebar_collapsed", collapsed.toString())
+    fun prefSidebarSectionCollapsed(section: String): Boolean = prefs.getProperty("sidebar_sec_$section", "false").toBoolean()
+    fun setSidebarSectionCollapsed(section: String, collapsed: Boolean) = setPref("sidebar_sec_$section", collapsed.toString())
+
     fun setAutoSyncEnabled(enabled: Boolean) = setPref("sync_auto_enabled", enabled.toString())
 
     fun syncServerUrl(): String = prefs.getProperty("sync_server_url", "http://127.0.0.1:8742")

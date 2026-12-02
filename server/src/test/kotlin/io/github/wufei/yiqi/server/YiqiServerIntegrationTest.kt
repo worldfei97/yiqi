@@ -1118,4 +1118,105 @@ class YiqiServerIntegrationTest {
         val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
         return Crypto.toHex(digest)
     }
+
+    @Test
+    fun legacyServerDbWithoutProjectColumnsIsUpgradedInPlace() {
+        // 造一个"旧版服务端库"：tasks 无 project_uuid / sort，且没有 projects 表
+        val legacyDir = tempFolder.newFolder("legacy-server").toPath()
+        java.sql.DriverManager.getConnection("jdbc:sqlite:${legacyDir.resolve("yiqi-server.db")}").use { conn ->
+            conn.createStatement().use { st ->
+                st.execute("PRAGMA journal_mode=WAL")
+                st.execute(
+                    "CREATE TABLE accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, created_at INTEGER NOT NULL)",
+                )
+                st.execute(
+                    "CREATE TABLE devices (account_id TEXT NOT NULL, device_id TEXT NOT NULL, device_name TEXT NOT NULL DEFAULT '', refresh_token_hash TEXT NOT NULL DEFAULT '', refresh_expires_at INTEGER NOT NULL DEFAULT 0, last_sync_at INTEGER NOT NULL DEFAULT 0, last_seen_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, revoked_at INTEGER, PRIMARY KEY (account_id, device_id))",
+                )
+                st.execute("CREATE TABLE seq_counter (account_id TEXT PRIMARY KEY, last_seq INTEGER NOT NULL DEFAULT 0)")
+                st.execute(
+                    "CREATE TABLE tasks (account_id TEXT NOT NULL, uuid TEXT NOT NULL, server_seq INTEGER NOT NULL, updated_at INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, due INTEGER, \"end\" INTEGER, note TEXT NOT NULL DEFAULT '', priority INTEGER NOT NULL DEFAULT 0, completed INTEGER, list_uuid TEXT, remind INTEGER, private INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (account_id, uuid))",
+                )
+                st.execute("CREATE INDEX idx_tasks_seq ON tasks(account_id, server_seq)")
+                st.execute(
+                    "INSERT INTO tasks (account_id, uuid, server_seq, updated_at, deleted, title, done, created, due, note, priority, private) " +
+                        "VALUES ('acc-old', 't-old', 5, 100, 0, '旧任务', 0, 100, 200, '', 0, 0)",
+                )
+                st.execute("INSERT INTO seq_counter (account_id, last_seq) VALUES ('acc-old', 5)")
+            }
+        }
+
+        // 用新版代码打开同一 DB：initSchema 应幂等补列 + 补建 projects 表
+        val upgraded = startServer(legacyDir)
+        try {
+            java.sql.DriverManager.getConnection("jdbc:sqlite:${legacyDir.resolve("yiqi-server.db")}").use { conn ->
+                conn.createStatement().use { st ->
+                    val cols = HashSet<String>()
+                    st.executeQuery("PRAGMA table_info(tasks)").use { rs ->
+                        while (rs.next()) cols += rs.getString(2)
+                    }
+                    assertTrue("project_uuid" in cols, "旧库 tasks 应自动补 project_uuid 列: $cols")
+                    assertTrue("sort" in cols, "旧库 tasks 应自动补 sort 列: $cols")
+                    st.executeQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='projects'").use { rs ->
+                        assertTrue(rs.next(), "projects 表应被补建")
+                    }
+                    st.executeQuery("SELECT title FROM tasks WHERE uuid='t-old'").use { rs ->
+                        assertTrue(rs.next())
+                        assertEquals("旧任务", rs.getString(1), "存量行升级后原样保留")
+                    }
+                }
+            }
+
+            // 升级后的库可正常收 projects 与带 project_uuid/sort 的 tasks
+            val reg = register("legacy-upgrade@example.com", targetServer = upgraded)
+            val token = reg["access_token"]!!.jsonPrimitive.content
+            val payload = buildJsonObject {
+                put("device_id", "dev-legacy")
+                put("changes", buildJsonArray {
+                    add(buildJsonObject {
+                        put("table", "projects")
+                        put("uuid", "pj-legacy")
+                        put("updated_at", 300L)
+                        put("deleted", 0L)
+                        put("data", buildJsonObject {
+                            put("title", "旧库上的新项目")
+                            put("description", "")
+                            put("color", 1L)
+                            put("icon", 0L)
+                            put("target_date", JsonNull)
+                            put("status", 0L)
+                            put("pin", 0L)
+                            put("sort", 0L)
+                            put("created", 300L)
+                        })
+                    })
+                    add(buildJsonObject {
+                        put("table", "tasks")
+                        put("uuid", "t-legacy-proj")
+                        put("updated_at", 301L)
+                        put("deleted", 0L)
+                        put("data", buildJsonObject {
+                            put("title", "项目主任务")
+                            put("done", 0L)
+                            put("created", 301L)
+                            put("due", JsonNull)
+                            put("end", JsonNull)
+                            put("note", "")
+                            put("priority", 0L)
+                            put("completed", JsonNull)
+                            put("list_uuid", JsonNull)
+                            put("remind", JsonNull)
+                            put("private", 0L)
+                            put("project_uuid", "pj-legacy")
+                            put("sort", 1L)
+                        })
+                    })
+                })
+            }.toString()
+            val (status, json) = request("POST", "/api/v1/sync/push", payload, token = token, targetServer = upgraded)
+            assertEquals(200, status, "升级后的旧库应能接受项目主任务: $json")
+            assertEquals(2, json["accepted"]!!.jsonArray.size, "projects 与 tasks 均应接受: $json")
+        } finally {
+            upgraded.stop()
+        }
+    }
 }

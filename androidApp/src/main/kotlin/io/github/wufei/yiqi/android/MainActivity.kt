@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package io.github.wufei.yiqi.android
 
 import android.Manifest
@@ -12,13 +14,19 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.rememberScrollState
@@ -43,7 +51,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
@@ -99,6 +110,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.wufei.yiqi.core.HabitMath
+import io.github.wufei.yiqi.core.ProjectActions
+import io.github.wufei.yiqi.core.ProjectMath
 import io.github.wufei.yiqi.core.TaskGrouper
 import io.github.wufei.yiqi.notes.IdeaActions
 import java.util.UUID
@@ -273,6 +286,7 @@ fun MainScaffold(
     var editorTaskId by rememberSaveable { mutableStateOf<Long?>(null) } // -1 = 新建
     var editorPrefillDue by rememberSaveable { mutableStateOf<Long?>(null) }
     var editorPrefillPriority by rememberSaveable { mutableStateOf<Long?>(null) }
+    var editorPrefillProjectId by rememberSaveable { mutableStateOf<Long?>(null) }
     var noteId by rememberSaveable { mutableStateOf<Long?>(null) } // -1 = 新建
     var notePrefillListId by rememberSaveable { mutableStateOf<Long?>(null) }
     var openIdeaId by remember { mutableStateOf<Long?>(null) }
@@ -282,6 +296,13 @@ fun MainScaffold(
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showTrash by rememberSaveable { mutableStateOf(false) }
     var showNewList by remember { mutableStateOf(false) }
+    var tasksCollapsed by remember { mutableStateOf(app.prefs.getBoolean("drawer_sec_tasks_collapsed", false)) }
+    var habitsCollapsed by remember { mutableStateOf(app.prefs.getBoolean("drawer_sec_habits_collapsed", false)) }
+    var notesCollapsed by remember { mutableStateOf(app.prefs.getBoolean("drawer_sec_notes_collapsed", false)) }
+    // 抽屉快捷项目：长按菜单与项目编辑器 / 删除弹窗宿主（-1 = 新建）
+    var drawerMenuProject by remember { mutableStateOf<io.github.wufei.yiqi.db.Projects?>(null) }
+    var drawerProjectEditorId by remember { mutableStateOf<Long?>(null) }
+    var drawerDeleteProject by remember { mutableStateOf<io.github.wufei.yiqi.db.Projects?>(null) }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val screenStateHolder = rememberSaveableStateHolder()
     val scope = rememberCoroutineScope()
@@ -402,7 +423,17 @@ fun MainScaffold(
                                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
                                 )
                             }
-                            YiqiMascot(mood = MascotMood.HAPPY, size = 54.dp, active = drawerState.isOpen)
+                            YiqiMascot(mood = MascotMood.HAPPY, size = 48.dp, active = drawerState.isOpen)
+                            IconButton(
+                                onClick = { scope.launch { drawerState.close() } },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                    "收起抽屉",
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                                )
+                            }
                         }
                     }
                     val smartCounts = remember(dataVersion) {
@@ -411,101 +442,219 @@ fun MainScaffold(
                             Ui.zone, System.currentTimeMillis(),
                         )
                     }
-                    DrawerSectionLabel("待办")
-                    DrawerGroup {
-                        listOf(
-                            Triple("today", "今天", IcToday),
-                            Triple("week", "最近7天", IcWeek7),
-                            Triple("plan", "计划", IcPlan),
-                            Triple("done", "已完成", IcDone),
-                        ).forEach { (key, name, ic) ->
-                            val active = listKey == key && !showSettings && !showTrash && tab == 1
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp).fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(if (active) taskTint.fill else Color.Transparent)
-                                    .clickable { open(key); scope.launch { drawerState.close() } }
-                                    .padding(horizontal = 12.dp),
-                            ) {
-                                Icon(
-                                    ic, null, Modifier.size(20.dp),
-                                    tint = if (active) taskTint.content else MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Spacer(Modifier.width(12.dp))
-                                Text(
-                                    name, fontSize = 15.sp,
-                                    fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-                                    color = if (active) taskTint.content else MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (key != "done") {
-                                    DrawerCountBadge(smartCounts[key] ?: 0, active, taskTint)
+                    // 项目入口徽标 + 活跃项目快捷列表（彩色圆点 + 未完成主任务数）
+                    val projectCount = remember(dataVersion) {
+                        app.db.yiqi.projectsQueries.countActiveProjects().executeAsOne().toInt()
+                    }
+                    val quickProjects = remember(dataVersion) {
+                        val aliveProjectTasks = app.db.yiqi.tasksQueries.selectAllTasks().executeAsList()
+                            .filter { it.deleted == 0L && it.project_id != null }
+                        val undoneByProject = aliveProjectTasks.groupBy { it.project_id!! }
+                            .mapValues { (_, list) -> list.count { it.done == 0L } }
+                        ProjectMath.sortProjects(app.db.yiqi.projectsQueries.selectActiveProjects().executeAsList())
+                            .map { it to (undoneByProject[it._id] ?: 0) }
+                    }
+                    val drawerAnimDuration = if (Pal.dynamicMotion) 180 else 0
+                    DrawerSectionLabel(
+                        text = "待办",
+                        collapsed = tasksCollapsed,
+                        badgeCount = smartCounts["today"] ?: 0,
+                        onToggle = {
+                            val next = !tasksCollapsed
+                            tasksCollapsed = next
+                            app.prefs.edit().putBoolean("drawer_sec_tasks_collapsed", next).apply()
+                        },
+                    )
+                    AnimatedVisibility(
+                        visible = !tasksCollapsed,
+                        enter = expandVertically(tween(drawerAnimDuration)) + fadeIn(tween(drawerAnimDuration)),
+                        exit = shrinkVertically(tween(drawerAnimDuration)) + fadeOut(tween(drawerAnimDuration)),
+                    ) {
+                        DrawerGroup {
+                            listOf(
+                                Triple("today", "今天", IcToday),
+                                Triple("week", "最近7天", IcWeek7),
+                                Triple("plan", "计划", IcPlan),
+                                Triple("done", "已完成", IcDone),
+                            ).forEach { (key, name, ic) ->
+                                val active = listKey == key && !showSettings && !showTrash && tab == 1
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp).fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(if (active) taskTint.fill else Color.Transparent)
+                                        .clickable { open(key); scope.launch { drawerState.close() } }
+                                        .padding(horizontal = 12.dp),
+                                ) {
+                                    Icon(
+                                        ic, null, Modifier.size(20.dp),
+                                        tint = if (active) taskTint.content else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(
+                                        name, fontSize = 15.sp,
+                                        fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                                        color = if (active) taskTint.content else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (key != "done") {
+                                        DrawerCountBadge(smartCounts[key] ?: 0, active, taskTint)
+                                    }
+                                }
+                            }
+                            // 「项目」入口：待办域内的一级结构化视图（底部 4 Tab 不变）
+                            run {
+                                val active = listKey == "projects" && !showSettings && !showTrash && tab == 1
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp).fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(if (active) taskTint.fill else Color.Transparent)
+                                        .clickable { open("projects"); scope.launch { drawerState.close() } }
+                                        .padding(horizontal = 12.dp),
+                                ) {
+                                    Icon(
+                                        IcProject, null, Modifier.size(20.dp),
+                                        tint = if (active) taskTint.content else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(
+                                        "项目", fontSize = 15.sp,
+                                        fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                                        color = if (active) taskTint.content else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (projectCount > 0) {
+                                        DrawerCountBadge(projectCount, active, taskTint)
+                                    }
+                                }
+                            }
+                            // 活跃项目快捷列表：彩色圆点 + 名称 + 未完成主任务数；长按弹菜单
+                            quickProjects.forEach { (p, undone) ->
+                                val active = listKey == "project:${p._id}" && !showSettings && !showTrash && tab == 1
+                                val dotColor = Pal.paint(Color(p.color.toInt()), dark)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp).fillMaxWidth()
+                                        .heightIn(min = 42.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(if (active) taskTint.fill else Color.Transparent)
+                                        .combinedClickable(
+                                            onClick = { open("project:${p._id}"); scope.launch { drawerState.close() } },
+                                            onLongClick = { drawerMenuProject = p },
+                                        )
+                                        .padding(horizontal = 12.dp),
+                                ) {
+                                    Box(Modifier.size(10.dp).background(dotColor, CircleShape))
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        p.title, fontSize = 14.sp,
+                                        fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                                        color = if (active) taskTint.content else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (undone > 0) {
+                                        DrawerCountBadge(undone, active, taskTint)
+                                    }
                                 }
                             }
                         }
                     }
-                    Spacer(Modifier.height(10.dp))
-                    DrawerSectionLabel("习惯")
-                    DrawerGroup {
-                        val active = !showSettings && !showTrash && tab == 2
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp).fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(if (active) habitTint.fill else Color.Transparent)
-                                .clickable { open("habits"); scope.launch { drawerState.close() } }
-                                .padding(horizontal = 12.dp),
-                        ) {
-                            Icon(
-                                IcHabit, null, Modifier.size(20.dp),
-                                tint = if (active) habitTint.content else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Text(
-                                "今日打卡", fontSize = 15.sp,
-                                fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-                                color = if (active) habitTint.content else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f),
-                            )
-                            DrawerCountBadge(habitPendingCount, active, habitTint)
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    DrawerSectionLabel("记事清单")
-                    DrawerGroup {
-                        listOf(null to "全部记事", unfiledId to "未分类").forEach { (id, label) ->
-                            val active = noteListId == id && !showSettings && !showTrash && tab == 3
+                    Spacer(Modifier.height(6.dp))
+                    DrawerSectionLabel(
+                        text = "习惯",
+                        collapsed = habitsCollapsed,
+                        badgeCount = habitPendingCount,
+                        onToggle = {
+                            val next = !habitsCollapsed
+                            habitsCollapsed = next
+                            app.prefs.edit().putBoolean("drawer_sec_habits_collapsed", next).apply()
+                        },
+                    )
+                    AnimatedVisibility(
+                        visible = !habitsCollapsed,
+                        enter = expandVertically(tween(drawerAnimDuration)) + fadeIn(tween(drawerAnimDuration)),
+                        exit = shrinkVertically(tween(drawerAnimDuration)) + fadeOut(tween(drawerAnimDuration)),
+                    ) {
+                        DrawerGroup {
+                            val active = !showSettings && !showTrash && tab == 2
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp).fillMaxWidth()
                                     .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(16.dp))
-                                    .background(if (active) noteTint.fill else Color.Transparent)
-                                    .clickable { open("note:${id ?: "all"}"); scope.launch { drawerState.close() } }
+                                    .background(if (active) habitTint.fill else Color.Transparent)
+                                    .clickable { open("habits"); scope.launch { drawerState.close() } }
                                     .padding(horizontal = 12.dp),
                             ) {
-                                Icon(if (id == null) IcNote else listIcon(0), null, Modifier.size(20.dp),
-                                    tint = if (active) noteTint.content else MaterialTheme.colorScheme.onSurfaceVariant)
+                                Icon(
+                                    IcHabit, null, Modifier.size(20.dp),
+                                    tint = if (active) habitTint.content else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                                 Spacer(Modifier.width(12.dp))
                                 Text(
-                                    label, fontSize = 15.sp,
+                                    "今日打卡", fontSize = 15.sp,
                                     fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-                                    color = if (active) noteTint.content else MaterialTheme.colorScheme.onSurface,
+                                    color = if (active) habitTint.content else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
                                 )
+                                DrawerCountBadge(habitPendingCount, active, habitTint)
                             }
                         }
-                        DraggableListSection(
-                            lists = noteSorted, selectedKey = if (tab == 3) "note:$noteListId" else "", keyPrefix = "note:", dark = dark,
-                            selectedFill = noteTint.fill,
-                            selectedContent = noteTint.content,
-                            onSelect = { open(it); scope.launch { drawerState.close() } },
-                            onMenu = { menuList = it },
-                            onDragActiveChange = { reorderingNoteLists = it },
-                            onReorder = { persistSort(it) },
-                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    DrawerSectionLabel(
+                        text = "记事清单",
+                        collapsed = notesCollapsed,
+                        badgeCount = noteSorted.size,
+                        onToggle = {
+                            val next = !notesCollapsed
+                            notesCollapsed = next
+                            app.prefs.edit().putBoolean("drawer_sec_notes_collapsed", next).apply()
+                        },
+                    )
+                    AnimatedVisibility(
+                        visible = !notesCollapsed,
+                        enter = expandVertically(tween(drawerAnimDuration)) + fadeIn(tween(drawerAnimDuration)),
+                        exit = shrinkVertically(tween(drawerAnimDuration)) + fadeOut(tween(drawerAnimDuration)),
+                    ) {
+                        DrawerGroup {
+                            run {
+                                val active = noteListId == null && !showSettings && !showTrash && tab == 3
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp).fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(if (active) noteTint.fill else Color.Transparent)
+                                        .clickable { open("note:all"); scope.launch { drawerState.close() } }
+                                        .padding(horizontal = 12.dp),
+                                ) {
+                                    Icon(
+                                        IcNote, null, Modifier.size(20.dp),
+                                        tint = if (active) noteTint.content else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(
+                                        "全部记事", fontSize = 15.sp,
+                                        fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                                        color = if (active) noteTint.content else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+                            DraggableListSection(
+                                lists = noteSorted, selectedKey = if (tab == 3) "note:$noteListId" else "", keyPrefix = "note:", dark = dark,
+                                selectedFill = noteTint.fill,
+                                selectedContent = noteTint.content,
+                                onSelect = { open(it); scope.launch { drawerState.close() } },
+                                onMenu = { menuList = it },
+                                onDragActiveChange = { reorderingNoteLists = it },
+                                onReorder = { persistSort(it) },
+                            )
+                        }
                     }
                 }
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
@@ -594,10 +743,11 @@ fun MainScaffold(
                             onBump = bump,
                             onOpenList = { open(it) },
                             onOpenGlobalSearch = { showGlobalSearch = true },
-                            onEdit = { id, prefill, prio ->
+                            onEdit = { id, prefill, prio, projectId ->
                                 editorTaskId = id
                                 editorPrefillDue = prefill
                                 editorPrefillPriority = prio
+                                editorPrefillProjectId = projectId
                             },
                         )
                         "tab:2" -> HabitsScreen(
@@ -610,10 +760,11 @@ fun MainScaffold(
                             onEditHabit = { id -> habitEditor = HabitEditorRequest(habitId = id) },
                         )
                         else -> {
-                            val selectedList = noteSorted.firstOrNull { it._id == noteListId }
+                            val effectiveNoteListId = noteListId?.takeIf { it != unfiledId }
+                            val selectedList = noteSorted.firstOrNull { it._id == effectiveNoteListId }
                             NotesScreen(
-                                listId = noteListId,
-                                listName = selectedList?.name ?: if (noteListId == unfiledId) "未分类" else "全部记事",
+                                listId = effectiveNoteListId,
+                                listName = selectedList?.name ?: "全部记事",
                                 dataVersion = dataVersion,
                                 drawerState = drawerState,
                                 onBump = bump,
@@ -637,12 +788,14 @@ fun MainScaffold(
             taskId = editorTaskId!!.takeIf { it > 0 },
             prefillDue = editorPrefillDue,
             prefillPriority = editorPrefillPriority,
+            prefillProjectId = editorPrefillProjectId,
             dataVersion = dataVersion,
             onBump = bump,
             onClose = {
                 editorTaskId = null
                 editorPrefillDue = null
                 editorPrefillPriority = null
+                editorPrefillProjectId = null
             },
         )
     }
@@ -688,6 +841,7 @@ fun MainScaffold(
                 editorTaskId = id
                 editorPrefillDue = null
                 editorPrefillPriority = null
+                editorPrefillProjectId = null
             },
             onOpenHabit = { id ->
                 showSettings = false
@@ -702,19 +856,81 @@ fun MainScaffold(
                 notePrefillListId = noteListId
                 noteId = id
             },
+            onOpenProject = { id ->
+                showSettings = false
+                showTrash = false
+                open("project:$id")
+            },
             onClose = { showGlobalSearch = false },
         )
     }
     if (showNewList) {
         NewListDialog(dark, onCreated = { id ->
+            notesCollapsed = false
+            app.prefs.edit().putBoolean("drawer_sec_notes_collapsed", false).apply()
             open("note:$id")
             bump()
             showNewList = false
         }, onDismiss = { showNewList = false })
     }
+    // 抽屉快捷项目：长按菜单（编辑/置顶/完成/归档/删除）与编辑器 / 删除双选项弹窗宿主
+    drawerMenuProject?.let { p ->
+        ProjectMenuDialog(
+            project = p,
+            onDismiss = { drawerMenuProject = null },
+            onEdit = {
+                drawerMenuProject = null
+                drawerProjectEditorId = p._id
+            },
+            onTogglePin = {
+                val now = System.currentTimeMillis()
+                ProjectActions.setProjectPin(app.db, p._id, if (p.pin == 0L) 1L else 0L, now)
+                drawerMenuProject = null
+                bump()
+            },
+            onComplete = {
+                ProjectActions.setProjectStatus(app.db, p._id, ProjectMath.ProjectStatus.COMPLETED, System.currentTimeMillis())
+                drawerMenuProject = null
+                bump()
+            },
+            onArchive = {
+                ProjectActions.setProjectStatus(app.db, p._id, ProjectMath.ProjectStatus.ARCHIVED, System.currentTimeMillis())
+                drawerMenuProject = null
+                bump()
+            },
+            onReopen = {
+                ProjectActions.setProjectStatus(app.db, p._id, ProjectMath.ProjectStatus.ACTIVE, System.currentTimeMillis())
+                drawerMenuProject = null
+                bump()
+            },
+            onDelete = {
+                drawerMenuProject = null
+                drawerDeleteProject = p
+            },
+        )
+    }
+    drawerDeleteProject?.let { p ->
+        DeleteProjectDialog(
+            project = p,
+            onBump = bump,
+            onDeleted = {
+                if (listKey == "project:${p._id}") open("projects")
+            },
+            onDismiss = { drawerDeleteProject = null },
+        )
+    }
+    drawerProjectEditorId?.let { id ->
+        ProjectEditorSheet(
+            projectId = id.takeIf { it > 0 },
+            dark = dark,
+            dataVersion = dataVersion,
+            onBump = bump,
+            onClose = { drawerProjectEditorId = null },
+        )
+    }
     menuList?.let { l ->
         ListMenuDialog(l, onDismiss = { menuList = null }, onBump = bump, onDeleted = {
-            if (noteListId == l._id) noteListId = unfiledId
+            if (noteListId == l._id) noteListId = null
         })
     }
     }
@@ -866,14 +1082,53 @@ private fun DrawerCountBadge(count: Int, active: Boolean, tint: ToyTint) {
 }
 
 @Composable
-private fun DrawerSectionLabel(text: String) {
-    Text(
-        text,
-        modifier = Modifier.padding(start = 24.dp, end = 16.dp, top = 10.dp, bottom = 6.dp),
-        style = MaterialTheme.typography.labelMedium,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
+private fun DrawerSectionLabel(
+    text: String,
+    collapsed: Boolean,
+    badgeCount: Int = 0,
+    onToggle: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 2.dp)
+            .heightIn(min = 38.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 12.dp),
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        if (collapsed && badgeCount > 0) {
+            Box(
+                Modifier
+                    .padding(end = 6.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f))
+                    .padding(horizontal = 7.dp, vertical = 1.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    badgeCount.toString(),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Icon(
+            if (collapsed) Icons.AutoMirrored.Filled.KeyboardArrowRight else Icons.Filled.KeyboardArrowDown,
+            if (collapsed) "展开$text" else "收起$text",
+            modifier = Modifier.size(18.dp),
+            tint = MaterialTheme.colorScheme.outline,
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

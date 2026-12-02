@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.wufei.yiqi.core.TaskGrouper
+import io.github.wufei.yiqi.db.Projects
 import io.github.wufei.yiqi.db.Tasks
 import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.atTime
@@ -118,6 +119,7 @@ fun PlanQuadrantsBoard(
     dark: Boolean,
     buckets: List<TaskGrouper.PlanQuadrantBucket>,
     subCountsByTask: Map<Long, Pair<Int, Int>>,
+    projectsById: Map<Long, Projects> = emptyMap(),
     selectingMode: Boolean,
     selectedIds: Set<Long>,
     onToggleSelect: (Long) -> Unit,
@@ -128,6 +130,7 @@ fun PlanQuadrantsBoard(
     onRescheduleTomorrow: (Tasks) -> Unit,
     onReturnToIdea: (Tasks) -> Unit,
     onDelete: (Tasks) -> Unit,
+    onOpenProject: (Long) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     BoxWithConstraints(modifier) {
@@ -142,6 +145,7 @@ fun PlanQuadrantsBoard(
                         dark = dark,
                         bucket = bucket,
                         subCountsByTask = subCountsByTask,
+                        projectsById = projectsById,
                         selectingMode = selectingMode,
                         selectedIds = selectedIds,
                         onToggleSelect = onToggleSelect,
@@ -152,6 +156,7 @@ fun PlanQuadrantsBoard(
                         onRescheduleTomorrow = onRescheduleTomorrow,
                         onReturnToIdea = onReturnToIdea,
                         onDelete = onDelete,
+                        onOpenProject = onOpenProject,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
                 }
@@ -168,6 +173,7 @@ fun PlanQuadrantsBoard(
                             dark = dark,
                             bucket = bucket,
                             subCountsByTask = subCountsByTask,
+                            projectsById = projectsById,
                             selectingMode = selectingMode,
                             selectedIds = selectedIds,
                             onToggleSelect = onToggleSelect,
@@ -178,6 +184,7 @@ fun PlanQuadrantsBoard(
                             onRescheduleTomorrow = onRescheduleTomorrow,
                             onReturnToIdea = onReturnToIdea,
                             onDelete = onDelete,
+                            onOpenProject = onOpenProject,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 210.dp, max = 340.dp),
                         )
                     }
@@ -193,6 +200,7 @@ private fun PlanQuadrantWindow(
     dark: Boolean,
     bucket: TaskGrouper.PlanQuadrantBucket,
     subCountsByTask: Map<Long, Pair<Int, Int>>,
+    projectsById: Map<Long, Projects>,
     selectingMode: Boolean,
     selectedIds: Set<Long>,
     onToggleSelect: (Long) -> Unit,
@@ -203,6 +211,7 @@ private fun PlanQuadrantWindow(
     onRescheduleTomorrow: (Tasks) -> Unit,
     onReturnToIdea: (Tasks) -> Unit,
     onDelete: (Tasks) -> Unit,
+    onOpenProject: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val quadrant = bucket.quadrant
@@ -366,6 +375,7 @@ private fun PlanQuadrantWindow(
                                 quadrant = quadrant,
                                 accent = style.accent,
                                 subProgress = subCountsByTask[task._id],
+                                project = task.project_id?.let { projectsById[it] },
                                 selectingMode = selectingMode,
                                 selected = task._id in selectedIds,
                                 onToggleSelect = { onToggleSelect(task._id) },
@@ -375,6 +385,7 @@ private fun PlanQuadrantWindow(
                                 onRescheduleTomorrow = { onRescheduleTomorrow(task) },
                                 onReturnToIdea = { onReturnToIdea(task) },
                                 onDelete = { onDelete(task) },
+                                onOpenProject = onOpenProject,
                             )
                         }
                     }
@@ -392,6 +403,7 @@ private fun PlanQuadrantTaskCard(
     quadrant: TaskGrouper.PlanQuadrant,
     accent: Color,
     subProgress: Pair<Int, Int>?,
+    project: Projects?,
     selectingMode: Boolean,
     selected: Boolean,
     onToggleSelect: () -> Unit,
@@ -401,6 +413,7 @@ private fun PlanQuadrantTaskCard(
     onRescheduleTomorrow: () -> Unit,
     onReturnToIdea: () -> Unit,
     onDelete: () -> Unit,
+    onOpenProject: (Long) -> Unit,
 ) {
     val density = LocalDensity.current
     val interaction = remember { MutableInteractionSource() }
@@ -524,6 +537,27 @@ private fun PlanQuadrantTaskCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(start = 26.dp),
                 ) {
+                    if (project != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(Pal.radiusCapsule))
+                                .background(Pal.paint(Color(project.color.toInt()), dark).copy(alpha = if (dark) 0.22f else 0.13f))
+                                .clickable { onOpenProject(project._id) }
+                                .padding(horizontal = 7.dp, vertical = 1.dp),
+                        ) {
+                            Box(Modifier.size(6.dp).clip(CircleShape).background(Pal.paint(Color(project.color.toInt()), dark)))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                project.title,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Pal.paint(Color(project.color.toInt()), dark),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                     if (dueLabel.isNotEmpty()) {
                         Text(
                             dueLabel,

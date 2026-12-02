@@ -180,16 +180,16 @@ class HabitAndMigrationDesktopTest {
     }
 
     @Test
-    fun `openAndMigrate upgrades v4 user_version=4 to v5 and backfills all 9 synced tables`() {
-        verifyUpgradeToV5(initialUserVersion = 4L)
+    fun `openAndMigrate upgrades v4 user_version=4 to v6 and backfills all 10 synced tables`() {
+        verifyUpgradeToV6(initialUserVersion = 4L)
     }
 
     @Test
-    fun `openAndMigrate upgrades legacy user_version=0 v4 desktop db to v5 idempotently`() {
-        verifyUpgradeToV5(initialUserVersion = 0L)
+    fun `openAndMigrate upgrades legacy user_version=0 v4 desktop db to v6 idempotently`() {
+        verifyUpgradeToV6(initialUserVersion = 0L)
     }
 
-    private fun verifyUpgradeToV5(initialUserVersion: Long) {
+    private fun verifyUpgradeToV6(initialUserVersion: Long) {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         try {
             createV1Schema(driver)
@@ -198,10 +198,13 @@ class HabitAndMigrationDesktopTest {
             seedV4Data(driver)
 
             val db = SchemaMigrations.openAndMigrate(driver, now, runDataMigration = true)
-            assertEquals(5L, SchemaMigrations.readUserVersion(driver))
+            assertEquals(6L, SchemaMigrations.readUserVersion(driver))
             assertTrue(SchemaMigrations.tableExists(driver, "ideas"))
             assertTrue(SchemaMigrations.tableExists(driver, "habits"))
             assertTrue(SchemaMigrations.tableExists(driver, "habit_logs"))
+            assertTrue(SchemaMigrations.tableExists(driver, "projects"))
+            assertTrue("project_id" in SchemaMigrations.tableColumns(driver, "tasks"))
+            assertTrue("sort" in SchemaMigrations.tableColumns(driver, "tasks"))
 
             // 1. series -> habits，且未完成重复实例被清理、已完成实例保留
             val habits = db.yiqi.habitsQueries.selectActiveHabits().executeAsList()

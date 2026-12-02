@@ -1,0 +1,67 @@
+CREATE TABLE projects (
+  _id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  color INTEGER NOT NULL,
+  icon INTEGER NOT NULL DEFAULT 0,
+  target_date INTEGER,
+  status INTEGER NOT NULL DEFAULT 0,
+  pin INTEGER NOT NULL DEFAULT 0,
+  sort INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  uuid TEXT,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE UNIQUE INDEX sync_uuid_projects ON projects(uuid) WHERE uuid IS NOT NULL;
+
+insertProject:
+INSERT INTO projects (title, description, color, icon, target_date, status, pin, sort, created, uuid, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+updateProject:
+UPDATE projects SET title = ?, description = ?, color = ?, icon = ?, target_date = ?, updated_at = ?
+WHERE _id = ?;
+
+selectAllProjects:
+SELECT * FROM projects;
+
+selectAliveProjects:
+SELECT * FROM projects WHERE deleted = 0;
+
+selectActiveProjects:
+SELECT * FROM projects WHERE deleted = 0 AND status = 0;
+
+selectProjectById:
+SELECT * FROM projects WHERE _id = ?;
+
+selectProjectIdByUuid:
+SELECT _id FROM projects WHERE uuid = ?;
+
+setProjectStatus:
+UPDATE projects SET status = ?, updated_at = ? WHERE _id = ?;
+
+setProjectPin:
+UPDATE projects SET pin = ?, updated_at = ? WHERE _id = ?;
+
+setProjectSort:
+UPDATE projects SET sort = ?, updated_at = ? WHERE _id = ?;
+
+softDeleteProject:
+UPDATE projects SET deleted = ?, updated_at = ? WHERE _id = ? AND deleted = 0;
+
+restoreProject:
+UPDATE projects SET deleted = 0, updated_at = ? WHERE _id = ?;
+
+deleteProjectHard:
+DELETE FROM projects WHERE _id = ?;
+
+purgeDeletedProjects:
+DELETE FROM projects WHERE deleted <> 0;
+
+countActiveProjects:
+SELECT COUNT(*) FROM projects WHERE deleted = 0 AND status = 0;
+
+maxProjectSort:
+SELECT MAX(sort) FROM projects WHERE deleted = 0;
