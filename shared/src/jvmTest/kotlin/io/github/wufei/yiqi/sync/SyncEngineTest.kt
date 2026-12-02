@@ -907,6 +907,63 @@ class SyncEngineTest {
         }
     }
 
+    @Test
+    fun lastContentAtAdvancesOnlyWhenRemoteChangesArePulled() {
+        // 1) SyncState JSON round-trip & legacy fallback
+        val serialized = SyncState(lastPulledSeq = 7L, lastSyncAt = 1000L, lastContentAt = 900L).toJson()
+        val parsed = SyncState.fromJson(serialized)
+        assertEquals(900L, parsed.lastContentAt)
+
+        val legacyJson = buildJsonObject {
+            put("lastPulledSeq", 3L)
+            put("lastSyncAt", 500L)
+        }
+        assertEquals(0L, SyncState.fromJson(legacyJson).lastContentAt)
+
+        // 2) Two-device sync: empty sync advances lastSyncAt but NOT lastContentAt; pulling remote data advances both
+        val root = Files.createTempDirectory("yiqi-sync-content-at-").toFile()
+        val serverData = File(root, "server").apply { mkdirs() }
+        val server = YiqiServer(
+            ServerConfig(host = "127.0.0.1", port = 0, dataDir = serverData.toPath()),
+        ).start()
+        val baseUrl = "http://127.0.0.1:${server.port}"
+        val now = 1_764_800_000_000L
+        val tickA = AtomicLong(now + 10_000L)
+        val tickB = AtomicLong(now + 20_000L)
+        val a = openDevice(root, "a", "dev-ca", now, clock = { tickA.getAndAdd(1_000L) })
+        val b = openDevice(root, "b", "dev-cb", now, clock = { tickB.getAndAdd(1_000L) })
+        try {
+            a.engine.register(baseUrl, "content-at@example.com", "secret123")
+            a.engine.syncNow(includeMedia = false)
+
+            b.engine.login(baseUrl, "content-at@example.com", "secret123")
+            b.engine.syncNow(includeMedia = false)
+            val sync1At = b.engine.currentState().lastSyncAt
+            val content1At = b.engine.currentState().lastContentAt
+            assertTrue(sync1At > 0L)
+            assertEquals(0L, content1At, "Initial empty sync must not advance lastContentAt")
+
+            // Empty sync on B: lastSyncAt advances, lastContentAt stays 0
+            b.engine.syncNow(includeMedia = false)
+            val sync2At = b.engine.currentState().lastSyncAt
+            assertTrue(sync2At > sync1At)
+            assertEquals(0L, b.engine.currentState().lastContentAt)
+
+            // Device A creates an idea and pushes; Device B pulls it -> lastContentAt advances
+            IdeaActions.createIdea(a.db, "手机端新想法", emptyList(), now + 5_000L)
+            a.engine.syncNow(includeMedia = false)
+
+            val pullRes = b.engine.syncNow(includeMedia = false)
+            assertTrue(pullRes.pulled > 0)
+            assertTrue(b.engine.currentState().lastContentAt > content1At)
+        } finally {
+            runCatching { a.db.driver.close() }
+            runCatching { b.db.driver.close() }
+            runCatching { server.stop() }
+            root.deleteRecursively()
+        }
+    }
+
     private fun respondJson(ex: com.sun.net.httpserver.HttpExchange, status: Int, jsonBody: String) {
         val bytes = jsonBody.toByteArray(StandardCharsets.UTF_8)
         ex.responseHeaders.add("Content-Type", "application/json")

@@ -14,6 +14,50 @@ import kotlin.time.Instant
  */
 object TaskGrouper {
 
+    enum class PlanQuadrant(
+        val priorityValue: Long,
+        val title: String,
+        val shortTitle: String,
+        val subtitle: String,
+    ) {
+        HIGH(3L, "高优先级计划", "高计划", "重要且优先推进"),
+        MEDIUM(2L, "中优先级计划", "中计划", "稳步安排与跟进"),
+        LOW(0L, "低 / 普通计划", "低计划", "常规与弹性安排"),
+    }
+
+    data class PlanQuadrantBucket(
+        val quadrant: PlanQuadrant,
+        val tasks: List<io.github.wufei.yiqi.db.Tasks>,
+    )
+
+    fun quadrantOf(priority: Long): PlanQuadrant = when (priority) {
+        3L -> PlanQuadrant.HIGH
+        2L -> PlanQuadrant.MEDIUM
+        else -> PlanQuadrant.LOW
+    }
+
+    /**
+     * 「计划」三象限分桶（两端共用）：
+     * 口径与 group("plan") / counts()["plan"] 完全一致：未删除、未完成、有日期且截止时间 >= 明天 0 点；
+     * 固定返回 [HIGH, MEDIUM, LOW] 三个分桶（空桶保留），桶内按开始时间升序、id 升序排列。
+     */
+    fun planQuadrants(
+        tasks: List<io.github.wufei.yiqi.db.Tasks>,
+        zone: TimeZone,
+        nowMillis: Long,
+    ): List<PlanQuadrantBucket> {
+        val (_, tomorrowStart, _) = anchors(zone, nowMillis)
+        fun deadline(t: io.github.wufei.yiqi.db.Tasks): Long =
+            t.end?.takeIf { it > 0L } ?: t.due ?: 0L
+        val alive = tasks.filter {
+            it.deleted == 0L && it.done == 0L && it.due != null && deadline(it) >= tomorrowStart
+        }.sortedWith(compareBy<io.github.wufei.yiqi.db.Tasks> { it.due ?: Long.MAX_VALUE }.thenBy { it._id })
+        val byQuadrant = alive.groupBy { quadrantOf(it.priority) }
+        return listOf(PlanQuadrant.HIGH, PlanQuadrant.MEDIUM, PlanQuadrant.LOW).map { q ->
+            PlanQuadrantBucket(q, byQuadrant[q].orEmpty())
+        }
+    }
+
     /** 三个时间锚点（UTC 日初口径）：今天 0 点 / 明天 0 点 / 7 天后 0 点。 */
     private fun anchors(zone: TimeZone, nowMillis: Long): Triple<Long, Long, Long> {
         val todayStart = Instant.fromEpochMilliseconds(nowMillis).toLocalDateTime(zone).date

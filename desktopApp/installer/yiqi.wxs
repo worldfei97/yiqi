@@ -18,22 +18,26 @@
              Languages="2052"
              SummaryCodepage="936"
              Description="意栖 安装程序"
-             Comments="意栖 · 想法有落脚处" />
+             Comments="意栖 · 意有所栖，行有所归" />
 
     <MajorUpgrade AllowSameVersionUpgrades="yes"
                   DowngradeErrorMessage="当前电脑已安装更新版本的意栖，安装程序将自动退出。" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
-    <!-- 安装或升级前自动关闭运行中的 yiqi.exe -->
+    <!-- 安装或升级前终止运行中的托盘常驻 yiqi.exe：
+         主窗拦截 WM_CLOSE 仅缩进托盘，因此发送 WM_ENDSESSION 并在 3 秒后强制结束，避免文件占用弹窗 -->
     <util:CloseApplication Id="CloseRunningYiqi"
                            Target="yiqi.exe"
                            CloseMessage="no"
+                           EndSessionMessage="yes"
+                           Timeout="3"
+                           TerminateProcess="0"
                            RebootPrompt="no" />
 
     <!-- 应用与控制面板图标 -->
     <Icon Id="YiqiAppIcon.ico" SourceFile="$(var.IconPath)" />
     <Property Id="ARPPRODUCTICON" Value="YiqiAppIcon.ico" />
-    <Property Id="ARPCOMMENTS" Value="想法有落脚处" />
+    <Property Id="ARPCOMMENTS" Value="意有所栖，行有所归" />
 
     <!-- 安装完成后可选立即启动 -->
     <Property Id="WIXUI_INSTALLDIR" Value="INSTALLDIR" />
@@ -63,6 +67,10 @@
       <Component Id="YiqiMainExeComp" Guid="3D7A5B91-2E4C-4F18-9A61-0B8E7C5D4A12">
         <File Id="YiqiMainExe" Source="$(var.AppDir)\yiqi.exe" />
         <RegistryValue Root="HKCU" Key="Software\wufei\yiqi" Name="exe" Type="integer" Value="1" KeyPath="yes" />
+        <!-- 卸载时清理开机自启注册表残留（应用内「开机自启」写入的 HKCU\...\Run\yiqi） -->
+        <RemoveRegistryValue Root="HKCU"
+                             Key="Software\Microsoft\Windows\CurrentVersion\Run"
+                             Name="yiqi" />
       </Component>
     </DirectoryRef>
 
@@ -70,7 +78,7 @@
       <Component Id="YiqiStartMenuShortcut" Guid="6F2C9E14-8B7A-4D53-B12E-9A4C6F8E1D35">
         <Shortcut Id="StartMenuYiqi"
                   Name="意栖"
-                  Description="意栖 · 想法有落脚处"
+                  Description="意栖 · 意有所栖，行有所归"
                   Target="[INSTALLDIR]yiqi.exe"
                   WorkingDirectory="INSTALLDIR"
                   Icon="YiqiAppIcon.ico" />
@@ -83,7 +91,7 @@
       <Component Id="YiqiDesktopShortcut" Guid="A91E4C72-5D3B-4E86-8F29-1C7B5E3A9D48">
         <Shortcut Id="DesktopYiqi"
                   Name="意栖"
-                  Description="意栖 · 想法有落脚处"
+                  Description="意栖 · 意有所栖，行有所归"
                   Target="[INSTALLDIR]yiqi.exe"
                   WorkingDirectory="INSTALLDIR"
                   Icon="YiqiAppIcon.ico" />

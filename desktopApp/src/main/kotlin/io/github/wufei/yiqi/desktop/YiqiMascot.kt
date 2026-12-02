@@ -37,7 +37,7 @@ fun YiqiMascot(
     size: Dp = 72.dp,
     modifier: Modifier = Modifier,
 ) {
-    val dynamic = Pal.dynamicMotion
+    val dynamic = Pal.dynamicMotion && LocalWindowVisible.current
     val floatOffset: Float
     val pulseScale: Float
     if (dynamic) {

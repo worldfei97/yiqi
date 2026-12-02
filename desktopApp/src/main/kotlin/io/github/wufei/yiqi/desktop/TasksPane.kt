@@ -52,6 +52,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -122,7 +125,7 @@ fun TasksPane(
     searchQuery: String,
     onSearchChange: (String) -> Unit,
     searchFocus: FocusRequester,
-    onEdit: (Long, Long?) -> Unit,
+    onEdit: (Long, Long?, Long?) -> Unit,
     onOpenCalendar: () -> Unit = {},
     onModalStateChange: (Boolean) -> Unit = {},
 ) {
@@ -144,7 +147,9 @@ fun TasksPane(
     var selectingMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(setOf<Long>()) }
     var collapsedGroups by remember { mutableStateOf(mapOf<String, Boolean>()) }
+    var planBoardMode by remember { mutableStateOf(true) }
     var showReschedule by remember { mutableStateOf(false) }
+    var showBatchPriority by remember { mutableStateOf(false) }
     var showBatchDatePicker by remember { mutableStateOf(false) }
     var deletingTask by remember { mutableStateOf<Tasks?>(null) }
     var confirmBatchDelete by remember { mutableStateOf(false) }
@@ -153,7 +158,7 @@ fun TasksPane(
     var quickDayMode by remember { mutableIntStateOf(0) } // 0 今天 1 明天 2 选日期
     val listState = rememberLazyListState()
 
-    val localModalOpen = showReschedule || showBatchDatePicker ||
+    val localModalOpen = showReschedule || showBatchPriority || showBatchDatePicker ||
         deletingTask != null || confirmBatchDelete
     LaunchedEffect(localModalOpen) { onModalStateChange(localModalOpen) }
     DisposableEffect(Unit) { onDispose { onModalStateChange(false) } }
@@ -177,7 +182,7 @@ fun TasksPane(
         val title = parsed.title.trim().ifBlank { raw }
         if (quickDayMode == 2) {
             quickText = ""
-            onEdit(-1L, parsed.due.takeIf { it > 0 })
+            onEdit(-1L, parsed.due.takeIf { it > 0 }, null)
             return
         }
         if (raw.isEmpty()) return
@@ -247,10 +252,63 @@ fun TasksPane(
         }
     }
 
+    val isPlanBoard = listKey == "plan" && planBoardMode
+    val planBuckets = remember(filteredTasks, version, searchQuery, isPlanBoard) {
+        if (isPlanBoard) {
+            TaskGrouper.planQuadrants(filteredTasks, desktopZone, System.currentTimeMillis())
+        } else {
+            emptyList()
+        }
+    }
+
+    fun submitQuadrantQuickTask(rawText: String, quadrant: TaskGrouper.PlanQuadrant) {
+        val raw = rawText.trim()
+        if (raw.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val parsed = QuickAdd.parse(raw, now, desktopZone)
+        val taskTitle = parsed.title.trim().ifBlank { raw }
+        val due = if (parsed.due > 0L) parsed.due else tomorrow9amMillis()
+        val end = parsed.end.takeIf { it > due }
+        val explicitPriority = Regex("!([1-3高中低])").containsMatchIn(raw)
+        val priority = if (explicitPriority) parsed.priority.toLong() else quadrant.priorityValue
+        val uuid = UUID.randomUUID().toString()
+        db.yiqi.transaction {
+            db.yiqi.tasksQueries.insertOneOff(
+                taskTitle,
+                "",
+                priority,
+                0L,
+                now,
+                due,
+                end,
+                null,
+                uuid,
+                now,
+            )
+            val id = db.yiqi.tasksQueries.selectTaskIdByUuid(uuid).executeAsOne()
+            Reminds.replace(db, id, listOf(0))
+        }
+        statusNotice = "已加入${quadrant.shortTitle}「${dateHead(due)} ${timeOf(due)}」"
+        DesktopApp.bump()
+    }
+
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        Column(Modifier.widthIn(max = 1180.dp).fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp)) {
+        Column(Modifier.widthIn(max = if (isPlanBoard) 1480.dp else 1180.dp).fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text(title, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                if (listKey == "plan") {
+                    Spacer(Modifier.width(12.dp))
+                    SingleChoiceSegmentedButtonRow(Modifier.width(148.dp)) {
+                        listOf(true to "三象限", false to "列表").forEachIndexed { idx, (board, label) ->
+                            SegmentedButton(
+                                selected = planBoardMode == board,
+                                onClick = { planBoardMode = board },
+                                icon = {},
+                                shape = SegmentedButtonDefaults.itemShape(idx, 2),
+                            ) { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                        }
+                    }
+                }
                 if (statusNotice.isNotBlank()) {
                     Spacer(Modifier.width(12.dp))
                     Text(statusNotice, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
@@ -275,13 +333,17 @@ fun TasksPane(
                     Text("日历")
                 }
                 Spacer(Modifier.width(2.dp))
-                Button(onClick = { onEdit(-1L, null) }, shape = RoundedCornerShape(Pal.radiusCapsule)) {
+                Button(
+                    onClick = { onEdit(-1L, if (listKey == "plan") tomorrow9amMillis() else null, null) },
+                    shape = RoundedCornerShape(Pal.radiusCapsule),
+                ) {
                     Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("新建待办")
                 }
             }
 
+            if (!isPlanBoard) {
             Spacer(Modifier.height(10.dp))
             // 内联快速添加条：输入回车即建待办，日期胶囊只在文本未包含日期时生效
             Row(
@@ -344,6 +406,7 @@ fun TasksPane(
                     Icon(Icons.Filled.Check, "添加待办", Modifier.size(17.dp), tint = Color(0xFF083344))
                 }
             }
+            }
 
             if (selectingMode) {
                 Spacer(Modifier.height(8.dp))
@@ -357,7 +420,11 @@ fun TasksPane(
                     Text("已选 ${selectedIds.size} 项", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = {
-                        val visibleIds = groups.flatMap { it.second }.map { it._id }.toSet()
+                        val visibleIds = if (isPlanBoard) {
+                            planBuckets.flatMap { it.tasks }.map { it._id }.toSet()
+                        } else {
+                            groups.flatMap { it.second }.map { it._id }.toSet()
+                        }
                         selectedIds = if (selectedIds.size == visibleIds.size) emptySet() else visibleIds
                     }) { Text("全选") }
                     TextButton(enabled = selectedIds.isNotEmpty(), onClick = {
@@ -367,6 +434,40 @@ fun TasksPane(
                         selectingMode = false
                         DesktopApp.bump()
                     }) { Text("完成") }
+                    Box {
+                        TextButton(enabled = selectedIds.isNotEmpty(), onClick = { showBatchPriority = true }) { Text("优先级") }
+                        DropdownMenu(expanded = showBatchPriority, onDismissRequest = { showBatchPriority = false }) {
+                            listOf(
+                                TaskGrouper.PlanQuadrant.HIGH,
+                                TaskGrouper.PlanQuadrant.MEDIUM,
+                                TaskGrouper.PlanQuadrant.LOW,
+                            ).forEach { q ->
+                                DropdownMenuItem(
+                                    text = { Text("设为${q.shortTitle}") },
+                                    onClick = {
+                                        showBatchPriority = false
+                                        val now = System.currentTimeMillis()
+                                        selectedIds.forEach { id ->
+                                            val t = all.firstOrNull { it._id == id } ?: return@forEach
+                                            db.yiqi.tasksQueries.updateOneOff(
+                                                t.title,
+                                                t.note,
+                                                q.priorityValue,
+                                                t.due,
+                                                t.end?.takeIf { it > 0L },
+                                                t.list_id,
+                                                now,
+                                                t._id,
+                                            )
+                                        }
+                                        selectedIds = emptySet()
+                                        selectingMode = false
+                                        DesktopApp.bump()
+                                    },
+                                )
+                            }
+                        }
+                    }
                     Box {
                         TextButton(enabled = selectedIds.isNotEmpty(), onClick = { showReschedule = true }) { Text("改期") }
                         DropdownMenu(expanded = showReschedule, onDismissRequest = { showReschedule = false }) {
@@ -421,6 +522,56 @@ fun TasksPane(
 
             Spacer(Modifier.height(10.dp))
 
+            if (isPlanBoard) {
+                PlanQuadrantsBoard(
+                    dark = dark,
+                    buckets = planBuckets,
+                    subCountsByTask = subCountsByTask,
+                    selectingMode = selectingMode,
+                    selectedIds = selectedIds,
+                    onToggleSelect = { id ->
+                        selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
+                    },
+                    onEdit = onEdit,
+                    onQuickAdd = ::submitQuadrantQuickTask,
+                    onToggleDone = { task ->
+                        val now = System.currentTimeMillis()
+                        db.yiqi.tasksQueries.markCompleted(now, now, task._id)
+                        DesktopApp.bump()
+                    },
+                    onMoveQuadrant = { task, target ->
+                        val now = System.currentTimeMillis()
+                        db.yiqi.tasksQueries.updateOneOff(
+                            task.title,
+                            task.note,
+                            target.priorityValue,
+                            task.due,
+                            task.end?.takeIf { it > 0L },
+                            task.list_id,
+                            now,
+                            task._id,
+                        )
+                        statusNotice = "已移至${target.shortTitle}"
+                        DesktopApp.bump()
+                    },
+                    onRescheduleTomorrow = { task ->
+                        val now = System.currentTimeMillis()
+                        val due = tomorrow9amMillis()
+                        db.yiqi.tasksQueries.setTaskDue(due, null, now, task._id)
+                        if (Reminds.load(db, task._id).isEmpty()) Reminds.replace(db, task._id, listOf(0))
+                        DesktopApp.bump()
+                    },
+                    onReturnToIdea = { task ->
+                        val now = System.currentTimeMillis()
+                        if (IdeaActions.returnTaskToIdea(db, task._id, now) != null) {
+                            statusNotice = "已退回「想法」"
+                            DesktopApp.bump()
+                        }
+                    },
+                    onDelete = { task -> deletingTask = task },
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+            } else {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 LazyColumn(
                     state = listState,
@@ -466,7 +617,7 @@ fun TasksPane(
                                     },
                                     onDelete = { deletingTask = task },
                                     onReturnedToIdea = { statusNotice = "已退回「想法」" },
-                                    onEdit = onEdit,
+                                    onEdit = { id, pre -> onEdit(id, pre, null) },
                                 )
                             }
                         }
@@ -490,6 +641,7 @@ fun TasksPane(
                     }
                 }
                 DesktopVerticalScrollbar(listState)
+            }
             }
         }
     }

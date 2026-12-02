@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalTime::class)
+@file:OptIn(ExperimentalTime::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 
 package io.github.wufei.yiqi.desktop
 
@@ -81,6 +81,11 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.DragData
+import androidx.compose.ui.draganddrop.dragData
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -105,6 +110,8 @@ import kotlinx.datetime.atTime
 import kotlinx.datetime.plus
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
+import java.io.File
+import java.net.URI
 import java.util.UUID
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
@@ -173,6 +180,7 @@ fun IdeasPane(
     var pickingDateIdea by remember { mutableStateOf<Ideas?>(null) }
     var confirmDropConversion by remember { mutableStateOf<PendingTaskConversion?>(null) }
     var attachmentDeleteTarget by remember { mutableStateOf<Pair<Ideas, Attachments>?>(null) }
+    var isDragHovering by remember { mutableStateOf(false) }
     val audioRecorder = remember { WindowsAudioRecorder() }
     val listState = rememberLazyStaggeredGridState()
 
@@ -337,7 +345,59 @@ fun IdeasPane(
             maxWidth < 1160.dp -> 2
             else -> 3
         }
-        Column(Modifier.widthIn(max = 1320.dp).fillMaxSize().padding(20.dp)) {
+
+        // 与记事编辑面板一致的拖拽导入：桌面图片/文件直接拖入想法页即可作为附件暂存
+        val dropTarget = remember {
+            object : DragAndDropTarget {
+                override fun onEntered(event: DragAndDropEvent) {
+                    isDragHovering = true
+                }
+
+                override fun onExited(event: DragAndDropEvent) {
+                    isDragHovering = false
+                }
+
+                override fun onEnded(event: DragAndDropEvent) {
+                    isDragHovering = false
+                }
+
+                override fun onDrop(event: DragAndDropEvent): Boolean {
+                    isDragHovering = false
+                    val data = event.dragData()
+                    if (data is DragData.FilesList) {
+                        val files = data.readFiles().mapNotNull { raw ->
+                            runCatching {
+                                if (raw.startsWith("file:", ignoreCase = true)) File(URI(raw)) else File(raw)
+                            }.getOrNull()
+                        }
+                        if (files.isNotEmpty()) {
+                            scope.launch(Dispatchers.Swing) {
+                                val imported = withContext(Dispatchers.IO) {
+                                    files.mapNotNull { f -> runCatching { WindowsMedia.importMediaWithMeta(f) }.getOrNull() }
+                                }
+                                if (imported.isNotEmpty()) {
+                                    pendingAttachments = pendingAttachments + imported
+                                    pasteHint = "已拖入 ${imported.size} 个附件，按 Enter 一并记录"
+                                }
+                            }
+                            return true
+                        }
+                    }
+                    return false
+                }
+            }
+        }
+
+        Column(
+            Modifier
+                .widthIn(max = 1320.dp)
+                .fillMaxSize()
+                .padding(20.dp)
+                .dragAndDropTarget(
+                    shouldStartDragAndDrop = { true },
+                    target = dropTarget,
+                ),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text("想法", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
                 if (ideas.isNotEmpty()) {
@@ -413,7 +473,12 @@ fun IdeasPane(
                         }
                     } else false
                 },
-                placeholder = { Text("记个想法…（回车秒记，支持 Ctrl+V 贴图、语音录音，Shift+Enter 换行）") },
+                placeholder = {
+                    Text(
+                        if (isDragHovering) "松开鼠标，把文件加入这条想法…"
+                        else "记个想法…（回车秒记，支持 Ctrl+V 贴图、语音录音，Shift+Enter 换行）",
+                    )
+                },
                 trailingIcon = {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 4.dp)) {
                         DesktopTooltip(if (audioRecorder.recording) "停止录音" else "语音记录") {

@@ -29,6 +29,7 @@ import java.awt.Image
 import java.awt.RenderingHints
 import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
+import java.awt.geom.AffineTransform
 import java.awt.image.BufferedImage
 import java.io.File
 import java.io.FilenameFilter
@@ -56,7 +57,6 @@ data class StagedDesktopMedia(
  */
 object WindowsMedia {
     private val thumbDir = File(DesktopApp.dataDir, "thumbs").apply { mkdirs() }
-    private val memCache = ConcurrentHashMap<String, ImageBitmap>()
     private val imageThumbCache: MutableMap<String, ImageBitmap> = Collections.synchronizedMap(
         object : LinkedHashMap<String, ImageBitmap>(64, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean = size > 96
@@ -76,6 +76,16 @@ object WindowsMedia {
     }
     private val comDispatcher = comExecutor.asCoroutineDispatcher()
 
+    /** 视频封面内存缓存（有界 LRU，与图片缩略图缓存一致，避免长期驻留无上限增长）。 */
+    private val memCache: MutableMap<String, ImageBitmap> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, ImageBitmap>(32, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean = size > 64
+        },
+    )
+
+    /** thumbs/ 磁盘缓存文件名（与旧版 32-bit hashCode 命名保持兼容）。 */
+    private fun thumbFileName(cacheKey: String): String = "${cacheKey.hashCode().toUInt()}.png"
+
     private interface Shell32Ext : StdCallLibrary {
         fun SHCreateItemFromParsingName(
             pszPath: WString,
@@ -91,7 +101,7 @@ object WindowsMedia {
 
     private val IID_ISHELLITEMIMAGEFACTORY = Guid.REFIID(Guid.IID("{bcc18b79-ba16-442f-80c4-8a59c30c463b}"))
 
-    /** 后台异步解码并按需等比缩小图片缩略图（带 LRU 缓存，避免多图卡顿）。 */
+    /** 后台异步解码并按需等比缩小图片缩略图（带 LRU 缓存，避免多图卡顿；JPEG 自动按 EXIF 方向转正）。 */
     suspend fun loadImageThumb(file: File, maxDim: Int = 640): ImageBitmap? {
         if (!file.isFile) return null
         val cacheKey = "${file.name}_${file.length()}_${file.lastModified()}_$maxDim"
@@ -99,7 +109,7 @@ object WindowsMedia {
 
         return withContext(Dispatchers.IO) {
             val decoded = runCatching {
-                val bi = ImageIO.read(file)
+                val bi = readImageHonoringExif(file)
                 if (bi != null) {
                     val w = bi.width
                     val h = bi.height
@@ -130,15 +140,125 @@ object WindowsMedia {
         }
     }
 
-    /** 后台异步解码原图（灯箱全屏预览使用）。 */
+    /** 后台异步解码原图（灯箱全屏预览使用；JPEG 自动按 EXIF 方向转正）。 */
     suspend fun loadFullImage(file: File): ImageBitmap? {
         if (!file.isFile) return null
         return withContext(Dispatchers.IO) {
-            runCatching { file.readBytes().decodeToImageBitmap() }.getOrNull()
+            runCatching {
+                // Android 竖拍 JPEG 的 EXIF Orientation 会被 Skia 默认忽略，先走 ImageIO 转正；
+                // 其他格式（webp 等）保持原有 Skia 解码路径。
+                readImageHonoringExif(file)?.toComposeImageBitmap()
+                    ?: file.readBytes().decodeToImageBitmap()
+            }.getOrNull()
         }
     }
 
-    /** 驱逐指定文件名的内存缓存（文件被删时调用）。 */
+    /**
+     * 读取图片并按 EXIF Orientation 转正（手机竖拍 JPEG 同步到桌面后不再横置显示）。
+     * 仅处理 JPEG（Orientation 2–8），其余格式返回原始解码结果。
+     */
+    private fun readImageHonoringExif(file: File): BufferedImage? {
+        val bi = runCatching { ImageIO.read(file) }.getOrNull() ?: return null
+        val ext = file.extension.lowercase()
+        if (ext != "jpg" && ext != "jpeg") return bi
+        val orientation = runCatching { jpegExifOrientation(file.readBytes()) }.getOrDefault(1)
+        if (orientation !in 2..8) return bi
+        return runCatching { applyExifOrientation(bi, orientation) }.getOrNull() ?: bi
+    }
+
+    /** 解析 JPEG APP1/Exif 段中的 IFD0 Orientation（1..8），非 JPEG、无 Exif 或解析失败返回 1。 */
+    internal fun jpegExifOrientation(bytes: ByteArray): Int {
+        if (bytes.size < 4 || bytes[0] != 0xFF.toByte() || bytes[1] != 0xD8.toByte()) return 1
+        var i = 2
+        while (i + 4 <= bytes.size) {
+            if (bytes[i] != 0xFF.toByte()) return 1
+            val marker = bytes[i + 1].toInt() and 0xFF
+            if (marker == 0xD8 || marker == 0x01 || marker in 0xD0..0xD7) {
+                i += 2
+                continue
+            }
+            if (marker == 0xDA || marker == 0xD9) return 1 // 进入扫描数据也没找到 APP1
+            val len = ((bytes[i + 2].toInt() and 0xFF) shl 8) or (bytes[i + 3].toInt() and 0xFF)
+            if (len < 2) return 1
+            if (marker == 0xE1 && i + 4 + 6 <= bytes.size) {
+                val seg = bytes.copyOfRange(i + 4, minOf(i + 2 + len, bytes.size))
+                val o = parseExifOrientationSegment(seg)
+                if (o != null) return o
+            }
+            i += 2 + len
+        }
+        return 1
+    }
+
+    private fun parseExifOrientationSegment(seg: ByteArray): Int? {
+        if (seg.size < 8) return null
+        if (seg[0] != 'E'.code.toByte() || seg[1] != 'x'.code.toByte() ||
+            seg[2] != 'i'.code.toByte() || seg[3] != 'f'.code.toByte() ||
+            seg[4] != 0.toByte() || seg[5] != 0.toByte()
+        ) {
+            return null
+        }
+        val tiff = 6
+        val bigEndian = when (seg[tiff]) {
+            'M'.code.toByte() -> true
+            'I'.code.toByte() -> false
+            else -> return null
+        }
+        fun u16(off: Int): Int {
+            val b0 = seg[off].toInt() and 0xFF
+            val b1 = seg[off + 1].toInt() and 0xFF
+            return if (bigEndian) (b0 shl 8) or b1 else (b1 shl 8) or b0
+        }
+        fun u32(off: Int): Int {
+            val parts = IntArray(4) { k -> seg[off + k].toInt() and 0xFF }
+            return if (bigEndian) {
+                (parts[0] shl 24) or (parts[1] shl 16) or (parts[2] shl 8) or parts[3]
+            } else {
+                (parts[3] shl 24) or (parts[2] shl 16) or (parts[1] shl 8) or parts[0]
+            }
+        }
+        if (u16(tiff + 2) != 42) return null
+        val ifd0 = tiff + u32(tiff + 4)
+        if (ifd0 < 0 || ifd0 + 2 > seg.size) return null
+        val count = u16(ifd0)
+        for (k in 0 until count) {
+            val entry = ifd0 + 2 + k * 12
+            if (entry + 12 > seg.size) break
+            if (u16(entry) == 0x0112) {
+                return u16(entry + 8).takeIf { it in 1..8 }
+            }
+        }
+        return null
+    }
+
+    /** 按 EXIF Orientation 1..8 仿射变换转正（5–8 为需要交换宽高的旋转/翻转组合）。 */
+    internal fun applyExifOrientation(img: BufferedImage, orientation: Int): BufferedImage {
+        val w = img.width
+        val h = img.height
+        val (transform, outW, outH) = when (orientation) {
+            2 -> Triple(AffineTransform(-1.0, 0.0, 0.0, 1.0, w.toDouble(), 0.0), w, h)
+            3 -> Triple(AffineTransform(-1.0, 0.0, 0.0, -1.0, w.toDouble(), h.toDouble()), w, h)
+            4 -> Triple(AffineTransform(1.0, 0.0, 0.0, -1.0, 0.0, h.toDouble()), w, h)
+            5 -> Triple(AffineTransform(0.0, 1.0, 1.0, 0.0, 0.0, 0.0), h, w)
+            6 -> Triple(AffineTransform(0.0, 1.0, -1.0, 0.0, h.toDouble(), 0.0), h, w)
+            7 -> Triple(AffineTransform(0.0, -1.0, -1.0, 0.0, h.toDouble(), w.toDouble()), h, w)
+            8 -> Triple(AffineTransform(0.0, -1.0, 1.0, 0.0, 0.0, w.toDouble()), h, w)
+            else -> return img
+        }
+        val out = BufferedImage(
+            outW,
+            outH,
+            if (img.colorModel.hasAlpha()) BufferedImage.TYPE_INT_ARGB else BufferedImage.TYPE_INT_RGB,
+        )
+        val g = out.createGraphics()
+        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+        g.transform(transform)
+        g.drawImage(img, 0, 0, null)
+        g.dispose()
+        return out
+    }
+
+    /** 驱逐指定文件名的内存与磁盘缩略图缓存（文件被删时调用）。 */
     fun evictMediaCache(relPath: String) {
         val prefix = "${File(relPath).name}_"
         synchronized(imageThumbCache) {
@@ -147,7 +267,13 @@ object WindowsMedia {
                 if (it.next().startsWith(prefix)) it.remove()
             }
         }
-        memCache.keys.removeIf { it.startsWith(prefix) }
+        synchronized(memCache) {
+            memCache.keys.removeIf { key ->
+                val matches = key.startsWith(prefix)
+                if (matches) runCatching { File(thumbDir, thumbFileName(key)).delete() }
+                matches
+            }
+        }
     }
 
     /**
@@ -226,7 +352,7 @@ object WindowsMedia {
         val cacheKey = "${file.name}_${file.length()}_${file.lastModified()}"
         memCache[cacheKey]?.let { return it }
 
-        val thumbFile = File(thumbDir, "${cacheKey.hashCode().toUInt()}.png")
+        val thumbFile = File(thumbDir, thumbFileName(cacheKey))
         if (thumbFile.isFile) {
             val cached = withContext(Dispatchers.IO) {
                 runCatching { ImageIO.read(thumbFile)?.toComposeImageBitmap() }.getOrNull()

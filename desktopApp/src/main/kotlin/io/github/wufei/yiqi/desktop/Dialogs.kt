@@ -24,9 +24,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -57,6 +54,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,8 +66,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import io.github.wufei.yiqi.db.Lists
-import io.github.wufei.yiqi.notes.Markdown
-import io.github.wufei.yiqi.notes.NoteUtils
 import kotlinx.coroutines.delay
 import java.util.UUID
 import kotlin.math.PI
@@ -73,185 +73,6 @@ import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
-
-/** 旧版全局搜索弹窗：保留用于兼容历史调用，主界面已切换到 [DesktopGlobalSearchDialog]。 */
-@Deprecated("Use DesktopGlobalSearchDialog")
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun GlobalSearchDialog(
-    onOpenTask: (Long) -> Unit,
-    onOpenHabit: (Long) -> Unit,
-    onOpenNote: (Long) -> Unit,
-    onJumpIdea: () -> Unit,
-    onClose: () -> Unit,
-) {
-    val db = DesktopApp.db
-    val dark = MaterialTheme.colorScheme.background.luminance() < 0.3f
-    var query by remember { mutableStateOf("") }
-    var domainFilter by remember { mutableIntStateOf(0) } // 0 全部, 1 想法, 2 待办, 3 习惯, 4 记事
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        delay(50)
-        runCatching { focus.requestFocus() }
-    }
-    val q = query.trim()
-    val result = remember(q) {
-        if (q.isEmpty()) NoteUtils.GlobalSearchResult()
-        else NoteUtils.searchAcrossDomains(db, q, limitPerGroup = 20)
-    }
-
-    val showIdeas = domainFilter == 0 || domainFilter == 1
-    val showTasks = domainFilter == 0 || domainFilter == 2
-    val showHabits = domainFilter == 0 || domainFilter == 3
-    val showNotes = domainFilter == 0 || domainFilter == 4
-
-    val visibleEmpty = when (domainFilter) {
-        1 -> result.ideas.isEmpty()
-        2 -> result.tasks.isEmpty()
-        3 -> result.habits.isEmpty()
-        4 -> result.notes.isEmpty()
-        else -> result.ideas.isEmpty() && result.tasks.isEmpty() && result.habits.isEmpty() && result.notes.isEmpty()
-    }
-
-    Dialog(onDismissRequest = onClose) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = Pal.softCardBorder(MaterialTheme.colorScheme),
-            tonalElevation = 8.dp,
-        ) {
-            Column(Modifier.width(560.dp).heightIn(max = 600.dp).padding(20.dp)) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                    placeholder = { Text("全局搜索想法、待办、习惯、记事…") },
-                    singleLine = true,
-                    leadingIcon = { Icon(Icons.Filled.Search, null, Modifier.size(18.dp)) },
-                )
-                Spacer(Modifier.height(10.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    listOf(
-                        0 to "全部",
-                        1 to "想法${if (q.isNotEmpty()) " (${result.ideas.size})" else ""}",
-                        2 to "待办${if (q.isNotEmpty()) " (${result.tasks.size})" else ""}",
-                        3 to "习惯${if (q.isNotEmpty()) " (${result.habits.size})" else ""}",
-                        4 to "记事${if (q.isNotEmpty()) " (${result.notes.size})" else ""}",
-                    ).forEach { (idx, label) ->
-                        val active = domainFilter == idx
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(
-                                    if (active) MaterialTheme.colorScheme.primaryContainer
-                                    else MaterialTheme.colorScheme.surfaceContainerLow,
-                                )
-                                .clickable { domainFilter = idx }
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
-                        ) {
-                            Text(
-                                label,
-                                fontSize = 12.sp,
-                                fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-                                color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                val searchScroll = rememberScrollState()
-                Box(Modifier.weight(1f, fill = false).fillMaxWidth()) {
-                    Column(Modifier.fillMaxWidth().verticalScroll(searchScroll).padding(end = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (q.isEmpty()) {
-                            Text("输入关键词即可同时检索四域内容", fontSize = 13.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(12.dp))
-                        } else if (visibleEmpty) {
-                            EmptyMascotState("没有找到「$q」")
-                        } else {
-                            if (showTasks && result.tasks.isNotEmpty()) {
-                                Text("待办 (${result.tasks.size})", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.outline)
-                                result.tasks.forEach { t ->
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                            .clickable { onClose(); onOpenTask(t._id) }
-                                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    ) {
-                                        Box(Modifier.size(8.dp).background(Pal.priority(t.priority), CircleShape))
-                                        Spacer(Modifier.width(10.dp))
-                                        Text(t.title, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        if (t.due != null) Text(dateHead(t.due!!), fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
-                                    }
-                                }
-                            }
-                            if (showIdeas && result.ideas.isNotEmpty()) {
-                                Text("想法 (${result.ideas.size})", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 6.dp))
-                                result.ideas.forEach { idea ->
-                                    val preview = idea.content.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().ifBlank { "（附件想法）" }
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                            .clickable { onClose(); onJumpIdea() }
-                                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    ) {
-                                        Icon(IcIdea, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
-                                        Spacer(Modifier.width(10.dp))
-                                        Text(preview, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                }
-                            }
-                            if (showHabits && result.habits.isNotEmpty()) {
-                                Text("习惯 (${result.habits.size})", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 6.dp))
-                                result.habits.forEach { h ->
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                            .clickable { onClose(); onOpenHabit(h._id) }
-                                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    ) {
-                                        Icon(listIcon(h.icon), null, Modifier.size(16.dp), tint = Pal.paint(Color(h.color.toInt()), dark))
-                                        Spacer(Modifier.width(10.dp))
-                                        Text(h.title, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        if (h.archived != 0L) {
-                                            Text("已归档", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
-                                        }
-                                    }
-                                }
-                            }
-                            if (showNotes && result.notes.isNotEmpty()) {
-                                Text("记事 (${result.notes.size})", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 6.dp))
-                                result.notes.forEach { n ->
-                                    val plainBody = if (n.body_format == Markdown.FORMAT) Markdown.plainText(n.body) else n.body
-                                    val preview = n.title.ifBlank { plainBody.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty() }.ifBlank { "（空记事）" }
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                            .clickable { onClose(); onOpenNote(n._id) }
-                                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    ) {
-                                        Icon(IcNote, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
-                                        Spacer(Modifier.width(10.dp))
-                                        Text(preview, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    DesktopVerticalScrollbar(searchScroll)
-                }
-                Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onClose) { Text("关闭", maxLines = 1, softWrap = false) }
-                }
-            }
-        }
-    }
-}
 
 /** 桌面强提醒独立置顶窗的内容（含小栖闹钟态、待办贪睡/完成与习惯打卡 +1）。 */
 @Composable
@@ -532,6 +353,24 @@ fun NewListDialog(
     var name by remember { mutableStateOf("") }
     var chosenColor by remember { mutableIntStateOf(Pal.listColors[0].toArgb()) }
     var iconIdx by remember { mutableIntStateOf(12) }
+    val nameFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        delay(50)
+        runCatching { nameFocus.requestFocus() }
+    }
+    fun create() {
+        if (name.isBlank()) return
+        val db = DesktopApp.db
+        val uuid = UUID.randomUUID().toString()
+        db.yiqi.listsQueries.insertList(
+            name.trim(), chosenColor.toLong(), iconIdx.toLong(), 2L,
+            uuid, System.currentTimeMillis(),
+        )
+        val newId = db.yiqi.listsQueries.selectListIdByUuid(uuid).executeAsOneOrNull()
+        DesktopApp.bump()
+        if (newId != null) onCreated?.invoke(newId)
+        onDone()
+    }
     AlertDialog(
         onDismissRequest = onDone,
         title = { Text("新建记事清单") },
@@ -544,7 +383,16 @@ fun NewListDialog(
                     placeholder = { Text("清单名称") },
                     singleLine = true,
                     colors = softFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth()
+                        .focusRequester(nameFocus)
+                        .onPreviewKeyEvent { ev ->
+                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter && name.isNotBlank()) {
+                                create()
+                                true
+                            } else {
+                                false
+                            }
+                        },
                 )
                 ColorPickerSection(selectedArgb = chosenColor, onSelect = { chosenColor = it })
                 Text("图标", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
@@ -552,20 +400,7 @@ fun NewListDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                if (name.isNotBlank()) {
-                    val db = DesktopApp.db
-                    val uuid = UUID.randomUUID().toString()
-                    db.yiqi.listsQueries.insertList(
-                        name.trim(), chosenColor.toLong(), iconIdx.toLong(), 2L,
-                        uuid, System.currentTimeMillis(),
-                    )
-                    val newId = db.yiqi.listsQueries.selectListIdByUuid(uuid).executeAsOneOrNull()
-                    DesktopApp.bump()
-                    if (newId != null) onCreated?.invoke(newId)
-                    onDone()
-                }
-            }) { Text("创建") }
+            TextButton(onClick = { create() }) { Text("创建") }
         },
         dismissButton = { TextButton(onClick = onDone) { Text("取消") } },
     )
@@ -609,6 +444,17 @@ fun ListStyleDialog(list: Lists, onClose: () -> Unit) {
 @Composable
 fun RenameListDialog(list: Lists, onClose: () -> Unit) {
     var text by remember(list) { mutableStateOf(list.name) }
+    val nameFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        delay(50)
+        runCatching { nameFocus.requestFocus() }
+    }
+    fun commit() {
+        if (text.isBlank()) return
+        DesktopApp.db.yiqi.listsQueries.renameList(text.trim(), System.currentTimeMillis(), list._id)
+        DesktopApp.bump()
+        onClose()
+    }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("重命名清单") },
@@ -620,17 +466,20 @@ fun RenameListDialog(list: Lists, onClose: () -> Unit) {
                 singleLine = true,
                 placeholder = { Text("清单名称") },
                 colors = softFieldColors(),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth()
+                    .focusRequester(nameFocus)
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter && text.isNotBlank()) {
+                            commit()
+                            true
+                        } else {
+                            false
+                        }
+                    },
             )
         },
         confirmButton = {
-            TextButton(onClick = {
-                if (text.isNotBlank()) {
-                    DesktopApp.db.yiqi.listsQueries.renameList(text.trim(), System.currentTimeMillis(), list._id)
-                    DesktopApp.bump()
-                    onClose()
-                }
-            }) { Text("保存") }
+            TextButton(onClick = { commit() }) { Text("保存") }
         },
         dismissButton = { TextButton(onClick = onClose) { Text("取消") } },
     )

@@ -70,6 +70,12 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
@@ -716,6 +722,7 @@ fun HabitEditorDialog(
     }
     var archived by remember(habitId) { mutableStateOf((existing?.archived ?: 0L) != 0L) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var confirmDiscard by remember { mutableStateOf(false) }
 
     val effectiveFreqValue = when (freqType) {
         HabitMath.FreqType.WEEKLY_DAYS -> weeklyMask.takeIf { it and 0x7F != 0 } ?: HabitMath.dayBit(today)
@@ -732,12 +739,108 @@ fun HabitEditorDialog(
     val canSave = title.isNotBlank() && remindValid &&
         (freqType != HabitMath.FreqType.WEEKLY_DAYS || weeklyMask and 0x7F != 0)
 
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    // 未保存退出防丢稿：与表单初值逐项比对
+    val hasUnsavedChanges = title.trim() != (existing?.title ?: prefillTitle) ||
+        description.trim() != (existing?.description ?: prefillDescription) ||
+        icon != (existing?.icon ?: 0L) ||
+        color != (existing?.let { Color(it.color.toInt()) } ?: Pal.listColors.first()) ||
+        periodTag != (existing?.period_tag?.toInt() ?: HabitMath.PeriodTag.ANY) ||
+        freqType != (existing?.freq_type?.toInt() ?: HabitMath.FreqType.DAILY) ||
+        weeklyMask != (if (existing?.freq_type?.toInt() == HabitMath.FreqType.WEEKLY_DAYS) existing.freq_value.toInt().takeIf { it and 0x7F != 0 } ?: 31 else 31) ||
+        quota != (if (existing?.freq_type?.toInt() == HabitMath.FreqType.WEEKLY_QUOTA) existing.freq_value.toInt().coerceIn(1, 7) else 3) ||
+        targetCount != (existing?.target_count?.toInt()?.coerceAtLeast(1) ?: 1) ||
+        unit != (existing?.unit ?: "次") ||
+        remindMinutes != existing?.remind_time ||
+        archived != ((existing?.archived ?: 0L) != 0L)
+
+    fun requestClose() {
+        if (hasUnsavedChanges) confirmDiscard = true else onClose()
+    }
+
+    fun save() {
+        val now = System.currentTimeMillis()
+        val colorLong = color.toArgb().toLong()
+        val startYmd = existing?.start_date ?: HabitMath.toYmd(today).toLong()
+        val cleanUnit = unit.trim().ifEmpty { "次" }
+        when {
+            sourceIdeaId != null -> IdeaActions.convertIdeaToHabit(
+                db = db,
+                ideaId = sourceIdeaId,
+                title = title.trim(),
+                description = description.trim(),
+                icon = icon,
+                color = colorLong,
+                periodTag = periodTag.toLong(),
+                freqType = freqType.toLong(),
+                freqValue = effectiveFreqValue,
+                targetCount = targetCount.toLong(),
+                unit = cleanUnit,
+                remindTime = remindMinutes,
+                startDate = startYmd,
+                nowMillis = now,
+            )
+            existing == null -> db.yiqi.habitsQueries.insertHabit(
+                title = title.trim(),
+                description = description.trim(),
+                icon = icon,
+                color = colorLong,
+                period_tag = periodTag.toLong(),
+                freq_type = freqType.toLong(),
+                freq_value = effectiveFreqValue,
+                target_count = targetCount.toLong(),
+                unit = cleanUnit,
+                remind_time = remindMinutes,
+                start_date = startYmd,
+                archived = 0L,
+                sort = 0L,
+                created = now,
+                uuid = UUID.randomUUID().toString(),
+                updated_at = now,
+            )
+            else -> db.yiqi.transaction {
+                db.yiqi.habitsQueries.updateHabit(
+                    title = title.trim(),
+                    description = description.trim(),
+                    icon = icon,
+                    color = colorLong,
+                    period_tag = periodTag.toLong(),
+                    freq_type = freqType.toLong(),
+                    freq_value = effectiveFreqValue,
+                    target_count = targetCount.toLong(),
+                    unit = cleanUnit,
+                    remind_time = remindMinutes,
+                    start_date = startYmd,
+                    updated_at = now,
+                    _id = existing._id,
+                )
+                db.yiqi.habitsQueries.setHabitArchived(if (archived) 1L else 0L, now, existing._id)
+            }
+        }
+        DesktopApp.bump()
+        onClose()
+    }
+
+    Dialog(onDismissRequest = { requestClose() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
             border = Pal.softCardBorder(MaterialTheme.colorScheme),
-            modifier = Modifier.widthIn(max = 640.dp).fillMaxHeight(0.92f),
+            modifier = Modifier.widthIn(max = 640.dp).fillMaxHeight(0.92f)
+                // Ctrl+S / Ctrl+Enter 快捷保存（与记事编辑弹窗一致）
+                .onPreviewKeyEvent { ev ->
+                    if (ev.type == KeyEventType.KeyDown && ev.isCtrlPressed &&
+                        (ev.key == Key.S || ev.key == Key.Enter)
+                    ) {
+                        if (canSave) {
+                            save()
+                            true
+                        } else {
+                            true
+                        }
+                    } else {
+                        false
+                    }
+                },
         ) {
             Column(Modifier.fillMaxSize().padding(20.dp)) {
                 Text(
@@ -750,7 +853,12 @@ fun HabitEditorDialog(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Spacer(Modifier.height(10.dp))
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val formScroll = rememberScrollState()
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    Column(
+                        Modifier.fillMaxSize().verticalScroll(formScroll).padding(end = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                     OutlinedTextField(title, { title = it }, label = { Text("习惯名称") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(description, { description = it }, label = { Text("备注或动机（可选）") }, minLines = 2, maxLines = 4, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
 
@@ -864,6 +972,8 @@ fun HabitEditorDialog(
                             Switch(archived, { archived = it })
                         }
                     }
+                    }
+                    DesktopVerticalScrollbar(formScroll)
                 }
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -875,69 +985,8 @@ fun HabitEditorDialog(
                         }
                     }
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick = onClose) { Text("取消") }
-                    Button(enabled = canSave, onClick = {
-                        val now = System.currentTimeMillis()
-                        val colorLong = color.toArgb().toLong()
-                        val startYmd = existing?.start_date ?: HabitMath.toYmd(today).toLong()
-                        val cleanUnit = unit.trim().ifEmpty { "次" }
-                        when {
-                            sourceIdeaId != null -> IdeaActions.convertIdeaToHabit(
-                                db = db,
-                                ideaId = sourceIdeaId,
-                                title = title.trim(),
-                                description = description.trim(),
-                                icon = icon,
-                                color = colorLong,
-                                periodTag = periodTag.toLong(),
-                                freqType = freqType.toLong(),
-                                freqValue = effectiveFreqValue,
-                                targetCount = targetCount.toLong(),
-                                unit = cleanUnit,
-                                remindTime = remindMinutes,
-                                startDate = startYmd,
-                                nowMillis = now,
-                            )
-                            existing == null -> db.yiqi.habitsQueries.insertHabit(
-                                title = title.trim(),
-                                description = description.trim(),
-                                icon = icon,
-                                color = colorLong,
-                                period_tag = periodTag.toLong(),
-                                freq_type = freqType.toLong(),
-                                freq_value = effectiveFreqValue,
-                                target_count = targetCount.toLong(),
-                                unit = cleanUnit,
-                                remind_time = remindMinutes,
-                                start_date = startYmd,
-                                archived = 0L,
-                                sort = 0L,
-                                created = now,
-                                uuid = UUID.randomUUID().toString(),
-                                updated_at = now,
-                            )
-                            else -> db.yiqi.transaction {
-                                db.yiqi.habitsQueries.updateHabit(
-                                    title = title.trim(),
-                                    description = description.trim(),
-                                    icon = icon,
-                                    color = colorLong,
-                                    period_tag = periodTag.toLong(),
-                                    freq_type = freqType.toLong(),
-                                    freq_value = effectiveFreqValue,
-                                    target_count = targetCount.toLong(),
-                                    unit = cleanUnit,
-                                    remind_time = remindMinutes,
-                                    start_date = startYmd,
-                                    updated_at = now,
-                                    _id = existing._id,
-                                )
-                                db.yiqi.habitsQueries.setHabitArchived(if (archived) 1L else 0L, now, existing._id)
-                            }
-                        }
-                        DesktopApp.bump()
-                        onClose()
-                    }) { Text("保存") }
+                    TextButton(onClick = { requestClose() }) { Text("取消") }
+                    Button(enabled = canSave, onClick = { save() }) { Text("保存") }
                 }
             }
         }
@@ -958,6 +1007,22 @@ fun HabitEditorDialog(
                 }) { Text("删除", color = Pal.danger) }
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } },
+        )
+    }
+
+    // 未保存退出确认：防止误触取消/关闭丢稿
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            title = { Text("有未保存的修改") },
+            text = { Text("习惯表单尚未保存，关闭将丢弃这些修改。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDiscard = false
+                    onClose()
+                }) { Text("放弃修改", color = Pal.danger) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("继续编辑") } },
         )
     }
 }

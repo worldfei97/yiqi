@@ -134,6 +134,7 @@ fun EditorDialog(
     prefillDue: Long?,
     prefillTitle: String? = null,
     prefillNote: String? = null,
+    prefillPriority: Long? = null,
     sourceIdeaId: Long? = null,
     allowDropAttachments: Boolean = true,
     onSaved: (() -> Unit)? = null,
@@ -152,7 +153,7 @@ fun EditorDialog(
     val initialNote = remember(existing, prefillNote) { existing?.note ?: prefillNote ?: "" }
     val initialDue = remember(existing, prefillDue) { existing?.due ?: prefillDue ?: defaultTodayDueMillis() }
     val initialEnd = remember(existing) { existing?.end?.takeIf { it > 0L } }
-    val initialPriority = remember(existing) { existing?.priority ?: 0L }
+    val initialPriority = remember(existing, prefillPriority) { existing?.priority ?: prefillPriority ?: 0L }
 
     var title by remember(existing, prefillTitle) { mutableStateOf(initialTitle) }
     var note by remember(existing, prefillNote) { mutableStateOf(initialNote) }
@@ -160,7 +161,7 @@ fun EditorDialog(
     var newSubText by remember(existing) { mutableStateOf("") }
     var due by remember(existing, prefillDue) { mutableStateOf(initialDue) }
     var end by remember(existing) { mutableStateOf(initialEnd) }
-    var priority by remember(existing) { mutableStateOf(initialPriority) }
+    var priority by remember(existing, prefillPriority) { mutableStateOf(initialPriority) }
     var selectedListId by remember(existing) { mutableStateOf(existing?.list_id) }
     val taskLists = remember {
         db.yiqi.listsQueries.selectAllLists().executeAsList()
@@ -494,7 +495,7 @@ fun EditorDialog(
                                 }
                             }
                         }
-                        EditorRow("优先级", when (priority) { 2L -> "中"; 3L -> "高"; else -> "无" }) { showPriority = true }
+                        EditorRow("优先级", when (priority) { 2L -> "中"; 3L -> "高"; else -> "无 / 低" }) { showPriority = true }
                     }
                     DesktopVerticalScrollbar(dialogScroll)
                 }
@@ -628,7 +629,7 @@ fun EditorDialog(
             title = { Text("优先级") },
             text = {
                 Column {
-                    listOf(0L to "无", 2L to "中", 3L to "高").forEach { (v, name) ->
+                    listOf(0L to "无 / 低", 2L to "中", 3L to "高").forEach { (v, name) ->
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { priority = v; showPriority = false }) {
                             RadioButton(v == priority, onClick = { priority = v; showPriority = false })
                             Box(Modifier.size(10.dp).background(Pal.priority(v), CircleShape))

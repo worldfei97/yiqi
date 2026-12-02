@@ -24,12 +24,14 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
@@ -57,9 +59,12 @@ import kotlinx.coroutines.withContext
  * 支持服务器配置、注册/登录、立即同步、自动同步、设备管理与退出登录（保留本地数据）。
  */
 @Composable
-fun SyncSettingsSection() {
-    var session by remember { mutableStateOf<SyncSession?>(DesktopApp.syncEngine.currentSession()) }
-    var syncState by remember { mutableStateOf<SyncState>(DesktopApp.syncEngine.currentState()) }
+fun SyncSettingsSection(onModalStateChange: (Boolean) -> Unit = {}) {
+    // 订阅 syncUiTick：后台自动同步完成/失败时本页与侧边栏同步刷新「最近同步」与错误红点
+    val syncTick = DesktopApp.syncUiTick.value
+    val dataVersion = DesktopApp.dataVersion.value
+    var session by remember(syncTick, dataVersion) { mutableStateOf<SyncSession?>(DesktopApp.syncEngine.currentSession()) }
+    var syncState by remember(syncTick, dataVersion) { mutableStateOf<SyncState>(DesktopApp.syncEngine.currentState()) }
     var serverUrl by remember {
         mutableStateOf(
             session?.serverUrl
@@ -75,6 +80,10 @@ fun SyncSettingsSection() {
     var autoSync by remember { mutableStateOf(DesktopApp.prefAutoSyncEnabled()) }
     val scope = rememberCoroutineScope()
     val divColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+
+    // 设备管理弹窗打开期间上报全局模态状态，屏蔽 Ctrl+K/Ctrl+1..4 等全局快捷键
+    LaunchedEffect(showDevices) { onModalStateChange(showDevices) }
+    DisposableEffect(Unit) { onDispose { onModalStateChange(false) } }
 
     fun refreshSession() {
         session = DesktopApp.syncEngine.currentSession()
@@ -104,6 +113,11 @@ fun SyncSettingsSection() {
             }
             password = ""
             refreshSession()
+            if (failure == null) {
+                // 登录成功：立即通知侧边栏换掉「本地模式」，并顺手触发首次同步
+                Snapshot.withMutableSnapshot { DesktopApp.syncUiTick.value = DesktopApp.syncUiTick.value + 1L }
+                DesktopApp.syncNowAsync()
+            }
             busy = false
             notice = if (failure == null) "已登录 ${session?.email ?: ""}" else "登录失败：${SyncErrorText.login(failure)}"
         }
@@ -113,12 +127,9 @@ fun SyncSettingsSection() {
         if (busy) return
         busy = true
         notice = ""
-        scope.launch(Dispatchers.Swing) {
-            withContext(Dispatchers.IO) {
-                runCatching { DesktopApp.syncEngine.syncNow(preSyncBackupDir = DesktopApp.backupsDir) }
-            }.onSuccess {
-                DesktopApp.ensureUnfiledList()
-                DesktopApp.bump()
+        // 走 DesktopApp.syncNowAsync：与后台自动同步串行排队，成功自动清红点/刷新侧边栏
+        DesktopApp.syncNowAsync { result ->
+            result.onSuccess {
                 notice = "同步完成：${it.lastSyncResult}" + (it.preSyncBackup?.let { b -> " · 首次同步备份：$b" } ?: "")
             }.onFailure { notice = "同步失败：${SyncErrorText.sync(it)}" }
             refreshSession()

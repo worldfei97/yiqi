@@ -237,13 +237,48 @@ object WindowsAudio {
         return bb.array()
     }
 
-    /** 探测音频时长（毫秒），`.wav` 走零内存 RIFF 解析，其余走 Media Foundation / AudioSystem。 */
+    /** 探测音频时长（毫秒），`.wav` 走零内存 RIFF 解析，其余优先 Media Foundation 容器元数据（不解码），失败才回退全量解码。 */
     fun probeDurationMs(file: File): Long {
         if (!file.isFile || file.length() < 12L) return 0L
         if (file.extension.equals("wav", ignoreCase = true)) {
             probeWavHeader(file)?.let { return it.durationMs }
         }
+        if (isWindows()) {
+            probeMediaFoundationDurationMs(file).takeIf { it > 0L }?.let { return it }
+        }
         return decodePcm(file)?.durationMs ?: 0L
+    }
+
+    /**
+     * 轻量媒体时长探测：仅打开 Media Foundation 源并读取 MF_PD_DURATION，不解码任何采样，
+     * 避免为拿时长把整段 `.m4a`/`.mp3` 额外全量解码一遍。
+     */
+    private fun probeMediaFoundationDurationMs(file: File): Long {
+        val coHr = Ole32.INSTANCE.CoInitializeEx(null, Ole32.COINIT_MULTITHREADED).toInt()
+        val needCoUninit = (coHr == 0 || coHr == 1)
+        if (coHr < 0 && coHr != RPC_E_CHANGED_MODE) return 0L
+        var mfStarted = false
+        var readerPtr: Pointer? = null
+        try {
+            val startupHr = Mfplat.INSTANCE.MFStartup(MF_VERSION, MFSTARTUP_LITE).toInt()
+            if (startupHr < 0) return 0L
+            mfStarted = true
+            val readerRef = PointerByReference()
+            if (Mfreadwrite.INSTANCE.MFCreateSourceReaderFromURL(WString(file.absolutePath), null, readerRef).toInt() < 0) return 0L
+            readerPtr = readerRef.value ?: return 0L
+            val propMem = Memory(24).apply { clear() }
+            val durHr = invokeComInt(readerPtr, 12, MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION.pointer, propMem)
+            if (durHr >= 0 && (propMem.getShort(0).toInt() and 0xFFFF) == VT_UI8) {
+                return (propMem.getLong(8) / 10_000L).coerceAtLeast(0L)
+            }
+            return 0L
+        } catch (_: Throwable) {
+            return 0L
+        } finally {
+            releaseCom(readerPtr)
+            if (mfStarted) runCatching { Mfplat.INSTANCE.MFShutdown() }
+            if (needCoUninit) runCatching { Ole32.INSTANCE.CoUninitialize() }
+        }
     }
 
     /** 解码音频为 16-bit signed LE PCM；支持 `.wav`（RIFF + AudioSystem）与 `.m4a`/`.mp3`/`.aac`（JNA Media Foundation）。 */
@@ -867,8 +902,51 @@ class WindowsAudioRecorder(
 }
 
 /**
+ * 线程安全的 PCM 解码 LRU 缓存：同时受条目数与总字节数双重预算约束。
+ */
+internal class PcmLruCache(
+    private val maxEntries: Int = 12,
+    private val maxTotalBytes: Long = 32L * 1024 * 1024,
+) {
+    private val map = LinkedHashMap<String, DecodedPcm>(16, 0.75f, true)
+    private var totalBytes: Long = 0L
+
+    @Synchronized
+    fun get(key: String): DecodedPcm? = map[key]
+
+    @Synchronized
+    fun put(key: String, value: DecodedPcm) {
+        val size = value.pcmBytes.size.toLong()
+        if (size > maxTotalBytes) return
+        map.remove(key)?.let { prev ->
+            totalBytes -= prev.pcmBytes.size.toLong()
+        }
+        map[key] = value
+        totalBytes += size
+        val it = map.entries.iterator()
+        while ((map.size > maxEntries || totalBytes > maxTotalBytes) && it.hasNext()) {
+            val eldest = it.next()
+            totalBytes -= eldest.value.pcmBytes.size.toLong()
+            it.remove()
+        }
+    }
+
+    @Synchronized
+    fun clear() {
+        map.clear()
+        totalBytes = 0L
+    }
+
+    @Synchronized
+    fun entryCount(): Int = map.size
+
+    @Synchronized
+    fun totalBytes(): Long = totalBytes
+}
+
+/**
  * 桌面端单活应用内音频播放器（`javax.sound.sampled.SourceDataLine`）：
- * 支持 `.wav` 与 `.m4a`/`.mp3` 播放、暂停、波形拖拽/点击跳转与 12 项解码 LRU 缓存。
+ * 支持 `.wav` 与 `.m4a`/`.mp3` 播放、暂停、波形拖拽/点击跳转与 32MB 预算解码 LRU 缓存。
  */
 object DesktopAudioPlayer {
     var activePath by mutableStateOf<String?>(null)
@@ -885,11 +963,9 @@ object DesktopAudioPlayer {
         private set
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val pcmCache: MutableMap<String, DecodedPcm> = Collections.synchronizedMap(
-        object : LinkedHashMap<String, DecodedPcm>(16, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DecodedPcm>?): Boolean = size > 12
-        },
-    )
+
+    /** PCM 解码缓存总量上限：12 条 × 16MB 的旧上限最坏 192MB 常驻堆，收敛到 32MB。 */
+    private val pcmCache = PcmLruCache(maxEntries = 12, maxTotalBytes = 32L * 1024 * 1024)
 
     @Volatile private var playThread: Thread? = null
     @Volatile private var currentLine: SourceDataLine? = null
@@ -1093,10 +1169,10 @@ object DesktopAudioPlayer {
 
     private fun loadCachedPcm(file: File): DecodedPcm? {
         val key = "${file.absolutePath}_${file.length()}_${file.lastModified()}"
-        pcmCache[key]?.let { return it }
+        pcmCache.get(key)?.let { return it }
         val decoded = WindowsAudio.decodePcm(file)
         if (decoded != null && decoded.pcmBytes.size <= 16 * 1024 * 1024) {
-            pcmCache[key] = decoded
+            pcmCache.put(key, decoded)
         }
         return decoded
     }

@@ -116,12 +116,17 @@ fun TasksScreen(
     var manualCollapsed by remember { mutableStateOf(mapOf<String, Boolean>()) }
     var showReschedule by remember { mutableStateOf(false) }
     var calendarMode by remember { mutableStateOf(false) }
+    var planQuadrantMode by remember { mutableStateOf(true) }
+    var focusedQuadrant by remember { mutableStateOf<TaskGrouper.PlanQuadrant?>(null) }
     // 日历选中日期提升到页面层：FAB 新建时按它预填开始日期
     var calendarSelected by remember { mutableStateOf(Ui.local(System.currentTimeMillis()).date) }
     // 左滑删除的确认对象；与想法页同构：滑到底弹确认框，软删进回收站
     var deleteFor by remember { mutableStateOf<Tasks?>(null) }
     // 从抽屉切换视图时退出日历态回列表
-    LaunchedEffect(listKey) { calendarMode = false }
+    LaunchedEffect(listKey) {
+        calendarMode = false
+        focusedQuadrant = null
+    }
 
     val selecting = selected.isNotEmpty()
     BackHandler(enabled = selecting) { selected = setOf() }
@@ -180,6 +185,8 @@ fun TasksScreen(
                             calendarSelected.atTime(9, 0).toInstant(Ui.zone).toEpochMilliseconds()
                         }
                         onEdit(-1L, prefill, null)
+                    } else if (listKey == "plan") {
+                        onEdit(-1L, androidTomorrow9amMillis(), focusedQuadrant?.priorityValue)
                     } else {
                         onEdit(-1L, null, null)
                     }
@@ -195,6 +202,11 @@ fun TasksScreen(
                 title = { Text(if (calendarMode) "日历" else title, fontWeight = FontWeight.SemiBold) },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 actions = {
+                    if (listKey == "plan" && !calendarMode) {
+                        TextButton(onClick = { planQuadrantMode = !planQuadrantMode; selected = setOf() }) {
+                            Text(if (planQuadrantMode) "列表" else "三象限")
+                        }
+                    }
                     IconButton(onClick = { calendarMode = !calendarMode; selected = setOf() }) {
                         Icon(if (calendarMode) Icons.AutoMirrored.Filled.List else Icons.Filled.DateRange, if (calendarMode) "列表视图" else "日历视图")
                     }
@@ -212,6 +224,36 @@ fun TasksScreen(
                     onSelectedDateChange = { calendarSelected = it },
                     onBump = onBump,
                     onEdit = { id, prefill -> onEdit(id, prefill, null) },
+                )
+            } else if (listKey == "plan" && planQuadrantMode) {
+                val buckets = remember(all, dataVersion) {
+                    TaskGrouper.planQuadrants(all, Ui.zone, System.currentTimeMillis())
+                }
+                PlanQuadrantsSection(
+                    dark = dark,
+                    buckets = buckets,
+                    subCountsByTask = subCountsByTask,
+                    focusedQuadrant = focusedQuadrant,
+                    onFocusQuadrant = { focusedQuadrant = it },
+                    onCreateInQuadrant = { due, prio -> onEdit(-1L, due, prio) },
+                    onEditTask = { id -> onEdit(id, null, null) },
+                    onToggleDone = ::toggleDone,
+                    onMoveQuadrant = { task, target ->
+                        val now = System.currentTimeMillis()
+                        app.db.yiqi.tasksQueries.updateOneOff(
+                            task.title,
+                            task.note,
+                            target.priorityValue,
+                            task.due,
+                            task.end?.takeIf { it > 0L },
+                            task.list_id,
+                            now,
+                            task._id,
+                        )
+                        onBump()
+                    },
+                    onDeleteTask = { deleteFor = it },
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             } else {
             val groups = remember(all, listKey, dataVersion) { TaskGrouper.group(all, listKey, Ui.zone, System.currentTimeMillis()) }

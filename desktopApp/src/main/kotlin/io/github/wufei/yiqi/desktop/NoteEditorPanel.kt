@@ -258,6 +258,32 @@ internal fun NoteEditorPanel(
         stagedDeletedIds.isNotEmpty() ||
         audioRecorder.recording
 
+    // 远端同步落库后自动刷新常驻阅读态：仅在阅读模式且无未保存草稿时回读，绝不覆盖正在编辑的内容
+    LaunchedEffect(version, currentNoteId) {
+        val id = currentNoteId ?: return@LaunchedEffect
+        if (viewMode != NoteViewMode.READ || audioRecorder.recording) return@LaunchedEffect
+        if (hasChanges || stagedAddedMedia.isNotEmpty() || stagedDeletedIds.isNotEmpty()) return@LaunchedEffect
+        val fresh = db.yiqi.notesQueries.selectAllNotes().executeAsList().firstOrNull { n -> n._id == id }
+            ?: return@LaunchedEffect
+        val freshAtts = db.yiqi.attachmentsQueries.selectForNote(id).executeAsList()
+        if (fresh.title == savedTitle && fresh.body == savedBody &&
+            fresh.body_format == savedFormat && fresh.list_id == savedListId &&
+            freshAtts.map { it._id } == persistedAttachments.map { it._id }
+        ) {
+            return@LaunchedEffect
+        }
+        savedTitle = fresh.title
+        savedBody = fresh.body
+        savedFormat = fresh.body_format
+        val freshListId = fresh.list_id ?: savedListId
+        savedListId = freshListId
+        title = fresh.title
+        bodyValue = TextFieldValue(fresh.body)
+        bodyFormat = fresh.body_format
+        selectedListId = freshListId
+        persistedAttachments = freshAtts
+    }
+
     val canSave = title.isNotBlank() || body.isNotBlank() ||
         persistedAttachments.any { it._id !in stagedDeletedIds } ||
         stagedAddedMedia.isNotEmpty() ||

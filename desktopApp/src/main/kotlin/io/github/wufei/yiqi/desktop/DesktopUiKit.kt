@@ -52,14 +52,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocal
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -104,6 +107,12 @@ import java.awt.GraphicsEnvironment
 import java.awt.Window as AwtWindow
 import java.awt.event.WindowEvent
 import java.awt.event.WindowFocusListener
+
+/**
+ * 当前主窗口是否可见（未缩进托盘）：
+ * 供小栖等常驻无限动画在窗口隐藏时自动暂停，降低后台空转 CPU 与笔记本耗电。
+ */
+val LocalWindowVisible: ProvidableCompositionLocal<Boolean> = staticCompositionLocalOf { true }
 
 /** 桌面端可见垂直滚动条（适配 ScrollState）。 */
 @Composable
@@ -784,7 +793,8 @@ fun DesktopQuickCaptureWindow(
 
 /**
  * 自绘 Windows 11 风格托盘右键浮层菜单（替代简陋的 AWT PopupMenu）：
- * 无任务栏图标、圆角描边 + 轻阴影 + 跟随深浅色，仅保留「退出」，点击外部或按 Esc 即收起。
+ * 无任务栏图标、圆角描边 + 轻阴影 + 跟随深浅色，含「打开主窗口 / 快速记想法 / 立即同步 / 退出」，
+ * 点击外部或按 Esc 即收起。
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -792,8 +802,12 @@ fun DesktopTrayMenuWindow(
     anchor: TrayMenuAnchor,
     dark: Boolean,
 ) {
-    val menuW = 136
-    val menuH = 54
+    val hotkeyLabel = DesktopApp.hotkeyStatus.value.spec.label()
+    val session = remember(anchor) { DesktopApp.syncEngine.currentSession() }
+    val menuW = 240
+    val itemCount = if (session != null) 4 else 3
+    // 行高 32 + 分隔线 9 + 行间距 2×N + 内外边距 16，另留少量余量防裁切
+    val menuH = 16 + itemCount * 32 + 9 + itemCount * 2 + 6
     val pos = remember(anchor) {
         runCatching {
             val ge = GraphicsEnvironment.getLocalGraphicsEnvironment()
@@ -868,8 +882,6 @@ fun DesktopTrayMenuWindow(
                 }
             }
             MaterialTheme(colorScheme = Pal.colorScheme(dark)) {
-                val interaction = remember { MutableInteractionSource() }
-                val hovered by interaction.collectIsHoveredAsState()
                 Surface(
                     modifier = Modifier.fillMaxWidth().padding(4.dp),
                     shape = RoundedCornerShape(12.dp),
@@ -877,15 +889,47 @@ fun DesktopTrayMenuWindow(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)),
                     shadowElevation = 8.dp,
                 ) {
-                    Box(Modifier.padding(4.dp)) {
+                    Column(Modifier.padding(4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        TrayMenuItemRow(
+                            label = "打开主窗口",
+                            icon = IcNote,
+                            dark = dark,
+                            onClick = {
+                                DesktopApp.dismissTrayMenu()
+                                DesktopApp.showWindow()
+                            },
+                        )
+                        TrayMenuItemRow(
+                            label = "快速记想法（$hotkeyLabel）",
+                            icon = IcIdea,
+                            dark = dark,
+                            onClick = {
+                                DesktopApp.dismissTrayMenu()
+                                DesktopApp.openQuickCapture()
+                            },
+                        )
+                        if (session != null) {
+                            TrayMenuItemRow(
+                                label = "立即同步",
+                                icon = IcToday,
+                                dark = dark,
+                                onClick = {
+                                    DesktopApp.dismissTrayMenu()
+                                    DesktopApp.syncNowAsync()
+                                },
+                            )
+                        }
+                        DesktopMenuDivider()
+                        val exitInteraction = remember { MutableInteractionSource() }
+                        val exitHovered by exitInteraction.collectIsHoveredAsState()
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center,
                             modifier = Modifier.fillMaxWidth()
-                                .height(36.dp)
+                                .height(32.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(if (hovered) Pal.danger.copy(alpha = if (dark) 0.18f else 0.10f) else Color.Transparent)
-                                .hoverable(interaction)
+                                .background(if (exitHovered) Pal.danger.copy(alpha = if (dark) 0.18f else 0.10f) else Color.Transparent)
+                                .hoverable(exitInteraction)
                                 .clickable {
                                     DesktopApp.dismissTrayMenu()
                                     DesktopApp.exitApp()
@@ -896,19 +940,58 @@ fun DesktopTrayMenuWindow(
                                 IcPower,
                                 contentDescription = null,
                                 modifier = Modifier.size(15.dp),
-                                tint = if (hovered) Pal.danger else MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = if (exitHovered) Pal.danger else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 "退出",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = if (hovered) Pal.danger else MaterialTheme.colorScheme.onSurface,
+                                color = if (exitHovered) Pal.danger else MaterialTheme.colorScheme.onSurface,
                             )
                         }
                     }
                 }
             }
         }
+    }
+}
+
+/** 托盘菜单普通条目（悬停高亮，跟随主题）。 */
+@Composable
+private fun TrayMenuItemRow(
+    label: String,
+    icon: ImageVector?,
+    dark: Boolean,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth()
+            .height(32.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (hovered) MaterialTheme.colorScheme.surfaceContainerHighest else Color.Transparent)
+            .hoverable(interaction)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+    ) {
+        if (icon != null) {
+            Icon(
+                icon,
+                contentDescription = null,
+                modifier = Modifier.size(15.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(
+            label,
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

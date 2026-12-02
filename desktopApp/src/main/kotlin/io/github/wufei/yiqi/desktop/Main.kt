@@ -46,12 +46,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -181,11 +183,16 @@ private interface DwmApi : Library {
 private fun applyWarmTitleBar(window: ComposeWindow, dark: Boolean) {
     runCatching {
         val hwnd = Pointer(window.windowHandle)
+        // Win32 COLORREF 字节序为 0x00BBGGRR（低 8 位是 R，高 8 位是 B），红蓝不可写反
         fun set(attribute: Int, color: Color) {
             DwmApi.INSTANCE.DwmSetWindowAttribute(
                 hwnd,
                 attribute,
-                IntByReference((color.blue * 255).toInt() or ((color.green * 255).toInt() shl 8) or ((color.red * 255).toInt() shl 16)),
+                IntByReference(
+                    ((color.red * 255).toInt()) or
+                        ((color.green * 255).toInt() shl 8) or
+                        ((color.blue * 255).toInt() shl 16),
+                ),
                 4,
             )
         }
@@ -196,15 +203,18 @@ private fun applyWarmTitleBar(window: ComposeWindow, dark: Boolean) {
     }
 }
 
-fun main() {
+fun main(args: Array<String>) {
     if (!DesktopApp.acquireSingleInstance()) exitProcess(0)
+    // 开机自启（Run 注册表带 --tray）时静默常驻托盘，不把主窗弹在桌面上
+    val startInTray = args.any { it.equals("--tray", ignoreCase = true) || it.equals("--minimized", ignoreCase = true) }
     application {
         remember { DesktopApp.init() }
-        var visible by remember { mutableStateOf(true) }
+        var visible by remember { mutableStateOf(!startInTray) }
         var showRequestSeq by remember { mutableStateOf(0L) }
         var showGlobalSearch by remember { mutableStateOf(false) }
         var hasActiveModal by remember { mutableStateOf(false) }
         var noteBodyFocused by remember { mutableStateOf(false) }
+        var domainShortcutHandler by remember { mutableStateOf<(Int) -> Unit>({}) }
         val windowIcon = remember { loadWindowIcon() }
         val searchFocus = remember { FocusRequester() }
         val saved = remember { DesktopApp.prefWindowBounds() }
@@ -213,6 +223,20 @@ fun main() {
             position = if (saved.x != null && saved.y != null) WindowPosition(saved.x.dp, saved.y.dp) else WindowPosition.Aligned(Alignment.Center),
             size = DpSize(saved.width.dp, saved.height.dp),
         )
+
+        // --tray 静默启动时窗口内容尚未组合，showWindow 可能还没被 Window 内部赋值；
+        // 先在应用层注册一个仅翻转状态的兜底，窗口拉起后由 LaunchedEffect(showRequestSeq) 补 bringToFront。
+        fun requestShowWindow() {
+            Snapshot.withMutableSnapshot {
+                windowState.isMinimized = false
+                visible = true
+                showRequestSeq += 1L
+            }
+        }
+        DesktopApp.showWindow = ::requestShowWindow
+        DesktopApp.onHotkey = {
+            DesktopApp.openQuickCapture()
+        }
 
         // 窗口大小、位置与最大化状态防抖持久化（隐藏进托盘或最小化时不覆盖有效坐标）
         LaunchedEffect(visible, windowState.isMinimized, windowState.size, windowState.position, windowState.placement) {
@@ -259,26 +283,47 @@ fun main() {
                             runCatching { searchFocus.requestFocus() }
                             true
                         }
+                        // Ctrl+1/2/3 在记事正文内是 Markdown 标题快捷键，焦点在正文时让行内处理器消费
+                        Key.One -> {
+                            if (noteBodyFocused) false
+                            else {
+                                domainShortcutHandler(1); true
+                            }
+                        }
+                        Key.Two -> {
+                            if (noteBodyFocused) false
+                            else {
+                                domainShortcutHandler(2); true
+                            }
+                        }
+                        Key.Three -> {
+                            if (noteBodyFocused) false
+                            else {
+                                domainShortcutHandler(3); true
+                            }
+                        }
+                        Key.Four -> {
+                            if (noteBodyFocused) false
+                            else {
+                                domainShortcutHandler(4); true
+                            }
+                        }
                         else -> false
                     }
                 } else false
             },
         ) {
             fun reopenWindow() {
-                Snapshot.withMutableSnapshot {
-                    windowState.isMinimized = false
-                    visible = true
-                    showRequestSeq += 1
-                }
+                requestShowWindow()
                 bringToFront(window)
             }
             DesktopApp.showWindow = ::reopenWindow
-            DesktopApp.onHotkey = {
-                DesktopApp.openQuickCapture()
-            }
-            LaunchedEffect(dark) {
-                window.minimumSize = Dimension(1120, 700)
-                applyWarmTitleBar(window, dark)
+            LaunchedEffect(dark, visible) {
+                // 840×580：兼容 1080p@150% 缩放笔记本（可用逻辑高仅 ~672）与 Win11 左右半屏贴靠
+                window.minimumSize = Dimension(840, 580)
+                if (visible) {
+                    applyWarmTitleBar(window, dark)
+                }
             }
             LaunchedEffect(showRequestSeq) {
                 if (showRequestSeq > 0L) {
@@ -286,16 +331,20 @@ fun main() {
                 }
             }
             MaterialTheme(colorScheme = Pal.colorScheme(dark)) {
-                DissolveOverlayHost {
-                    MainRoot(
-                        dark = dark,
-                        searchFocus = searchFocus,
-                        showGlobalSearch = showGlobalSearch,
-                        onOpenGlobalSearch = { showGlobalSearch = true },
-                        onCloseGlobalSearch = { showGlobalSearch = false },
-                        onModalStateChange = { hasActiveModal = it },
-                        onNoteBodyFocusChange = { noteBodyFocused = it },
-                    )
+                // 窗口可见性下发给组合树：缩进托盘或最小化到任务栏时暂停小栖等常驻无限动画，降低后台 CPU/耗电
+                CompositionLocalProvider(LocalWindowVisible provides (visible && !windowState.isMinimized)) {
+                    DissolveOverlayHost {
+                        MainRoot(
+                            dark = dark,
+                            searchFocus = searchFocus,
+                            showGlobalSearch = showGlobalSearch,
+                            onOpenGlobalSearch = { showGlobalSearch = true },
+                            onCloseGlobalSearch = { showGlobalSearch = false },
+                            onModalStateChange = { hasActiveModal = it },
+                            onNoteBodyFocusChange = { noteBodyFocused = it },
+                            onRegisterDomainShortcut = { domainShortcutHandler = it },
+                        )
+                    }
                 }
             }
         }
@@ -340,7 +389,7 @@ fun main() {
             DesktopToastWindow(toast, dark)
         }
 
-        // 托盘右键自绘菜单（Windows 11 圆角风格，仅「退出」）
+        // 托盘右键自绘菜单（打开主窗 / 快速记想法 / 立即同步 / 退出）
         DesktopApp.trayMenuAnchor.value?.let { anchor ->
             DesktopTrayMenuWindow(anchor, dark)
         }
@@ -356,6 +405,7 @@ fun MainRoot(
     onCloseGlobalSearch: () -> Unit,
     onModalStateChange: (Boolean) -> Unit = {},
     onNoteBodyFocusChange: (Boolean) -> Unit = {},
+    onRegisterDomainShortcut: ((Int) -> Unit) -> Unit = {},
 ) {
     val version = DesktopApp.dataVersion.value
     var pane by remember { mutableStateOf("tasks") } // ideas / tasks / notes / calendar / settings / trash
@@ -364,6 +414,7 @@ fun MainRoot(
     var searchQuery by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<Long?>(null) }
     var prefillDue by remember { mutableStateOf<Long?>(null) }
+    var prefillPriority by remember { mutableStateOf<Long?>(null) }
     var convertingIdea by remember { mutableStateOf<Ideas?>(null) }
     var conversionAllowDrop by remember { mutableStateOf(false) }
     var habitEditing by remember { mutableStateOf<Long?>(null) } // -1 = 新建
@@ -398,6 +449,18 @@ fun MainRoot(
 
     fun guardedNavigate(action: () -> Unit) {
         if (noteEditorController.hasChanges) pendingNavigation = action else action()
+    }
+
+    // Ctrl+1/2/3/4 高频切域：每次重组后重新登记最新闭包，避免捕获过期状态
+    SideEffect {
+        onRegisterDomainShortcut { idx ->
+            when (idx) {
+                1 -> guardedNavigate { pane = "ideas"; searchQuery = "" }
+                2 -> guardedNavigate { pane = "tasks"; listKey = "today"; searchQuery = "" }
+                3 -> guardedNavigate { pane = "habits"; habitsFilter = 0; searchQuery = "" }
+                4 -> guardedNavigate { pane = "notes"; listKey = "note:all"; searchQuery = "" }
+            }
+        }
     }
 
     fun selectSidebar(key: String) {
@@ -489,6 +552,7 @@ fun MainRoot(
                             conversionAllowDrop = allowDropAttachments
                             editing = -1L
                             prefillDue = dueMillis
+                            prefillPriority = null
                         },
                         onConvertToHabit = { idea ->
                             habitSourceIdea = idea
@@ -527,8 +591,9 @@ fun MainRoot(
                     "calendar" -> CalendarPane(dark, version) { id, pre ->
                         editing = id
                         prefillDue = pre
+                        prefillPriority = null
                     }
-                    "settings" -> SettingsPane()
+                    "settings" -> SettingsPane(onModalStateChange = { paneModalOpen = it })
                     "trash" -> TrashPane(version, onModalStateChange = { paneModalOpen = it })
                     else -> TasksPane(
                         dark = dark,
@@ -537,9 +602,10 @@ fun MainRoot(
                         searchQuery = searchQuery,
                         onSearchChange = { searchQuery = it },
                         searchFocus = searchFocus,
-                        onEdit = { id, pre ->
+                        onEdit = { id, pre, prio ->
                             editing = id
                             prefillDue = pre
+                            prefillPriority = prio
                         },
                         onOpenCalendar = { guardedNavigate { pane = "calendar" } },
                         onModalStateChange = { paneModalOpen = it },
@@ -556,6 +622,7 @@ fun MainRoot(
                     pane = "tasks"
                     editing = id
                     prefillDue = null
+                    prefillPriority = null
                 }
             },
             onOpenHabit = { id ->
@@ -588,11 +655,13 @@ fun MainRoot(
             prefillDue = prefillDue,
             prefillTitle = ideaTitle,
             prefillNote = sourceIdea?.let { it.content },
+            prefillPriority = prefillPriority,
             sourceIdeaId = sourceIdea?._id,
             allowDropAttachments = conversionAllowDrop,
             onClose = {
                 editing = null
                 prefillDue = null
+                prefillPriority = null
                 convertingIdea = null
                 conversionAllowDrop = false
             },
@@ -769,16 +838,18 @@ private fun Sidebar(
     val session = remember(version, syncTick) { DesktopApp.syncEngine.currentSession() }
     val syncState = remember(version, syncTick) { DesktopApp.syncEngine.currentState() }
     val lastSyncAt = syncState.lastSyncAt
+    // 仅在真正拉到手机端新内容（行变更或媒体下载）时冒气泡，空同步每 5 分钟不再打扰
+    val lastContentAt = syncState.lastContentAt
     var mascotHovered by remember { mutableStateOf(false) }
     var mascotBubble by remember { mutableStateOf<String?>(null) }
-    var seenSyncAt by remember { mutableStateOf(lastSyncAt) }
-    LaunchedEffect(lastSyncAt) {
-        if (lastSyncAt > seenSyncAt && lastSyncAt > 0L) {
+    var seenContentSyncAt by remember { mutableStateOf(lastContentAt) }
+    LaunchedEffect(lastContentAt) {
+        if (lastContentAt > seenContentSyncAt && lastContentAt > 0L) {
             mascotBubble = "收到手机端的新内容啦 ✨"
             delay(4200)
             if (mascotBubble?.startsWith("收到") == true) mascotBubble = null
         }
-        seenSyncAt = lastSyncAt
+        seenContentSyncAt = lastContentAt
     }
     LaunchedEffect(mascotBubble) {
         if (mascotBubble == "意有所栖，慢慢来～") {

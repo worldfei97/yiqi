@@ -151,6 +151,33 @@ data class HotkeyStatus(
 )
 
 /**
+ * 线程安全的待弹提醒 FIFO 队列：
+ * 同一巡检窗口内多条待办/习惯同时到点时依次弹出，不再互相覆盖漏提醒。
+ */
+internal class ReminderQueue {
+    private val queue = ArrayDeque<ReminderAlert>()
+
+    @Synchronized
+    fun enqueue(alert: ReminderAlert) {
+        queue.addLast(alert)
+    }
+
+    @Synchronized
+    fun pollNextIfIdle(hasActive: Boolean): ReminderAlert? {
+        if (hasActive) return null
+        return queue.removeFirstOrNull()
+    }
+
+    @Synchronized
+    fun clear() {
+        queue.clear()
+    }
+
+    @Synchronized
+    fun pendingCount(): Int = queue.size
+}
+
+/**
  * 桌面端应用单例：库（%APPDATA%/yiqi/tasks.db）、单实例互斥、托盘常驻、
  * ScheduledExecutor 提醒巡检与桌面强提醒弹窗、偏好 Properties、窗口状态记忆、自动滚动备份、可自定义全局热键。
  */
@@ -172,7 +199,8 @@ object DesktopApp {
         )
     }
     private val syncExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "yiqi-sync").apply { isDaemon = true } }
-    @Volatile private var autoSyncRunning = false
+    private val activeSyncCount = java.util.concurrent.atomic.AtomicInteger(0)
+    private fun isSyncRunning(): Boolean = activeSyncCount.get() > 0
     @Volatile private var lastAutoSyncAttemptMs = 0L
 
     /** 数据变更版本号：界面读它重组，任何线程 bump。 */
@@ -195,7 +223,7 @@ object DesktopApp {
     val autoSyncRunningUi = mutableStateOf(false)
     val syncUiTick = mutableStateOf(0L)
 
-    /** 托盘右键自绘浮层菜单锚点（仅含「退出」，跟随主题圆角渲染）。 */
+    /** 托盘右键自绘浮层菜单锚点（打开主窗 / 快速记想法 / 立即同步 / 退出，跟随主题圆角渲染）。 */
     val trayMenuAnchor = mutableStateOf<TrayMenuAnchor?>(null)
 
     /** 全局热键注册状态（用于设置页展示及冲突提示）。 */
@@ -205,12 +233,20 @@ object DesktopApp {
     val lastAutoBackupMs = mutableStateOf(0L)
 
     private val scheduler = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "yiqi-reminders") }
+    /** 响铃播放独立线程：音频设备唤醒阻塞时不拖慢提醒巡检。 */
+    private val audioAlertExecutor = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "yiqi-audio-alerts").apply { isDaemon = true }
+    }
     private val backupExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "yiqi-backup").apply { isDaemon = true } }
     private val fired = ConcurrentHashMap<Long, Long>()
+
+    /** 待弹提醒队列：同一巡检窗口内多条待办/习惯同时到点时依次弹出，不再互相覆盖漏提醒。 */
+    private val reminderQueue = ReminderQueue()
     private val firedHabits = ConcurrentHashMap<Long, String>()
     private val prefs = Properties()
     private var lockChannel: FileChannel? = null
     private var lock: FileLock? = null
+    @Volatile private var ipcServer: ServerSocket? = null
     @Volatile private var trayIcon: TrayIcon? = null
     @Volatile private var lastTrayOpenMs: Long = 0L
     @Volatile private var trayMenuSeq: Long = 0L
@@ -276,6 +312,7 @@ object DesktopApp {
         runCatching {
             val server = ServerSocket(0, 4, InetAddress.getLoopbackAddress())
             portFile.writeText(server.localPort.toString())
+            ipcServer = server
             Thread {
                 while (!server.isClosed) {
                     runCatching {
@@ -304,7 +341,14 @@ object DesktopApp {
     fun init() {
         runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
         val dbFile = File(dataDir, "tasks.db")
-        val driver = JdbcSqliteDriver("jdbc:sqlite:" + dbFile.absolutePath)
+        // 与服务端 Database.kt 保持一致：WAL + busy_timeout + synchronous=NORMAL，
+        // 避免 UI / 提醒巡检 / 同步 / 备份 4 线程并发读写同一 tasks.db 时抛 SQLITE_BUSY。
+        val connProps = Properties().apply {
+            put("journal_mode", "WAL")
+            put("busy_timeout", "10000")
+            put("synchronous", "NORMAL")
+        }
+        val driver = JdbcSqliteDriver("jdbc:sqlite:" + dbFile.absolutePath, connProps)
         val initNow = System.currentTimeMillis()
         db = SchemaMigrations.openAndMigrate(driver, initNow, runDataMigration = true)
         ensureUnfiledList()
@@ -393,28 +437,40 @@ object DesktopApp {
         return listOf(os, arch).filter { it.isNotBlank() }.joinToString(" ").take(128)
     }
 
-    /** 后台执行一次同步；回调在主线程（Compose/Swing）收到结果。 */
+    /** 后台执行一次同步；与自动同步共享同一运行态计数，回调在主线程（Compose/Swing）收到结果。 */
     fun syncNowAsync(onDone: (Result<SyncResult>) -> Unit = {}) {
+        activeSyncCount.incrementAndGet()
+        lastAutoSyncAttemptMs = System.currentTimeMillis()
+        SwingUtilities.invokeLater { autoSyncRunningUi.value = true }
         syncExecutor.execute {
-            val result = runCatching { syncEngine.syncNow(preSyncBackupDir = backupsDir) }
-            SwingUtilities.invokeLater {
-                result.onSuccess { r ->
+            var result: Result<SyncResult>? = null
+            try {
+                result = runCatching { syncEngine.syncNow(preSyncBackupDir = backupsDir) }
+                if (result.isSuccess) {
                     ensureUnfiledList()
-                    autoSyncError.value = if (r.failedMediaUploads > 0 || r.failedMediaDownloads > 0) {
-                        r.lastSyncResult
-                    } else {
-                        null
-                    }
-                    if (r.pulled > 0 || r.pushed > 0 || r.rejected > 0 || r.uploadedMedia > 0 || r.downloadedMedia > 0) {
-                        bump()
-                    } else {
+                }
+            } finally {
+                val stillRunning = activeSyncCount.decrementAndGet() > 0
+                val finished = result ?: Result.failure(IllegalStateException("同步中断"))
+                SwingUtilities.invokeLater {
+                    autoSyncRunningUi.value = stillRunning
+                    finished.onSuccess { r ->
+                        autoSyncError.value = if (r.failedMediaUploads > 0 || r.failedMediaDownloads > 0) {
+                            r.lastSyncResult
+                        } else {
+                            null
+                        }
+                        if (r.pulled > 0 || r.pushed > 0 || r.rejected > 0 || r.uploadedMedia > 0 || r.downloadedMedia > 0) {
+                            bump()
+                        } else {
+                            syncUiTick.value = syncUiTick.value + 1L
+                        }
+                    }.onFailure { err ->
+                        autoSyncError.value = err.message?.take(120) ?: "同步失败"
                         syncUiTick.value = syncUiTick.value + 1L
                     }
-                }.onFailure { err ->
-                    autoSyncError.value = err.message?.take(120) ?: "同步失败"
-                    syncUiTick.value = syncUiTick.value + 1L
+                    onDone(finished)
                 }
-                onDone(result)
             }
         }
     }
@@ -515,8 +571,8 @@ object DesktopApp {
     }
 
     fun prefWindowBounds(): SavedWindowBounds {
-        val w = (prefs.getProperty("win_w")?.toIntOrNull() ?: 1280).coerceIn(1120, 3840)
-        val h = (prefs.getProperty("win_h")?.toIntOrNull() ?: 840).coerceIn(700, 2160)
+        val w = (prefs.getProperty("win_w")?.toIntOrNull() ?: 1280).coerceIn(840, 3840)
+        val h = (prefs.getProperty("win_h")?.toIntOrNull() ?: 840).coerceIn(580, 2160)
         val rawX = prefs.getProperty("win_x")?.toIntOrNull()
         val rawY = prefs.getProperty("win_y")?.toIntOrNull()
         val validPos = if (rawX != null && rawY != null && isBoundsOnAnyScreen(rawX, rawY, w, h)) rawX to rawY else null
@@ -543,8 +599,8 @@ object DesktopApp {
                 prefs.setProperty("win_x", x.toString())
                 prefs.setProperty("win_y", y.toString())
             }
-            prefs.setProperty("win_w", width.coerceIn(1120, 3840).toString())
-            prefs.setProperty("win_h", height.coerceIn(700, 2160).toString())
+            prefs.setProperty("win_w", width.coerceIn(840, 3840).toString())
+            prefs.setProperty("win_h", height.coerceIn(580, 2160).toString())
         }
         prefs.setProperty("win_max", maximized.toString())
         runCatching { prefsFile().outputStream().use { prefs.store(it, null) } }
@@ -621,9 +677,8 @@ object DesktopApp {
     }
 
     fun snoozeActiveAlert(minutes: Int) {
-        stopAlarmSoundLoop()
         val alert = activeAlert.value ?: return
-        activeAlert.value = null
+        clearReminderAndShowNext { activeAlert.value = null }
         if (!alert.isTest && alert.reminderId > 0) {
             val now = System.currentTimeMillis()
             val snoozeAt = now + minutes * 60_000L
@@ -634,9 +689,8 @@ object DesktopApp {
     }
 
     fun completeActiveAlert() {
-        stopAlarmSoundLoop()
         val alert = activeAlert.value ?: return
-        activeAlert.value = null
+        clearReminderAndShowNext { activeAlert.value = null }
         if (!alert.isTest && alert.taskId > 0) {
             val now = System.currentTimeMillis()
             db.yiqi.tasksQueries.markCompleted(now, now, alert.taskId)
@@ -645,12 +699,11 @@ object DesktopApp {
     }
 
     fun dismissActiveAlert() {
-        stopAlarmSoundLoop()
-        activeAlert.value = null
+        clearReminderAndShowNext { activeAlert.value = null }
     }
 
     fun dismissActiveToast() {
-        activeToast.value = null
+        clearReminderAndShowNext { activeToast.value = null }
     }
 
     /** 导入备份覆盖整库后清理内存提醒状态，防止新库提醒因旧 ID 缓存被跳过。 */
@@ -660,6 +713,7 @@ object DesktopApp {
         stopAlarmSoundLoop()
         SwingUtilities.invokeLater {
             Snapshot.withMutableSnapshot {
+                reminderQueue.clear()
                 activeAlert.value = null
                 activeToast.value = null
             }
@@ -711,11 +765,12 @@ object DesktopApp {
 
     private fun dismissHabitAlertsIfMatches(habitId: Long) {
         if (activeAlert.value?.let { it.isHabit && it.habitId == habitId } == true) {
-            stopAlarmSoundLoop()
             SwingUtilities.invokeLater {
                 Snapshot.withMutableSnapshot {
                     if (activeAlert.value?.let { it.isHabit && it.habitId == habitId } == true) {
+                        stopAlarmSoundLoop()
                         activeAlert.value = null
+                        showNextQueuedReminder()
                     }
                 }
             }
@@ -725,6 +780,7 @@ object DesktopApp {
                 Snapshot.withMutableSnapshot {
                     if (activeToast.value?.let { it.isHabit && it.habitId == habitId } == true) {
                         activeToast.value = null
+                        showNextQueuedReminder()
                     }
                 }
             }
@@ -732,9 +788,8 @@ object DesktopApp {
     }
 
     fun checkInActiveHabitAlert() {
-        stopAlarmSoundLoop()
         val alert = activeAlert.value ?: return
-        activeAlert.value = null
+        clearReminderAndShowNext { activeAlert.value = null }
         if (!alert.isTest && alert.isHabit && alert.habitId > 0L) {
             val now = System.currentTimeMillis()
             val habit = db.yiqi.habitsQueries.selectHabitById(alert.habitId).executeAsOneOrNull()
@@ -748,7 +803,7 @@ object DesktopApp {
 
     fun checkInActiveHabitToast() {
         val alert = activeToast.value ?: return
-        activeToast.value = null
+        clearReminderAndShowNext { activeToast.value = null }
         if (!alert.isTest && alert.isHabit && alert.habitId > 0L) {
             val now = System.currentTimeMillis()
             val habit = db.yiqi.habitsQueries.selectHabitById(alert.habitId).executeAsOneOrNull()
@@ -791,7 +846,7 @@ object DesktopApp {
 
     fun snoozeActiveToast(minutes: Int) {
         val alert = activeToast.value ?: return
-        activeToast.value = null
+        clearReminderAndShowNext { activeToast.value = null }
         if (!alert.isTest && alert.reminderId > 0) {
             val now = System.currentTimeMillis()
             val snoozeAt = now + minutes * 60_000L
@@ -803,7 +858,7 @@ object DesktopApp {
 
     fun completeActiveToast() {
         val alert = activeToast.value ?: return
-        activeToast.value = null
+        clearReminderAndShowNext { activeToast.value = null }
         if (!alert.isTest && alert.taskId > 0) {
             val now = System.currentTimeMillis()
             db.yiqi.tasksQueries.markCompleted(now, now, alert.taskId)
@@ -814,10 +869,10 @@ object DesktopApp {
     private fun startAlarmSoundLoop() {
         stopAlarmSoundLoop()
         val durationSec = prefAlarmDurationSec().toLong()
-        alarmRingFuture = scheduler.scheduleAtFixedRate({
+        alarmRingFuture = audioAlertExecutor.scheduleAtFixedRate({
             runCatching { WindowsAudio.playAlertTone() }
         }, 0, 2500, TimeUnit.MILLISECONDS)
-        alarmStopFuture = scheduler.schedule({
+        alarmStopFuture = audioAlertExecutor.schedule({
             stopAlarmSoundLoop()
         }, durationSec, TimeUnit.SECONDS)
     }
@@ -835,18 +890,32 @@ object DesktopApp {
             alert.isHabit -> "你有一条习惯提醒"
             else -> "你有一条待办提醒"
         }
-        if (prefStrongReminder()) {
-            startAlarmSoundLoop()
-            SwingUtilities.invokeLater {
-                activeToast.value = null
-                activeAlert.value = alert.copy(title = displayTitle)
-            }
-        } else {
-            runCatching { WindowsAudio.playAlertTone() }
-            SwingUtilities.invokeLater {
-                activeToast.value = alert.copy(title = displayTitle)
-            }
+        SwingUtilities.invokeLater {
+            reminderQueue.enqueue(alert.copy(title = displayTitle))
+            showNextQueuedReminder()
         }
+    }
+
+    /** 弹出队列中的下一条提醒（当前已有提醒展示时不打扰）；强提醒模式弹置顶窗，弱提醒模式冒 Toast。 */
+    private fun showNextQueuedReminder() {
+        val next = reminderQueue.pollNextIfIdle(activeAlert.value != null || activeToast.value != null) ?: return
+        if (next.isSummary) {
+            // 错过汇总保持原本的 Toast 呈现（强提醒模式下也不弹置顶闹钟窗）
+            audioAlertExecutor.execute { runCatching { WindowsAudio.playAlertTone() } }
+            activeToast.value = next
+        } else if (prefStrongReminder()) {
+            startAlarmSoundLoop()
+            activeAlert.value = next
+        } else {
+            audioAlertExecutor.execute { runCatching { WindowsAudio.playAlertTone() } }
+            activeToast.value = next
+        }
+    }
+
+    private fun clearReminderAndShowNext(clear: () -> Unit) {
+        stopAlarmSoundLoop()
+        clear()
+        showNextQueuedReminder()
     }
 
     private fun prefsFile() = File(dataDir, "settings.properties")
@@ -943,47 +1012,10 @@ object DesktopApp {
         }
         // 自动增量同步：登录且开启自动同步时每 5 分钟一次；
         // 失败写入 autoSyncError 供侧边栏红点提示，无数据变化时只刷新同步状态而不重组全部数据。
-        if (!exiting && prefAutoSyncEnabled() && !autoSyncRunning && syncEngine.currentSession() != null) {
+        if (!exiting && prefAutoSyncEnabled() && !isSyncRunning() && syncEngine.currentSession() != null) {
             val intervalMs = 5 * 60_000L
             if (now - lastAutoSyncAttemptMs >= intervalMs) {
-                autoSyncRunning = true
-                lastAutoSyncAttemptMs = now
-                SwingUtilities.invokeLater { autoSyncRunningUi.value = true }
-                syncExecutor.execute {
-                    var result: Result<SyncResult>? = null
-                    try {
-                        result = runCatching { syncEngine.syncNow(preSyncBackupDir = backupsDir) }
-                        if (result.isSuccess) {
-                            ensureUnfiledList()
-                        }
-                    } finally {
-                        autoSyncRunning = false
-                        val finished = result
-                        SwingUtilities.invokeLater {
-                            autoSyncRunningUi.value = false
-                            finished?.onSuccess { res ->
-                                autoSyncError.value = if (res.failedMediaUploads > 0 || res.failedMediaDownloads > 0) {
-                                    res.lastSyncResult
-                                } else {
-                                    null
-                                }
-                                if (res.pulled > 0 || res.pushed > 0 || res.rejected > 0 ||
-                                    res.uploadedMedia > 0 || res.downloadedMedia > 0
-                                ) {
-                                    bump()
-                                } else {
-                                    syncUiTick.value = syncUiTick.value + 1L
-                                }
-                            }?.onFailure { err ->
-                                autoSyncError.value = err.message?.take(120) ?: "自动同步失败"
-                                syncUiTick.value = syncUiTick.value + 1L
-                            }
-                            if (finished == null) {
-                                syncUiTick.value = syncUiTick.value + 1L
-                            }
-                        }
-                    }
-                }
+                syncNowAsync()
             }
         }
         // 自动滚动备份检查
@@ -1007,22 +1039,25 @@ object DesktopApp {
         val preview = titles.take(3).joinToString("、")
         val suffix = if (titles.size > 3) " 等 ${titles.size} 条" else ""
         val text = "休眠期间错过提醒：$preview$suffix"
-        runCatching { WindowsAudio.playAlertTone() }
         SwingUtilities.invokeLater {
-            activeToast.value = ReminderAlert(
-                reminderId = -2L,
-                taskId = -1L,
-                title = text,
-                dueMillis = null,
-                isSummary = true,
+            reminderQueue.enqueue(
+                ReminderAlert(
+                    reminderId = -2L,
+                    taskId = -1L,
+                    title = text,
+                    dueMillis = null,
+                    isSummary = true,
+                ),
             )
+            showNextQueuedReminder()
         }
     }
 
     private fun loadTrayImage(): BufferedImage {
+        // 优先使用专门为任务栏 1:1 像素生成的 tray-32.png，避免 AWT 缩放大图在高分屏托盘发虚
         val resBytes = runCatching {
-            DesktopApp::class.java.classLoader.getResourceAsStream("icon/icon-64.png")?.use { it.readBytes() }
-                ?: DesktopApp::class.java.classLoader.getResourceAsStream("icon/tray-32.png")?.use { it.readBytes() }
+            DesktopApp::class.java.classLoader.getResourceAsStream("icon/tray-32.png")?.use { it.readBytes() }
+                ?: DesktopApp::class.java.classLoader.getResourceAsStream("icon/icon-64.png")?.use { it.readBytes() }
         }.getOrNull()
         if (resBytes != null) {
             runCatching { ImageIO.read(ByteArrayInputStream(resBytes)) }.getOrNull()?.let { return it }
@@ -1066,18 +1101,25 @@ object DesktopApp {
     /**
      * 真正退出前的清理：
      * 1) 取消所有正在进行的录音并删除 .rec-*.pcm 临时文件；
-     * 2) 停止应用内音频播放；
-     * 3) 等待正在写入的自动备份完成（最多 12 秒，避免强杀半成品）；
-     * 4) 释放热键/托盘/单实例锁后退出。
+     * 2) 停止应用内音频播放与提醒响铃循环；
+     * 3) 等待正在写入的自动备份/自动同步完成（最多 12 秒，避免强杀半成品）；
+     * 4) 关闭 IPC 监听与数据库连接；
+     * 5) 释放热键/托盘/单实例锁后退出。
      */
     fun exitAfterCleanup() {
         exiting = true
         WindowsAudioRecorder.cancelAll()
         DesktopAudioPlayer.stop()
+        stopAlarmSoundLoop()
         val deadline = System.currentTimeMillis() + 12_000L
-        while (autoBackupRunning && System.currentTimeMillis() < deadline) {
+        while ((autoBackupRunning || isSyncRunning()) && System.currentTimeMillis() < deadline) {
             runCatching { Thread.sleep(50L) }
         }
+        runCatching { syncExecutor.shutdown() }
+        runCatching { syncExecutor.awaitTermination(3, TimeUnit.SECONDS) }
+        runCatching { scheduler.shutdownNow() }
+        runCatching { ipcServer?.close() }
+        runCatching { db.driver.close() }
         stopHotkey()
         removeTrayIcon()
         runCatching { lock?.release() }
@@ -1095,7 +1137,7 @@ object DesktopApp {
         if (!SystemTray.isSupported()) return
         val icon = TrayIcon(loadTrayImage(), "意栖 · 意有所栖，行有所归").apply {
             isImageAutoSize = true
-            // 左键单击或双击托盘图标直接唤起主窗口；右键弹 Windows 11 风格自绘菜单（仅「退出」）
+            // 左键单击或双击托盘图标直接唤起主窗口；右键弹 Windows 11 风格自绘菜单（打开主窗 / 快速记想法 / 立即同步 / 退出）
             addActionListener { triggerShowFromTray() }
             addMouseListener(object : MouseAdapter() {
                 override fun mouseReleased(e: MouseEvent) {
@@ -1180,14 +1222,20 @@ object DesktopApp {
         return if (n == "java.exe" || n == "javaw.exe") null else cmd
     }
 
-    fun autostartEnabled(): Boolean = runCatching {
-        Advapi32Util.registryGetStringValue(WinReg.HKEY_CURRENT_USER, RUN_KEY, "yiqi")
-    }.isSuccess
+    fun autostartEnabled(): Boolean {
+        val exe = launcherPath() ?: return false
+        val value = runCatching {
+            Advapi32Util.registryGetStringValue(WinReg.HKEY_CURRENT_USER, RUN_KEY, "yiqi")
+        }.getOrNull() ?: return false
+        // 校验注册表项确实指向当前安装目录（旧安装位置的残留项不再误报已启用）
+        return value.contains(exe, ignoreCase = true)
+    }
 
     fun setAutostart(enable: Boolean): Boolean {
         val exe = launcherPath() ?: return false
         return runCatching {
-            if (enable) Advapi32Util.registrySetStringValue(WinReg.HKEY_CURRENT_USER, RUN_KEY, "yiqi", "\"$exe\"")
+            // 静默启动进托盘，与设置页「自动启动并常驻系统托盘」文案一致
+            if (enable) Advapi32Util.registrySetStringValue(WinReg.HKEY_CURRENT_USER, RUN_KEY, "yiqi", "\"$exe\" --tray")
             else Advapi32Util.registryDeleteValue(WinReg.HKEY_CURRENT_USER, RUN_KEY, "yiqi")
         }.isSuccess
     }

@@ -131,6 +131,7 @@ fun EditorSheet(
     dark: Boolean,
     taskId: Long?,
     prefillDue: Long?,
+    prefillPriority: Long? = null,
     dataVersion: Int,
     onBump: () -> Unit,
     onClose: () -> Unit,
@@ -164,7 +165,10 @@ fun EditorSheet(
             else existing?.end?.takeIf { it > 0L }
         )
     }
-    var priority by remember(taskId) { mutableStateOf(restored?.optLong("priority") ?: existing?.priority ?: 0L) }
+    val initialPriority = remember(taskId, existing, prefillPriority) {
+        existing?.priority ?: prefillPriority ?: 0L
+    }
+    var priority by remember(taskId, prefillPriority) { mutableStateOf(restored?.optLong("priority") ?: initialPriority) }
     val listId = existing?.list_id
     var reminders by remember(taskId) {
         mutableStateOf(
@@ -185,7 +189,7 @@ fun EditorSheet(
     }
     var newSubTitle by remember(taskId) { mutableStateOf(restored?.optString("newSubTitle").orEmpty()) }
     val hasDraft = title != existing?.title.orEmpty() || note != existing?.note.orEmpty() ||
-        due != initialDue || end != existing?.end || priority != (existing?.priority ?: 0L) ||
+        due != initialDue || end != existing?.end || priority != initialPriority ||
         reminders != originalReminders || newSubTitle.isNotEmpty() ||
         subs.map { it.title to it.done } != originalSubs.map { it.title to it.done }
     val payload = JSONObject().put("title", title).put("note", note)
@@ -858,7 +862,7 @@ fun EditorSheet(
             title = { Text("优先级") },
             text = {
                 Column {
-                    listOf(0L to "无", 2L to "中", 3L to "高").forEach { (v, name) ->
+                    listOf(0L to "无 / 低", 2L to "中", 3L to "高").forEach { (v, name) ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth().clickable { priority = v; showPriority = false }

@@ -26,12 +26,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -90,7 +92,7 @@ fun CalendarPane(dark: Boolean, version: Long, onEdit: (Long, Long?) -> Unit) {
     val tasks = remember(version) {
         db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L }
     }
-    val activeTasks = remember(tasks) { tasks.filter { it.done == 0L && it.due != null } }
+    // 月/周/日视图统一保留已完成任务（月视图右侧列表带删除线，与周/日时间轴一致）
     val allTasks = remember(tasks) { tasks.filter { it.due != null } }
 
     val weekStart = remember(selected) {
@@ -184,7 +186,7 @@ fun CalendarPane(dark: Boolean, version: Long, onEdit: (Long, Long?) -> Unit) {
                 dark = dark,
                 today = today,
                 selected = selected,
-                tasks = activeTasks,
+                tasks = allTasks,
                 onSelect = { selected = it },
                 onEdit = onEdit,
             )
@@ -222,6 +224,7 @@ private fun MonthSplitView(
     onSelect: (LocalDate) -> Unit,
     onEdit: (Long, Long?) -> Unit,
 ) {
+    val db = DesktopApp.db
     val year = selected.year
     val month = selected.month.number
     Row(Modifier.fillMaxSize()) {
@@ -309,27 +312,60 @@ private fun MonthSplitView(
                 HorizontalDivider(Modifier.padding(vertical = 10.dp))
                 val dayList = remember(selected, tasks) { tasksOverlapping(tasks, selected) }
                     .sortedWith(compareByDescending<Tasks> { it.priority }.thenBy { it.due!! })
-                LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(dayList.size, key = { "c-${dayList[it]._id}" }) { i ->
-                        val t = dayList[i]
-                        Row(
-                            verticalAlignment = Alignment.Top,
-                            modifier = Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                .clickable { onEdit(t._id, null) }
-                                .padding(vertical = 10.dp, horizontal = 10.dp),
-                        ) {
-                            Box(Modifier.padding(top = 5.dp).size(9.dp).background(Pal.priorityRing(t.priority, dark), CircleShape))
-                            Spacer(Modifier.width(10.dp))
-                            Text(t.title, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.weight(1f))
-                            Spacer(Modifier.width(8.dp))
-                            Text(timeOf(t.due!!), fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 2.dp))
+                val dayListState = rememberLazyListState()
+                Box(Modifier.fillMaxSize()) {
+                    LazyColumn(
+                        state = dayListState,
+                        modifier = Modifier.fillMaxSize().padding(end = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(dayList.size, key = { "c-${dayList[it]._id}" }) { i ->
+                            val t = dayList[i]
+                            val done = t.done != 0L
+                            Row(
+                                verticalAlignment = Alignment.Top,
+                                modifier = Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                    .clickable { onEdit(t._id, null) }
+                                    .padding(vertical = 10.dp, horizontal = 10.dp),
+                            ) {
+                                Checkbox(
+                                    checked = done,
+                                    onCheckedChange = { checked ->
+                                        val now = System.currentTimeMillis()
+                                        if (checked) {
+                                            db.yiqi.tasksQueries.markCompleted(now, now, t._id)
+                                        } else {
+                                            db.yiqi.tasksQueries.unmarkTask(now, t._id)
+                                        }
+                                        DesktopApp.bump()
+                                    },
+                                    modifier = Modifier.size(18.dp).padding(top = 1.dp),
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    t.title,
+                                    fontSize = 14.sp,
+                                    lineHeight = 20.sp,
+                                    textDecoration = if (done) TextDecoration.LineThrough else null,
+                                    color = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    timeOf(t.due!!),
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.outline,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                        }
+                        if (dayList.isEmpty()) {
+                            item { EmptyMascotState("这一天还没有待办", kind = DomainKind.TASK) }
                         }
                     }
-                    if (dayList.isEmpty()) {
-                        item { EmptyMascotState("这一天还没有待办", kind = DomainKind.TASK) }
-                    }
+                    DesktopVerticalScrollbar(dayListState)
                 }
             }
         }

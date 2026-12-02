@@ -341,6 +341,9 @@ class SyncEngine(
         }
         state = state.copy(
             lastSyncAt = if (mediaFailed) state.lastSyncAt else clock(),
+            // 仅在真正拉到远端新内容（行变更或媒体下载）时推进，
+            // 供桌面端「收到手机端的新内容啦」气泡判断，避免每 5 分钟空同步误弹。
+            lastContentAt = if (!mediaFailed && (pulled > 0 || downloaded > 0)) clock() else state.lastContentAt,
             lastSyncResult = summary,
         )
         saveStateFile(state)
@@ -1398,6 +1401,8 @@ data class SyncState(
     val lastPulledSeq: Long = 0L,
     val lastPushedAt: Long = 0L,
     val lastSyncAt: Long = 0L,
+    /** 最近一次真正拉到远端新内容（行变更或媒体下载）的时间；空同步不推进。 */
+    val lastContentAt: Long = 0L,
     val lastSyncResult: String = "",
     /** 每行已同步的服务端修订号：`table:uuid -> updated_at`，用于精确增量推送。 */
     val pushed: Map<String, Long> = emptyMap(),
@@ -1407,6 +1412,7 @@ data class SyncState(
         put("lastPulledSeq", lastPulledSeq)
         put("lastPushedAt", lastPushedAt)
         put("lastSyncAt", lastSyncAt)
+        put("lastContentAt", lastContentAt)
         put("lastSyncResult", lastSyncResult)
         put("pushed", buildJsonObject { pushed.forEach { (k, v) -> put(k, v) } })
         put("deferred", buildJsonArray { deferred.forEach { add(it.toJson()) } })
@@ -1417,6 +1423,7 @@ data class SyncState(
             lastPulledSeq = o.long("lastPulledSeq"),
             lastPushedAt = o.long("lastPushedAt"),
             lastSyncAt = o.long("lastSyncAt"),
+            lastContentAt = o.long("lastContentAt"),
             lastSyncResult = o.string("lastSyncResult"),
             pushed = (o["pushed"] as? JsonObject)?.mapNotNull { (k, v) ->
                 (v as? JsonPrimitive)?.contentOrNull?.toLongOrNull()?.let { k to it }

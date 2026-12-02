@@ -100,7 +100,7 @@ public class GenInstallerArt {
         g.setColor(new Color(255, 255, 255, 215));
         g.setFont(new Font("Microsoft YaHei UI", Font.PLAIN, 12 * s));
         FontMetrics fmSub = g.getFontMetrics();
-        String slogan = "\u60f3\u6cd5\u6709\u843d\u811a\u5904";
+        String slogan = "\u610f\u6709\u6240\u6816\uff0c\u884c\u6709\u6240\u5f52"; // 意有所栖，行有所归
         g.drawString(slogan, (leftW - fmSub.stringWidth(slogan)) / 2, 212 * s);
 
         String ver = "v" + version;

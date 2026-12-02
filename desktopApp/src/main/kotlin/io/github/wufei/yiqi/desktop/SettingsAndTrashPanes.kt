@@ -87,7 +87,7 @@ import java.awt.event.KeyEvent as AwtKeyEvent
 /** Windows 宽屏设置主工作区（分组柔彩卡片 + 全局热键自定义与冲突提示 + 自动滚动备份 + 可见滚动条）。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SettingsPane() {
+fun SettingsPane(onModalStateChange: (Boolean) -> Unit = {}) {
     var showTitle by remember { mutableStateOf(DesktopApp.prefShowTitle()) }
     var strongReminder by remember { mutableStateOf(DesktopApp.prefStrongReminder()) }
     var alarmDuration by remember { mutableIntStateOf(DesktopApp.prefAlarmDurationSec()) }
@@ -324,6 +324,22 @@ fun SettingsPane() {
                         }
                         HorizontalDivider(color = divColor)
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val shortcuts = listOf(
+                                "快速记想法浮条（全局可用）" to hotkeyStatus.spec.label(),
+                                "跨四域全局搜索（主窗）" to "Ctrl + K",
+                                "当前页搜索（主窗）" to "Ctrl + F",
+                                "快速切换 想法 / 待办 / 习惯 / 记事" to "Ctrl + 1 / 2 / 3 / 4",
+                                "记事/想法粘贴截图或文件" to "Ctrl + V",
+                                "记事原地保存（不关窗）" to "Ctrl + S",
+                                "记事切换 编辑 / 分栏 / 阅读" to "Ctrl + Shift + P",
+                                "弹窗保存并关闭" to "Ctrl + Enter",
+                                "Markdown 粗体 / 斜体开关" to "Ctrl + B / Ctrl + I",
+                                "Markdown 插入链接（编辑窗）" to "Ctrl + K",
+                                "Markdown 标题 H1–H3" to "Ctrl + 1 / 2 / 3",
+                                "Markdown 插入代码块" to "Ctrl + Shift + C",
+                                "Markdown 列表/代码缩进与反缩进" to "Tab / Shift + Tab",
+                                "Markdown 列表/清单/引用自动续行" to "Enter",
+                            )
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth()
@@ -334,7 +350,7 @@ fun SettingsPane() {
                                 Text("键盘快捷键", fontSize = 14.sp, fontWeight = FontWeight.Medium)
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    if (shortcutsExpanded) "收起" else "展开 13 项",
+                                    if (shortcutsExpanded) "收起" else "展开 ${shortcuts.size} 项",
                                     fontSize = 11.5.sp,
                                     color = MaterialTheme.colorScheme.primary,
                                 )
@@ -342,21 +358,7 @@ fun SettingsPane() {
                                 Text(if (shortcutsExpanded) "▾" else "▸", color = MaterialTheme.colorScheme.outline)
                             }
                             if (shortcutsExpanded) {
-                                listOf(
-                                    "快速记想法浮条（全局可用）" to hotkeyStatus.spec.label(),
-                                    "跨四域全局搜索（主窗）" to "Ctrl + K",
-                                    "当前页搜索（主窗）" to "Ctrl + F",
-                                    "记事/想法粘贴截图或文件" to "Ctrl + V",
-                                    "记事原地保存（不关窗）" to "Ctrl + S",
-                                    "记事切换 编辑 / 分栏 / 阅读" to "Ctrl + Shift + P",
-                                    "弹窗保存并关闭" to "Ctrl + Enter",
-                                    "Markdown 粗体 / 斜体开关" to "Ctrl + B / Ctrl + I",
-                                    "Markdown 插入链接（编辑窗）" to "Ctrl + K",
-                                    "Markdown 标题 H1–H3" to "Ctrl + 1 / 2 / 3",
-                                    "Markdown 插入代码块" to "Ctrl + Shift + C",
-                                    "Markdown 列表/代码缩进与反缩进" to "Tab / Shift + Tab",
-                                    "Markdown 列表/清单/引用自动续行" to "Enter",
-                                ).forEach { (action, keys) ->
+                                shortcuts.forEach { (action, keys) ->
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp),
@@ -520,7 +522,7 @@ fun SettingsPane() {
                 }
 
                 // 四、账号与数据同步
-                SyncSettingsSection()
+                SyncSettingsSection(onModalStateChange = onModalStateChange)
 
                 // 五、关于意栖
                 SettingsSectionLabel("关于意栖")

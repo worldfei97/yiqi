@@ -272,6 +272,7 @@ fun MainScaffold(
     var noteListId by rememberSaveable { mutableStateOf<Long?>(null) }
     var editorTaskId by rememberSaveable { mutableStateOf<Long?>(null) } // -1 = 新建
     var editorPrefillDue by rememberSaveable { mutableStateOf<Long?>(null) }
+    var editorPrefillPriority by rememberSaveable { mutableStateOf<Long?>(null) }
     var noteId by rememberSaveable { mutableStateOf<Long?>(null) } // -1 = 新建
     var notePrefillListId by rememberSaveable { mutableStateOf<Long?>(null) }
     var openIdeaId by remember { mutableStateOf<Long?>(null) }
@@ -593,7 +594,11 @@ fun MainScaffold(
                             onBump = bump,
                             onOpenList = { open(it) },
                             onOpenGlobalSearch = { showGlobalSearch = true },
-                            onEdit = { id, prefill, plist -> editorTaskId = id; editorPrefillDue = prefill },
+                            onEdit = { id, prefill, prio ->
+                                editorTaskId = id
+                                editorPrefillDue = prefill
+                                editorPrefillPriority = prio
+                            },
                         )
                         "tab:2" -> HabitsScreen(
                             dark = dark,
@@ -631,9 +636,14 @@ fun MainScaffold(
             dark = dark,
             taskId = editorTaskId!!.takeIf { it > 0 },
             prefillDue = editorPrefillDue,
+            prefillPriority = editorPrefillPriority,
             dataVersion = dataVersion,
             onBump = bump,
-            onClose = { editorTaskId = null; editorPrefillDue = null },
+            onClose = {
+                editorTaskId = null
+                editorPrefillDue = null
+                editorPrefillPriority = null
+            },
         )
     }
     if (noteId != null) {
@@ -677,6 +687,7 @@ fun MainScaffold(
                 tab = 1
                 editorTaskId = id
                 editorPrefillDue = null
+                editorPrefillPriority = null
             },
             onOpenHabit = { id ->
                 showSettings = false

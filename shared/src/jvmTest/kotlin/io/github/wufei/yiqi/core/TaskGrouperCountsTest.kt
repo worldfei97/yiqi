@@ -13,9 +13,9 @@ class TaskGrouperCountsTest {
     private val now = todayStart + 3_600_000L // 当天 01:00 UTC
     private val day = 86_400_000L
 
-    private fun seed(listId: Long?, due: Long?, done: Long = 0L): io.github.wufei.yiqi.db.Tasks {
+    private fun seed(listId: Long?, due: Long?, done: Long = 0L, priority: Long = 0L): io.github.wufei.yiqi.db.Tasks {
         val db = memDb()
-        db.yiqi.tasksQueries.insertOneOff("t", "", 0, 1, now, due, null, listId, null, now)
+        db.yiqi.tasksQueries.insertOneOff("t", "", priority, 1, now, due, null, listId, null, now)
         if (done != 0L) {
             val id = db.yiqi.tasksQueries.selectAllTasks().executeAsList().last()._id
             db.yiqi.tasksQueries.markCompleted(now, now, id)
@@ -81,5 +81,37 @@ class TaskGrouperCountsTest {
         assertEquals(1, c["today"])
         assertEquals(1, c["week"])
         assertEquals(0, c["plan"])
+    }
+
+    @Test fun `计划三象限按高中低分桶并与计划徽标口径一致`() {
+        val emptyBuckets = TaskGrouper.planQuadrants(emptyList(), zone, now)
+        assertEquals(
+            listOf(TaskGrouper.PlanQuadrant.HIGH, TaskGrouper.PlanQuadrant.MEDIUM, TaskGrouper.PlanQuadrant.LOW),
+            emptyBuckets.map { it.quadrant },
+        )
+        assertEquals(listOf(0, 0, 0), emptyBuckets.map { it.tasks.size })
+
+        val highLater = seed(null, todayStart + 5 * day, priority = 3L)
+        val highEarlier = seed(null, todayStart + day + 3_600_000L, priority = 3L)
+        val midTask = seed(null, todayStart + 2 * day, priority = 2L)
+        val lowZero = seed(null, todayStart + 3 * day, priority = 0L)
+        val lowLegacyOne = seed(null, todayStart + 4 * day, priority = 1L).copy(end = 0L)
+        val excluded = listOf(
+            seed(null, todayStart - day, priority = 3L), // 逾期
+            seed(null, todayStart + 7_200_000L, priority = 3L), // 今天
+            seed(null, null, priority = 2L), // 无日期
+            seed(null, todayStart + 2 * day, done = 1L, priority = 3L), // 已完成
+            seed(null, todayStart + 2 * day, priority = 3L).copy(deleted = now), // 软删
+        )
+
+        val all = listOf(highLater, highEarlier, midTask, lowZero, lowLegacyOne) + excluded
+        val buckets = TaskGrouper.planQuadrants(all, zone, now)
+        assertEquals(3, buckets.size)
+        assertEquals(listOf(highEarlier._id, highLater._id), buckets[0].tasks.map { it._id })
+        assertEquals(listOf(midTask._id), buckets[1].tasks.map { it._id })
+        assertEquals(listOf(lowZero._id, lowLegacyOne._id), buckets[2].tasks.map { it._id })
+
+        val nonDeleted = all.filter { it.deleted == 0L }
+        assertEquals(TaskGrouper.counts(nonDeleted, zone, now)["plan"], buckets.sumOf { it.tasks.size })
     }
 }
