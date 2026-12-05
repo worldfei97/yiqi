@@ -21,6 +21,7 @@ import io.github.wufei.yiqi.core.TrashAutoPurge
 import io.github.wufei.yiqi.db.Db
 import io.github.wufei.yiqi.db.Habits
 import io.github.wufei.yiqi.db.SchemaMigrations
+import io.github.wufei.yiqi.notes.IdeaActions
 import io.github.wufei.yiqi.sync.SyncEngine
 import io.github.wufei.yiqi.sync.SyncResult
 import kotlinx.datetime.atTime
@@ -351,6 +352,7 @@ object DesktopApp {
         val driver = JdbcSqliteDriver("jdbc:sqlite:" + dbFile.absolutePath, connProps)
         val initNow = System.currentTimeMillis()
         db = SchemaMigrations.openAndMigrate(driver, initNow, runDataMigration = true)
+        cleanupLegacyProjects(db, initNow)
         ensureUnfiledList()
         prefsFile().takeIf { it.exists() }?.inputStream()?.use { prefs.load(it) }
         loadFiredHabitsFromPrefs()
@@ -1309,3 +1311,35 @@ const val UNFILED_LIST_UUID = "7c3a1d9e-4b2f-4c6a-8d5e-1f0a2b3c4d5e"
 private const val RUN_KEY = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
 private const val HOTKEY_ID = 1
 private const val VK_Y = 0x59
+
+
+/**
+ * 桌面端启动幂等清理旧版显式 `projects` 表：
+ * - 将未删除旧项目名下任务解绑 `project_id = NULL`；
+ * - 对未完成且既无日期又无子任务的孤立任务，安全退回「想法」避免隐身；
+ * - 软删旧 `projects` 记录。
+ */
+internal fun cleanupLegacyProjects(db: Db, nowMillis: Long): Int {
+    val aliveProjects = db.yiqi.projectsQueries.selectAliveProjects().executeAsList()
+    if (aliveProjects.isEmpty()) return 0
+    var cleaned = 0
+    db.yiqi.transaction {
+        val taskIdsWithSubs = db.yiqi.subsQueries.selectAllSubs().executeAsList()
+            .asSequence()
+            .filter { it.deleted == 0L }
+            .map { it.task }
+            .toHashSet()
+        for (p in aliveProjects) {
+            val tasks = db.yiqi.tasksQueries.selectTasksByProject(p._id).executeAsList()
+            db.yiqi.tasksQueries.unassignProjectTasks(nowMillis, p._id)
+            for (t in tasks) {
+                if (t.done == 0L && t.due == null && t._id !in taskIdsWithSubs) {
+                    IdeaActions.returnTaskToIdea(db, t._id, nowMillis)
+                }
+            }
+            db.yiqi.projectsQueries.softDeleteProject(nowMillis, nowMillis, p._id)
+            cleaned++
+        }
+    }
+    return cleaned
+}

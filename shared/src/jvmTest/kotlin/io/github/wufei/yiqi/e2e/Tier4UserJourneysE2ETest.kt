@@ -100,7 +100,7 @@ class Tier4UserJourneysE2ETest {
 
         // Phase 1: Upgrade v0.2 -> v1.0 & verify zero-loss migration
         useFileDb(clientADir, "yiqi.db") { dbA ->
-            assertEquals(6L, SchemaMigrations.readUserVersion(dbA.driver))
+            assertEquals(7L, SchemaMigrations.readUserVersion(dbA.driver))
             assertEquals(5, IdeaActions.countIdeas(dbA))
             assertEquals(1L, dbA.yiqi.habitsQueries.countAliveHabits().executeAsOne())
             assertEquals(2L, dbA.yiqi.tasksQueries.countAliveTasks().executeAsOne())

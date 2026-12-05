@@ -197,7 +197,7 @@ class Tier3CrossFeatureE2ETest {
         }
 
         val zipBytes = useFileDb(legacyDir) { db ->
-            assertEquals(6L, SchemaMigrations.readUserVersion(db.driver))
+            assertEquals(7L, SchemaMigrations.readUserVersion(db.driver))
             val out = ByteArrayOutputStream()
             Backup.exportTo(out, db)
             out.toByteArray()

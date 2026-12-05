@@ -39,12 +39,12 @@ class SchemaMigrationsTest {
         ddl.forEach { driver.execute(null, it, 0, null) }
     }
 
-    @Test fun `全新建库直接落 v6 并写入 PRAGMA user_version = 6`() {
+    @Test fun `全新建库直接落 v7 并写入 PRAGMA user_version = 7`() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         try {
-            assertEquals(6L, YiqiDatabase.Schema.version)
+            assertEquals(7L, YiqiDatabase.Schema.version)
             val db = SchemaMigrations.openAndMigrate(driver, now)
-            assertEquals(6L, SchemaMigrations.readUserVersion(driver))
+            assertEquals(7L, SchemaMigrations.readUserVersion(driver))
             assertTrue(SchemaMigrations.tableExists(driver, "ideas"))
             assertTrue(SchemaMigrations.tableExists(driver, "habits"))
             assertTrue(SchemaMigrations.tableExists(driver, "habit_logs"))
@@ -56,6 +56,8 @@ class SchemaMigrationsTest {
             assertTrue(setOf("note", "idea", "sha256", "deleted", "uuid", "updated_at").all { it in attCols })
             assertTrue("deleted" in SchemaMigrations.tableColumns(driver, "reminders"))
             assertTrue("deleted" in SchemaMigrations.tableColumns(driver, "subs"))
+            assertTrue("parent_id" in SchemaMigrations.tableColumns(driver, "subs"))
+            assertTrue("priority" in SchemaMigrations.tableColumns(driver, "subs"))
             assertTrue("deleted" in SchemaMigrations.tableColumns(driver, "tags"))
 
             // projects 表可写、uuid 唯一索引生效
@@ -88,7 +90,7 @@ class SchemaMigrationsTest {
             driver.execute(null, "INSERT INTO attachments (note, path, mime, size) VALUES (1, 'pic.jpg', 'image/jpeg', 42)", 0, null)
 
             val db = SchemaMigrations.openAndMigrate(driver, now)
-            assertEquals(6L, SchemaMigrations.readUserVersion(driver))
+            assertEquals(7L, SchemaMigrations.readUserVersion(driver))
             assertTrue(SchemaMigrations.tableExists(driver, "projects"))
             assertTrue("project_id" in SchemaMigrations.tableColumns(driver, "tasks"))
 
@@ -101,15 +103,15 @@ class SchemaMigrationsTest {
 
             // 再次打开严格幂等
             val dbAgain = SchemaMigrations.openAndMigrate(driver, now + 1000)
-            assertEquals(6L, SchemaMigrations.readUserVersion(driver))
+            assertEquals(7L, SchemaMigrations.readUserVersion(driver))
             assertEquals(1, dbAgain.yiqi.notesQueries.selectAllNotes().executeAsList().size)
         } finally {
             driver.close()
         }
     }
 
-    @Test fun `user_version 1至5 按版本号迁移到 v6`() {
-        for (startVersion in 1L..5L) {
+    @Test fun `user_version 1至6 按版本号迁移到 v7`() {
+        for (startVersion in 1L..6L) {
             val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
             try {
                 createV1Baseline(driver)
@@ -119,7 +121,7 @@ class SchemaMigrationsTest {
                 SchemaMigrations.writeUserVersion(driver, startVersion)
 
                 val db = SchemaMigrations.openAndMigrate(driver, now)
-                assertEquals(6L, SchemaMigrations.readUserVersion(driver))
+                assertEquals(7L, SchemaMigrations.readUserVersion(driver))
                 assertTrue(SchemaMigrations.tableExists(driver, "ideas"))
                 assertTrue(SchemaMigrations.tableExists(driver, "projects"))
                 assertTrue("project_id" in SchemaMigrations.tableColumns(driver, "tasks"))
@@ -147,7 +149,7 @@ class SchemaMigrationsTest {
             SchemaMigrations.writeUserVersion(driver, 5L)
 
             val db = SchemaMigrations.openAndMigrate(driver, now)
-            assertEquals(6L, SchemaMigrations.readUserVersion(driver))
+            assertEquals(7L, SchemaMigrations.readUserVersion(driver))
             assertTrue(SchemaMigrations.tableExists(driver, "projects"))
 
             val taskCols = SchemaMigrations.tableColumns(driver, "tasks")

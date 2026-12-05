@@ -1,0 +1,368 @@
+@file:OptIn(ExperimentalTime::class)
+
+package io.github.wufei.yiqi.desktop
+
+import io.github.wufei.yiqi.core.TaskGrouper
+import io.github.wufei.yiqi.db.Subs
+import io.github.wufei.yiqi.db.Tasks
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.atStartOfDayIn
+import kotlinx.datetime.toLocalDateTime
+import kotlin.time.ExperimentalTime
+import kotlin.time.Instant
+
+enum class ProjectViewMode { LIST, QUADRANTS, GRAPH }
+
+enum class ProjectStatusFilter { ACTIVE, ALL, DONE }
+
+enum class ProjectQuadrantMode { BY_PROJECT, BY_SUBTASK }
+
+data class SubtaskNode(
+    val sub: Subs,
+    val depth: Int,
+    val children: List<SubtaskNode>,
+    val descendantCount: Int,
+    val doneDescendantCount: Int,
+)
+
+data class ProjectTaskItem(
+    val task: Tasks,
+    val subs: List<Subs>,
+    val subTree: List<SubtaskNode>,
+    val doneSubs: Int,
+    val totalSubs: Int,
+    val progress: Float,
+    val overdue: Boolean,
+    val allSubsDone: Boolean,
+    val quadrant: TaskGrouper.PlanQuadrant,
+)
+
+data class ProjectQuadrantBucket(
+    val quadrant: TaskGrouper.PlanQuadrant,
+    val items: List<ProjectTaskItem>,
+)
+
+data class SubtaskQuadrantItem(
+    val sub: Subs,
+    val task: Tasks,
+    val breadcrumb: List<String>,
+    val depth: Int,
+    val descendantCount: Int,
+    val quadrant: TaskGrouper.PlanQuadrant,
+)
+
+data class SubtaskQuadrantBucket(
+    val quadrant: TaskGrouper.PlanQuadrant,
+    val items: List<SubtaskQuadrantItem>,
+)
+
+/**
+ * 桌面端「有子任务即项目」纯计算层：
+ * - 任何未删除且拥有 ≥ 1 条未删除子任务的待办，自动归入项目视图；
+ * - 支持任意层级子任务树（parent_id）与子任务优先级（priority：3 高 / 2 中 / 0 低）；
+ * - 独立于 Compose 运行时，便于 JVM 单测直接验证。
+ */
+object ProjectTaskModel {
+
+    private fun dayBounds(zone: TimeZone, nowMillis: Long): Pair<Long, Long> {
+        val todayStart = Instant.fromEpochMilliseconds(nowMillis).toLocalDateTime(zone).date
+            .atStartOfDayIn(zone).toEpochMilliseconds()
+        return todayStart to (todayStart + 86_400_000L)
+    }
+
+    private fun normalizedPriorityValue(p: Long): Long = when (p) {
+        3L -> 3L
+        2L -> 2L
+        else -> 0L
+    }
+
+    fun isCompletedToday(task: Tasks, zone: TimeZone, nowMillis: Long): Boolean {
+        if (task.done == 0L) return false
+        val completedAt = task.completed ?: return false
+        val (todayStart, tomorrowStart) = dayBounds(zone, nowMillis)
+        return completedAt in todayStart until tomorrowStart
+    }
+
+    /**
+     * 将同一待办下未删除的扁平子任务列表构造成多级树：
+     * - 孤儿 parent_id（指向已删除/不存在的节点，或形成环的节点）安全回落为根节点（depth = 0），绝不丢数据；
+     * - 同级按 sort ASC, _id ASC 排序。
+     */
+    fun buildSubTree(subs: List<Subs>): List<SubtaskNode> {
+        if (subs.isEmpty()) return emptyList()
+        val sorted = subs.sortedWith(compareBy<Subs> { it.sort }.thenBy { it._id })
+        val aliveIds = sorted.mapTo(HashSet()) { it._id }
+
+        // 预先检测并断开潜在环，避免任何子任务成为孤岛
+        val parentMap = HashMap<Long, Long?>()
+        for (s in sorted) {
+            val pid = s.parent_id
+            parentMap[s._id] = if (pid != null && pid != s._id && pid in aliveIds) pid else null
+        }
+
+        val childrenByParent = HashMap<Long?, MutableList<Subs>>()
+        val roots = ArrayList<Subs>()
+        val visiting = HashSet<Long>()
+        val safeRootIds = HashSet<Long>()
+
+        fun hasCycle(id: Long): Boolean {
+            visiting.clear()
+            var cur: Long? = id
+            while (cur != null) {
+                if (!visiting.add(cur)) return true
+                cur = parentMap[cur]
+            }
+            return false
+        }
+
+        for (s in sorted) {
+            val pid = parentMap[s._id]
+            if (pid == null || hasCycle(s._id)) {
+                safeRootIds += s._id
+                roots += s
+            } else {
+                childrenByParent.getOrPut(pid) { ArrayList() }.add(s)
+            }
+        }
+
+        val visited = HashSet<Long>()
+        fun buildNode(sub: Subs, depth: Int): SubtaskNode {
+            visited += sub._id
+            val rawChildren = childrenByParent[sub._id].orEmpty()
+                .filter { it._id !in visited && it._id !in safeRootIds }
+            val childNodes = rawChildren.map { buildNode(it, depth + 1) }
+            val descCount = childNodes.sumOf { 1 + it.descendantCount }
+            val doneDescCount = childNodes.sumOf { (if (it.sub.done != 0L) 1 else 0) + it.doneDescendantCount }
+            return SubtaskNode(
+                sub = sub,
+                depth = depth,
+                children = childNodes,
+                descendantCount = descCount,
+                doneDescendantCount = doneDescCount,
+            )
+        }
+
+        return roots.map { buildNode(it, 0) }
+    }
+
+    /** 按前序展开列表视图可见子任务节点（跳过已折叠分支的后代）。 */
+    fun flattenVisibleSubTree(nodes: List<SubtaskNode>, collapsedSubIds: Set<Long>): List<SubtaskNode> {
+        if (nodes.isEmpty()) return emptyList()
+        val out = ArrayList<SubtaskNode>()
+        fun walk(list: List<SubtaskNode>) {
+            for (n in list) {
+                out += n
+                if (n.sub._id !in collapsedSubIds && n.children.isNotEmpty()) {
+                    walk(n.children)
+                }
+            }
+        }
+        walk(nodes)
+        return out
+    }
+
+    fun collect(
+        tasks: List<Tasks>,
+        subs: List<Subs>,
+        zone: TimeZone,
+        nowMillis: Long,
+    ): List<ProjectTaskItem> {
+        val (todayStart, _) = dayBounds(zone, nowMillis)
+        val subsByTask = subs
+            .asSequence()
+            .filter { it.deleted == 0L }
+            .groupBy { it.task }
+            .mapValues { (_, list) -> list.sortedWith(compareBy<Subs> { it.sort }.thenBy { it._id }) }
+
+        return tasks
+            .asSequence()
+            .filter { it.deleted == 0L }
+            .mapNotNull { task ->
+                val taskSubs = subsByTask[task._id].orEmpty()
+                if (taskSubs.isEmpty()) return@mapNotNull null
+                val tree = buildSubTree(taskSubs)
+                val totalSubs = taskSubs.size
+                val doneSubs = taskSubs.count { it.done != 0L }
+                val progress = if (task.done != 0L) 1f else doneSubs.toFloat() / totalSubs
+                val deadline = task.end?.takeIf { it > 0L } ?: task.due
+                val overdue = task.done == 0L && deadline != null && deadline > 0L && deadline < todayStart
+                ProjectTaskItem(
+                    task = task,
+                    subs = taskSubs,
+                    subTree = tree,
+                    doneSubs = doneSubs,
+                    totalSubs = totalSubs,
+                    progress = progress,
+                    overdue = overdue,
+                    allSubsDone = totalSubs > 0 && doneSubs == totalSubs,
+                    quadrant = TaskGrouper.quadrantOf(task.priority),
+                )
+            }
+            .sortedWith(
+                compareBy<ProjectTaskItem> { it.task.done != 0L }
+                    .thenByDescending { normalizedPriorityValue(it.task.priority) }
+                    .thenBy { it.task.due == null }
+                    .thenBy { it.task.due ?: Long.MAX_VALUE }
+                    .thenBy { it.task._id },
+            )
+            .toList()
+    }
+
+    fun filter(
+        items: List<ProjectTaskItem>,
+        statusFilter: ProjectStatusFilter,
+        query: String,
+        zone: TimeZone,
+        nowMillis: Long,
+    ): List<ProjectTaskItem> {
+        val q = query.trim()
+        return items.filter { item ->
+            val statusOk = when (statusFilter) {
+                ProjectStatusFilter.ACTIVE -> item.task.done == 0L || isCompletedToday(item.task, zone, nowMillis)
+                ProjectStatusFilter.ALL -> true
+                ProjectStatusFilter.DONE -> item.task.done != 0L
+            }
+            if (!statusOk) return@filter false
+            if (q.isEmpty()) return@filter true
+            item.task.title.contains(q, ignoreCase = true) ||
+                item.task.note.contains(q, ignoreCase = true) ||
+                item.subs.any { it.title.contains(q, ignoreCase = true) }
+        }
+    }
+
+    fun bucketByPriority(items: List<ProjectTaskItem>): List<ProjectQuadrantBucket> {
+        val grouped = items.groupBy { it.quadrant }
+        return listOf(
+            TaskGrouper.PlanQuadrant.HIGH,
+            TaskGrouper.PlanQuadrant.MEDIUM,
+            TaskGrouper.PlanQuadrant.LOW,
+        ).map { q -> ProjectQuadrantBucket(q, grouped[q].orEmpty()) }
+    }
+
+    fun bucketSubtasksByPriority(
+        items: List<ProjectTaskItem>,
+        focusedTaskId: Long? = null,
+    ): List<SubtaskQuadrantBucket> {
+        val sourceItems = if (focusedTaskId != null) {
+            items.filter { it.task._id == focusedTaskId }
+        } else {
+            items
+        }
+        val flat = ArrayList<SubtaskQuadrantItem>()
+        for (item in sourceItems) {
+            fun walk(nodes: List<SubtaskNode>, path: List<String>) {
+                for (n in nodes) {
+                    flat += SubtaskQuadrantItem(
+                        sub = n.sub,
+                        task = item.task,
+                        breadcrumb = path,
+                        depth = n.depth,
+                        descendantCount = n.descendantCount,
+                        quadrant = TaskGrouper.quadrantOf(n.sub.priority),
+                    )
+                    if (n.children.isNotEmpty()) {
+                        walk(n.children, path + n.sub.title)
+                    }
+                }
+            }
+            walk(item.subTree, listOf(item.task.title))
+        }
+        val grouped = flat.groupBy { it.quadrant }
+        return listOf(
+            TaskGrouper.PlanQuadrant.HIGH,
+            TaskGrouper.PlanQuadrant.MEDIUM,
+            TaskGrouper.PlanQuadrant.LOW,
+        ).map { q ->
+            val sorted = grouped[q].orEmpty().sortedWith(
+                compareBy<SubtaskQuadrantItem> { it.sub.done != 0L }
+                    .thenByDescending { normalizedPriorityValue(it.task.priority) }
+                    .thenBy { it.sub.sort }
+                    .thenBy { it.sub._id },
+            )
+            SubtaskQuadrantBucket(q, sorted)
+        }
+    }
+
+    fun countActive(tasks: List<Tasks>, subs: List<Subs>): Int {
+        val taskIdsWithSubs = subs.asSequence()
+            .filter { it.deleted == 0L }
+            .map { it.task }
+            .toHashSet()
+        return tasks.count { it.deleted == 0L && it.done == 0L && it._id in taskIdsWithSubs }
+    }
+}
+
+/**
+ * 桌面端「勾选完成不立即消失」视图过滤：
+ * 今天 / 计划（三象限与列表）保留今日已完成项，便于误点后随时取消勾选。
+ */
+object DesktopTaskFilters {
+
+    private fun dayBounds(zone: TimeZone, nowMillis: Long): Pair<Long, Long> {
+        val todayStart = Instant.fromEpochMilliseconds(nowMillis).toLocalDateTime(zone).date
+            .atStartOfDayIn(zone).toEpochMilliseconds()
+        return todayStart to (todayStart + 86_400_000L)
+    }
+
+    private fun deadline(t: Tasks): Long = t.end?.takeIf { it > 0L } ?: t.due ?: 0L
+
+    fun todayGroupsWithCompleted(
+        tasks: List<Tasks>,
+        zone: TimeZone,
+        nowMillis: Long,
+    ): List<Pair<String, List<Tasks>>> {
+        val (todayStart, tomorrowStart) = dayBounds(zone, nowMillis)
+        val base = TaskGrouper.group(tasks, "today", zone, nowMillis)
+        val completedToday = tasks.filter { t ->
+            if (t.deleted != 0L || t.done == 0L) return@filter false
+            val completedInToday = t.completed != null && t.completed!! in todayStart until tomorrowStart
+            val dueInToday = t.due != null && deadline(t) in todayStart until tomorrowStart
+            completedInToday || dueInToday
+        }.sortedWith(compareByDescending<Tasks> { it.completed ?: 0L }.thenByDescending { it._id })
+
+        return if (completedToday.isEmpty()) base else base + ("今日已完成" to completedToday)
+    }
+
+    fun planQuadrantsWithCompletedToday(
+        tasks: List<Tasks>,
+        zone: TimeZone,
+        nowMillis: Long,
+    ): List<TaskGrouper.PlanQuadrantBucket> {
+        val (todayStart, tomorrowStart) = dayBounds(zone, nowMillis)
+        val base = TaskGrouper.planQuadrants(tasks, zone, nowMillis)
+        val completedTodayPlan = tasks.filter { t ->
+            t.deleted == 0L &&
+                t.done != 0L &&
+                t.due != null &&
+                deadline(t) >= tomorrowStart &&
+                t.completed != null &&
+                t.completed!! in todayStart until tomorrowStart
+        }.sortedWith(compareByDescending<Tasks> { it.completed ?: 0L }.thenByDescending { it._id })
+
+        if (completedTodayPlan.isEmpty()) return base
+        val extraByQuadrant = completedTodayPlan.groupBy { TaskGrouper.quadrantOf(it.priority) }
+        return base.map { bucket ->
+            val extra = extraByQuadrant[bucket.quadrant].orEmpty()
+            if (extra.isEmpty()) bucket else bucket.copy(tasks = bucket.tasks + extra)
+        }
+    }
+
+    fun planListGroupsWithCompletedToday(
+        tasks: List<Tasks>,
+        zone: TimeZone,
+        nowMillis: Long,
+    ): List<Pair<String, List<Tasks>>> {
+        val (todayStart, tomorrowStart) = dayBounds(zone, nowMillis)
+        val base = TaskGrouper.group(tasks, "plan", zone, nowMillis)
+        val completedTodayPlan = tasks.filter { t ->
+            t.deleted == 0L &&
+                t.done != 0L &&
+                t.due != null &&
+                deadline(t) >= tomorrowStart &&
+                t.completed != null &&
+                t.completed!! in todayStart until tomorrowStart
+        }.sortedWith(compareByDescending<Tasks> { it.completed ?: 0L }.thenByDescending { it._id })
+
+        return if (completedTodayPlan.isEmpty()) base else base + ("今日已完成" to completedTodayPlan)
+    }
+}

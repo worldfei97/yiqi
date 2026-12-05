@@ -29,7 +29,9 @@ import androidx.compose.ui.unit.dp
  * - 卡片 / 输入框 / 浮层：纯白 + 1.5dp 暖灰描边 + 柔和投影
  */
 object Pal {
-    val priorityNone = Color(0xFFC9C1B4)
+    val priorityLow = Color(0xFF64748B)
+    val priorityLowDark = Color(0xFF8FA0B5)
+    val priorityNone = priorityLow
     val priorityMid = Color(0xFFF08C00)
     val priorityHigh = Color(0xFFE03131)
     val danger = Color(0xFFE5484D)
@@ -80,16 +82,30 @@ object Pal {
         accent = (if (dark) accentPresetsDark else accentPresets)[accentIndex]
     }
 
+    fun normalizePriority(p: Long): Long = when (p) {
+        3L -> 3L
+        2L -> 2L
+        else -> 0L
+    }
+
+    fun priorityLabel(p: Long): String = when (p) {
+        3L -> "高"
+        2L -> "中"
+        else -> "低"
+    }
+
+    fun priorityFullLabel(p: Long): String = "${priorityLabel(p)}优先级"
+
     fun priority(p: Long): Color = when (p) {
         2L -> priorityMid
         3L -> priorityHigh
-        else -> priorityNone
+        else -> priorityLow
     }
 
     fun priorityRing(p: Long, dark: Boolean): Color = when (p) {
         2L -> priorityMid
         3L -> priorityHigh
-        else -> if (dark) Color(0xFF5A6270) else priorityNone
+        else -> if (dark) priorityLowDark else priorityLow
     }
 
     fun colorScheme(dark: Boolean): ColorScheme = if (dark) {

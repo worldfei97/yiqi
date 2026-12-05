@@ -321,27 +321,42 @@ object ProjectActions {
     }
 
     // ------------------------------------------------------------------
-    // 子任务（subs）
+    // 子任务（subs，支持任意层级 parent_id 与 高/中/低 priority）
     // ------------------------------------------------------------------
 
-    /** 新增子任务：`sort = max + 1`，带 UUID v4 与 updated_at（SyncEngine 增量推送依赖）。 */
+    fun normalizeSubPriority(priority: Long): Long = when (priority) {
+        3L -> 3L
+        2L -> 2L
+        else -> 0L
+    }
+
+    /** 新增子任务：`sort = 同级 max + 1`，带 UUID v4 与 updated_at（SyncEngine 增量推送依赖）。 */
     fun addSubtask(
         db: Db,
         taskId: Long,
         title: String,
         nowMillis: Long,
         uuid: String = UUID.randomUUID().toString(),
+        parentId: Long? = null,
+        priority: Long = 0L,
     ): Long? {
         val cleanTitle = title.trim()
         if (cleanTitle.isEmpty()) return null
+        val normPrio = normalizeSubPriority(priority)
         var subId = -1L
         db.yiqi.transaction {
-            val sort = (db.yiqi.subsQueries.selectMaxSortForTask(taskId).executeAsOneOrNull()?.MAX ?: 0L) + 1L
-            db.yiqi.subsQueries.insertSubFull(
+            val maxSort = if (parentId == null) {
+                db.yiqi.subsQueries.selectMaxSortForRoot(taskId).executeAsOneOrNull()?.MAX ?: 0L
+            } else {
+                db.yiqi.subsQueries.selectMaxSortForParent(taskId, parentId).executeAsOneOrNull()?.MAX ?: 0L
+            }
+            db.yiqi.subsQueries.insertSubTree(
                 task = taskId,
+                parent_id = parentId,
                 title = cleanTitle,
                 done = 0L,
-                sort = sort,
+                priority = normPrio,
+                sort = maxSort + 1L,
                 deleted = 0L,
                 uuid = uuid,
                 updated_at = nowMillis,
@@ -351,9 +366,71 @@ object ProjectActions {
         return subId
     }
 
+    fun setSubtaskPriority(db: Db, subId: Long, priority: Long, nowMillis: Long) {
+        db.yiqi.subsQueries.updateSubPriority(normalizeSubPriority(priority), nowMillis, subId)
+    }
+
+    private fun collectSubtreeIds(db: Db, taskId: Long, rootSubId: Long): List<Long> {
+        val allSubs = db.yiqi.subsQueries.selectForTask(taskId).executeAsList()
+        val byParent = allSubs.groupBy { it.parent_id }
+        val result = ArrayList<Long>()
+        val visited = HashSet<Long>()
+        val queue = ArrayDeque<Long>()
+        if (allSubs.any { it._id == rootSubId }) {
+            queue.add(rootSubId)
+            visited.add(rootSubId)
+        }
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            result += cur
+            for (child in byParent[cur].orEmpty()) {
+                if (visited.add(child._id)) {
+                    queue.add(child._id)
+                }
+            }
+        }
+        return result
+    }
+
+    fun countSubtaskDescendants(db: Db, subId: Long): Int {
+        val sub = db.yiqi.subsQueries.selectSubById(subId).executeAsOneOrNull() ?: return 0
+        if (sub.deleted != 0L) return 0
+        val treeIds = collectSubtreeIds(db, sub.task, subId)
+        return (treeIds.size - 1).coerceAtLeast(0)
+    }
+
     /** 勾选/取消子任务：必须写入新 updated_at，否则增量同步漏推。 */
     fun toggleSubtask(db: Db, subId: Long, done: Boolean, nowMillis: Long) {
         db.yiqi.subsQueries.toggleSubDone(if (done) 1L else 0L, nowMillis, subId)
+    }
+
+    /**
+     * 级联勾选/取消子任务：
+     * - 勾选/取消勾选自身与全部后代；
+     * - 取消勾选时，同步将已完成直系祖先恢复未完成（带防环保护）。
+     */
+    fun toggleSubtaskCascade(db: Db, subId: Long, done: Boolean, nowMillis: Long) {
+        db.yiqi.transaction {
+            val target = db.yiqi.subsQueries.selectSubById(subId).executeAsOneOrNull() ?: return@transaction
+            if (target.deleted != 0L) return@transaction
+            val doneFlag = if (done) 1L else 0L
+            val subtree = collectSubtreeIds(db, target.task, subId)
+            for (id in subtree) {
+                db.yiqi.subsQueries.toggleSubDone(doneFlag, nowMillis, id)
+            }
+            if (!done) {
+                val allById = db.yiqi.subsQueries.selectForTask(target.task).executeAsList().associateBy { it._id }
+                val visited = HashSet<Long>().apply { add(subId) }
+                var parentId = target.parent_id
+                while (parentId != null && visited.add(parentId)) {
+                    val parent = allById[parentId] ?: break
+                    if (parent.done != 0L) {
+                        db.yiqi.subsQueries.toggleSubDone(0L, nowMillis, parent._id)
+                    }
+                    parentId = parent.parent_id
+                }
+            }
+        }
     }
 
     fun renameSubtask(db: Db, subId: Long, title: String, nowMillis: Long) {
@@ -366,23 +443,41 @@ object ProjectActions {
         db.yiqi.subsQueries.softDeleteSub(nowMillis, nowMillis, subId)
     }
 
-    /** 子任务上移/下移：交换相邻两条的 sort（若同 sort 则先归一化再交换，并写新 updated_at）。 */
-    fun moveSubtask(db: Db, taskId: Long, subId: Long, up: Boolean, nowMillis: Long) {
+    /** 级联软删自身与全部后代子任务，返回实际删除条数。 */
+    fun softDeleteSubtaskCascade(db: Db, subId: Long, nowMillis: Long): Int {
+        var count = 0
         db.yiqi.transaction {
-            val subs = db.yiqi.subsQueries.selectForTask(taskId).executeAsList()
-            val index = subs.indexOfFirst { it._id == subId }
+            val target = db.yiqi.subsQueries.selectSubById(subId).executeAsOneOrNull() ?: return@transaction
+            if (target.deleted != 0L) return@transaction
+            val subtree = collectSubtreeIds(db, target.task, subId)
+            for (id in subtree) {
+                db.yiqi.subsQueries.softDeleteSub(nowMillis, nowMillis, id)
+                count++
+            }
+        }
+        return count
+    }
+
+    /** 同级子任务上移/下移：仅在相同 parent_id 的兄弟间交换 sort。 */
+    fun moveSubtaskSibling(db: Db, taskId: Long, subId: Long, up: Boolean, nowMillis: Long) {
+        db.yiqi.transaction {
+            val allSubs = db.yiqi.subsQueries.selectForTask(taskId).executeAsList()
+            val targetSub = allSubs.firstOrNull { it._id == subId } ?: return@transaction
+            val siblings = allSubs.filter { it.parent_id == targetSub.parent_id }
+                .sortedWith(compareBy<io.github.wufei.yiqi.db.Subs> { it.sort }.thenBy { it._id })
+            val index = siblings.indexOfFirst { it._id == subId }
             if (index < 0) return@transaction
-            val target = if (up) index - 1 else index + 1
-            if (target < 0 || target >= subs.size) return@transaction
-            val a = subs[index]
-            val b = subs[target]
+            val swapIndex = if (up) index - 1 else index + 1
+            if (swapIndex < 0 || swapIndex >= siblings.size) return@transaction
+            val a = siblings[index]
+            val b = siblings[swapIndex]
             if (a.sort != b.sort) {
                 db.yiqi.subsQueries.updateSubSort(b.sort, nowMillis, a._id)
                 db.yiqi.subsQueries.updateSubSort(a.sort, nowMillis, b._id)
             } else {
-                val reordered = subs.toMutableList()
+                val reordered = siblings.toMutableList()
                 reordered[index] = b
-                reordered[target] = a
+                reordered[swapIndex] = a
                 reordered.forEachIndexed { idx, s ->
                     val newSort = (idx + 1).toLong()
                     if (s.sort != newSort || s._id == a._id || s._id == b._id) {
@@ -391,5 +486,10 @@ object ProjectActions {
                 }
             }
         }
+    }
+
+    /** 子任务上移/下移：委托给同级兄弟排序，保证多级树不串层。 */
+    fun moveSubtask(db: Db, taskId: Long, subId: Long, up: Boolean, nowMillis: Long) {
+        moveSubtaskSibling(db, taskId, subId, up, nowMillis)
     }
 }

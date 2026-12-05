@@ -87,7 +87,7 @@ import kotlin.time.ExperimentalTime
 fun CalendarPane(dark: Boolean, version: Long, onEdit: (Long, Long?) -> Unit) {
     val db = DesktopApp.db
     val today = remember(version) { local(System.currentTimeMillis()).date }
-    var mode by remember { mutableIntStateOf(0) } // 0 月 1 周 2 日
+    var mode by remember { mutableIntStateOf(1) } // 0 月 1 周（默认） 2 日
     var selected by remember { mutableStateOf(today) }
     val tasks = remember(version) {
         db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L }

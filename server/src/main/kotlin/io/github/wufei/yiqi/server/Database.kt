@@ -57,6 +57,19 @@ class ServerDatabase(dataDir: Path) : AutoCloseable {
             if ("sort" !in taskColumns) {
                 conn.createStatement().use { it.execute("ALTER TABLE tasks ADD COLUMN sort INTEGER NOT NULL DEFAULT 0") }
             }
+            val subColumns = conn.createStatement().use { st ->
+                st.executeQuery("PRAGMA table_info(subs)").use { rs ->
+                    val cols = HashSet<String>()
+                    while (rs.next()) cols += rs.getString(2)
+                    cols
+                }
+            }
+            if ("parent_uuid" !in subColumns) {
+                conn.createStatement().use { it.execute("ALTER TABLE subs ADD COLUMN parent_uuid TEXT") }
+            }
+            if ("priority" !in subColumns) {
+                conn.createStatement().use { it.execute("ALTER TABLE subs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0") }
+            }
         }
     }
 
@@ -288,8 +301,10 @@ class ServerDatabase(dataDir: Path) : AutoCloseable {
               updated_at INTEGER NOT NULL DEFAULT 0,
               deleted INTEGER NOT NULL DEFAULT 0,
               task_uuid TEXT NOT NULL,
+              parent_uuid TEXT,
               title TEXT NOT NULL,
               done INTEGER NOT NULL DEFAULT 0,
+              priority INTEGER NOT NULL DEFAULT 0,
               sort INTEGER NOT NULL DEFAULT 0,
               PRIMARY KEY (account_id, uuid)
             )

@@ -372,29 +372,37 @@ class SyncEngine(
     }
 
     private fun applyAll(changes: List<SyncChange>, appliedKeys: MutableSet<String>): Pair<Int, List<SyncChange>> {
-        var applied = 0
-        val deferred = ArrayList<SyncChange>()
-        val ordered = changes.sortedWith(compareBy({ TABLE_PRIORITY[it.table] ?: 99 }, { it.serverSeq }))
-        for (change in ordered) {
-            when (applyRemote(change)) {
-                ApplyOutcome.APPLIED -> {
-                    applied++
-                    val key = "${change.table}:${change.uuid}"
-                    val local = localMeta(change.table, change.uuid)
-                    // 远端行已按 LWW 落库时不再回推；若本地合并后时间戳更新（如打卡 MAX 合并），则留给本轮 Push
-                    if (local == null || local.first <= change.updatedAt) {
-                        appliedKeys += key
+        var totalApplied = 0
+        var pending = changes.sortedWith(compareBy({ TABLE_PRIORITY[it.table] ?: 99 }, { it.serverSeq }))
+        while (pending.isNotEmpty()) {
+            var passApplied = 0
+            val nextDeferred = ArrayList<SyncChange>()
+            for (change in pending) {
+                when (applyRemote(change)) {
+                    ApplyOutcome.APPLIED -> {
+                        passApplied++
+                        totalApplied++
+                        val key = "${change.table}:${change.uuid}"
+                        val local = localMeta(change.table, change.uuid)
+                        // 远端行已按 LWW 落库时不再回推；若本地合并后时间戳更新（如打卡 MAX 合并），则留给本轮 Push
+                        if (local == null || local.first <= change.updatedAt) {
+                            appliedKeys += key
+                        }
+                        val rev = state.pushed[key] ?: Long.MIN_VALUE
+                        if (change.updatedAt > rev) {
+                            state = state.copy(pushed = state.pushed + (key to change.updatedAt))
+                        }
                     }
-                    val rev = state.pushed[key] ?: Long.MIN_VALUE
-                    if (change.updatedAt > rev) {
-                        state = state.copy(pushed = state.pushed + (key to change.updatedAt))
-                    }
+                    ApplyOutcome.STALE -> Unit
+                    ApplyOutcome.DEFERRED -> nextDeferred += change
                 }
-                ApplyOutcome.STALE -> Unit
-                ApplyOutcome.DEFERRED -> deferred += change
             }
+            if (passApplied == 0 || nextDeferred.isEmpty()) {
+                return totalApplied to nextDeferred
+            }
+            pending = nextDeferred
         }
-        return applied to deferred
+        return totalApplied to emptyList()
     }
 
     // ---------------------------------------------------------------------
@@ -686,17 +694,27 @@ class SyncEngine(
     private fun applySubs(c: SyncChange): ApplyOutcome {
         val taskUuid = c.data.text("task_uuid")
         val taskId = idOf("tasks", taskUuid) ?: return ApplyOutcome.DEFERRED
+        val parentUuid = c.data.textOrNull("parent_uuid")
+        val resolvedParentId = if (parentUuid != null) {
+            idOf("subs", parentUuid) ?: return ApplyOutcome.DEFERRED
+        } else null
         if (!shouldApply("subs", c)) return ApplyOutcome.STALE
         val existing = idOf("subs", c.uuid)
+        val safeParentId = if (resolvedParentId != null && resolvedParentId == existing) null else resolvedParentId
+        val priority = c.data.long("priority", 0L)
         if (existing == null) {
-            exec("INSERT INTO subs (task, title, done, sort, uuid, deleted, updated_at) VALUES (?,?,?,?,?,?,?)", 7) {
-                bindLong(0, taskId); bindString(1, c.data.text("title")); bindLong(2, c.data.long("done", 0L))
-                bindLong(3, c.data.long("sort", 0L)); bindString(4, c.uuid); bindLong(5, c.deleted); bindLong(6, c.updatedAt)
+            exec("INSERT INTO subs (task, parent_id, title, done, priority, sort, uuid, deleted, updated_at) VALUES (?,?,?,?,?,?,?,?,?)", 9) {
+                bindLong(0, taskId); bindLong(1, safeParentId); bindString(2, c.data.text("title"))
+                bindLong(3, c.data.long("done", 0L)); bindLong(4, priority)
+                bindLong(5, c.data.long("sort", 0L)); bindString(6, c.uuid)
+                bindLong(7, c.deleted); bindLong(8, c.updatedAt)
             }
         } else {
-            exec("UPDATE subs SET task=?, title=?, done=?, sort=?, deleted=?, updated_at=? WHERE _id=?", 7) {
-                bindLong(0, taskId); bindString(1, c.data.text("title")); bindLong(2, c.data.long("done", 0L))
-                bindLong(3, c.data.long("sort", 0L)); bindLong(4, c.deleted); bindLong(5, c.updatedAt); bindLong(6, existing)
+            exec("UPDATE subs SET task=?, parent_id=?, title=?, done=?, priority=?, sort=?, deleted=?, updated_at=? WHERE _id=?", 9) {
+                bindLong(0, taskId); bindLong(1, safeParentId); bindString(2, c.data.text("title"))
+                bindLong(3, c.data.long("done", 0L)); bindLong(4, priority)
+                bindLong(5, c.data.long("sort", 0L)); bindLong(6, c.deleted)
+                bindLong(7, c.updatedAt); bindLong(8, existing)
             }
         }
         return ApplyOutcome.APPLIED
@@ -927,14 +945,20 @@ class SyncEngine(
         }
         result += readAll(
             """
-            SELECT s.uuid, s.updated_at, s.deleted, t.uuid AS task_uuid, s.title, s.done, s.sort
-            FROM subs s JOIN tasks t ON t._id = s.task
+            SELECT s.uuid, s.updated_at, s.deleted, t.uuid AS task_uuid, p.uuid AS parent_uuid, s.title, s.done, s.priority, s.sort
+            FROM subs s
+            JOIN tasks t ON t._id = s.task
+            LEFT JOIN subs p ON p._id = s.parent_id
             WHERE s.uuid IS NOT NULL AND s.uuid <> ''
             """.trimIndent(),
         ) { c ->
             val data = buildJsonObject {
-                put("task_uuid", c.getString(3) ?: ""); put("title", c.getString(4) ?: "")
-                put("done", c.getLong(5) ?: 0L); put("sort", c.getLong(6) ?: 0L)
+                put("task_uuid", c.getString(3) ?: "")
+                put("parent_uuid", c.getString(4))
+                put("title", c.getString(5) ?: "")
+                put("done", c.getLong(6) ?: 0L)
+                put("priority", c.getLong(7) ?: 0L)
+                put("sort", c.getLong(8) ?: 0L)
             }
             SyncChange("subs", 0, c.getString(0) ?: "", c.getLong(1) ?: 0L, c.getLong(2) ?: 0L, data)
         }

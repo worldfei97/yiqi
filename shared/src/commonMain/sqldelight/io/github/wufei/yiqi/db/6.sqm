@@ -1,0 +1,4 @@
+-- v6 -> v7：多级子任务（subs.parent_id）与子任务优先级（subs.priority：3 高 / 2 中 / 0 低）
+ALTER TABLE subs ADD COLUMN parent_id INTEGER;
+ALTER TABLE subs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX subs_parent ON subs(parent_id) WHERE parent_id IS NOT NULL;

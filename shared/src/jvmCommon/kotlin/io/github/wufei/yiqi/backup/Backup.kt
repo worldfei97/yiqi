@@ -55,7 +55,7 @@ object Backup {
     const val MIME = "application/zip"
     const val APP = "yiqi"
     const val FORMAT = 1L
-    const val SCHEMA = 15L
+    const val SCHEMA = 16L
     private const val BLOB_PREFIX = "\u0001b64:"
     private val COLUMN = Regex("[A-Za-z_][A-Za-z0-9_]*")
     val TABLES = listOf(
@@ -290,7 +290,8 @@ object Backup {
     }
 
     private fun subJson(r: Subs): JsonObject = buildJsonObject {
-        put("_id", r._id); put("task", r.task); put("title", r.title); put("done", r.done); put("sort", r.sort)
+        put("_id", r._id); put("task", r.task); put("parent_id", r.parent_id)
+        put("title", r.title); put("done", r.done); put("priority", r.priority); put("sort", r.sort)
         put("deleted", r.deleted); put("uuid", r.uuid); put("updated_at", r.updated_at)
     }
 

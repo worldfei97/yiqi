@@ -46,8 +46,8 @@ class ProjectMathTest {
     )
 
     private fun sub(_id: Long, taskId: Long, done: Boolean, sort: Long = 0L) = Subs(
-        _id = _id, task = taskId, title = "子$_id", done = if (done) 1L else 0L, sort = sort,
-        deleted = 0L, uuid = "s-$_id", updated_at = now,
+        _id = _id, task = taskId, parent_id = null, title = "子$_id", done = if (done) 1L else 0L,
+        priority = 0L, sort = sort, deleted = 0L, uuid = "s-$_id", updated_at = now,
     )
 
     @Test fun `加权进度-完成计满权`() {

@@ -22,7 +22,7 @@ object TaskGrouper {
     ) {
         HIGH(3L, "高优先级计划", "高计划", "重要且优先推进"),
         MEDIUM(2L, "中优先级计划", "中计划", "稳步安排与跟进"),
-        LOW(0L, "低 / 普通计划", "低计划", "常规与弹性安排"),
+        LOW(0L, "低优先级计划", "低计划", "常规与弹性安排"),
     }
 
     data class PlanQuadrantBucket(

@@ -65,12 +65,12 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.wufei.yiqi.core.TaskGrouper
-import io.github.wufei.yiqi.db.Projects
 import io.github.wufei.yiqi.db.Tasks
 import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.atTime
@@ -104,9 +104,9 @@ private fun quadrantVisualStyle(quadrant: TaskGrouper.PlanQuadrant, dark: Boolea
             border = Pal.priorityMid.copy(alpha = if (dark) 0.42f else 0.28f),
         )
         TaskGrouper.PlanQuadrant.LOW -> QuadrantVisualStyle(
-            accent = Candy.main(DomainKind.TASK),
-            headerTint = Candy.soft(DomainKind.TASK, dark).copy(alpha = if (dark) 0.65f else 0.55f),
-            border = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.9f),
+            accent = if (dark) Pal.priorityLowDark else Pal.priorityLow,
+            headerTint = (if (dark) Pal.priorityLowDark else Pal.priorityLow).copy(alpha = if (dark) 0.16f else 0.09f),
+            border = (if (dark) Pal.priorityLowDark else Pal.priorityLow).copy(alpha = if (dark) 0.42f else 0.28f),
         )
     }
 
@@ -119,7 +119,6 @@ fun PlanQuadrantsBoard(
     dark: Boolean,
     buckets: List<TaskGrouper.PlanQuadrantBucket>,
     subCountsByTask: Map<Long, Pair<Int, Int>>,
-    projectsById: Map<Long, Projects> = emptyMap(),
     selectingMode: Boolean,
     selectedIds: Set<Long>,
     onToggleSelect: (Long) -> Unit,
@@ -130,7 +129,7 @@ fun PlanQuadrantsBoard(
     onRescheduleTomorrow: (Tasks) -> Unit,
     onReturnToIdea: (Tasks) -> Unit,
     onDelete: (Tasks) -> Unit,
-    onOpenProject: (Long) -> Unit = {},
+    onOpenProjectTask: (Long) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     BoxWithConstraints(modifier) {
@@ -145,7 +144,6 @@ fun PlanQuadrantsBoard(
                         dark = dark,
                         bucket = bucket,
                         subCountsByTask = subCountsByTask,
-                        projectsById = projectsById,
                         selectingMode = selectingMode,
                         selectedIds = selectedIds,
                         onToggleSelect = onToggleSelect,
@@ -156,7 +154,7 @@ fun PlanQuadrantsBoard(
                         onRescheduleTomorrow = onRescheduleTomorrow,
                         onReturnToIdea = onReturnToIdea,
                         onDelete = onDelete,
-                        onOpenProject = onOpenProject,
+                        onOpenProjectTask = onOpenProjectTask,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
                 }
@@ -173,7 +171,6 @@ fun PlanQuadrantsBoard(
                             dark = dark,
                             bucket = bucket,
                             subCountsByTask = subCountsByTask,
-                            projectsById = projectsById,
                             selectingMode = selectingMode,
                             selectedIds = selectedIds,
                             onToggleSelect = onToggleSelect,
@@ -184,7 +181,7 @@ fun PlanQuadrantsBoard(
                             onRescheduleTomorrow = onRescheduleTomorrow,
                             onReturnToIdea = onReturnToIdea,
                             onDelete = onDelete,
-                            onOpenProject = onOpenProject,
+                            onOpenProjectTask = onOpenProjectTask,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 210.dp, max = 340.dp),
                         )
                     }
@@ -200,7 +197,6 @@ private fun PlanQuadrantWindow(
     dark: Boolean,
     bucket: TaskGrouper.PlanQuadrantBucket,
     subCountsByTask: Map<Long, Pair<Int, Int>>,
-    projectsById: Map<Long, Projects>,
     selectingMode: Boolean,
     selectedIds: Set<Long>,
     onToggleSelect: (Long) -> Unit,
@@ -211,7 +207,7 @@ private fun PlanQuadrantWindow(
     onRescheduleTomorrow: (Tasks) -> Unit,
     onReturnToIdea: (Tasks) -> Unit,
     onDelete: (Tasks) -> Unit,
-    onOpenProject: (Long) -> Unit,
+    onOpenProjectTask: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val quadrant = bucket.quadrant
@@ -375,7 +371,6 @@ private fun PlanQuadrantWindow(
                                 quadrant = quadrant,
                                 accent = style.accent,
                                 subProgress = subCountsByTask[task._id],
-                                project = task.project_id?.let { projectsById[it] },
                                 selectingMode = selectingMode,
                                 selected = task._id in selectedIds,
                                 onToggleSelect = { onToggleSelect(task._id) },
@@ -385,7 +380,7 @@ private fun PlanQuadrantWindow(
                                 onRescheduleTomorrow = { onRescheduleTomorrow(task) },
                                 onReturnToIdea = { onReturnToIdea(task) },
                                 onDelete = { onDelete(task) },
-                                onOpenProject = onOpenProject,
+                                onOpenProjectTask = onOpenProjectTask,
                             )
                         }
                     }
@@ -403,7 +398,6 @@ private fun PlanQuadrantTaskCard(
     quadrant: TaskGrouper.PlanQuadrant,
     accent: Color,
     subProgress: Pair<Int, Int>?,
-    project: Projects?,
     selectingMode: Boolean,
     selected: Boolean,
     onToggleSelect: () -> Unit,
@@ -413,8 +407,9 @@ private fun PlanQuadrantTaskCard(
     onRescheduleTomorrow: () -> Unit,
     onReturnToIdea: () -> Unit,
     onDelete: () -> Unit,
-    onOpenProject: (Long) -> Unit,
+    onOpenProjectTask: (Long) -> Unit,
 ) {
+    val done = task.done != 0L
     val density = LocalDensity.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
@@ -486,13 +481,17 @@ private fun PlanQuadrantTaskCard(
                             Box(
                                 Modifier
                                     .size(18.dp)
+                                    .background(if (done) Pal.accent else Color.Transparent, CircleShape)
                                     .border(
                                         width = if (task.priority == 3L) 2.5.dp else 2.dp,
-                                        color = Pal.priorityRing(task.priority, dark),
+                                        color = if (done) Pal.accent else Pal.priorityRing(task.priority, dark),
                                         shape = CircleShape,
                                     )
                                     .clickable { onToggleDone() },
-                            )
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (done) Icon(Icons.Filled.Check, null, Modifier.size(11.dp), tint = Color.White)
+                            }
                         }
                     }
                     Spacer(Modifier.width(8.dp))
@@ -501,7 +500,8 @@ private fun PlanQuadrantTaskCard(
                         fontSize = 13.5.sp,
                         lineHeight = 19.sp,
                         fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        textDecoration = if (done) TextDecoration.LineThrough else null,
+                        color = if (done) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
@@ -519,7 +519,7 @@ private fun PlanQuadrantTaskCard(
                                 onDismissRequest = { moveMenuOpen = false },
                             ) {
                                 otherQuadrants.forEach { target ->
-                                    DesktopMenuItem("移至${target.shortTitle}", color = Pal.priority(target.priorityValue)) {
+                                    DesktopMenuItem("移至${Pal.priorityFullLabel(target.priorityValue)}", color = Pal.priority(target.priorityValue)) {
                                         moveMenuOpen = false
                                         onMoveQuadrant(target)
                                     }
@@ -537,24 +537,23 @@ private fun PlanQuadrantTaskCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(start = 26.dp),
                 ) {
-                    if (project != null) {
+                    if (subProgress != null && subProgress.second > 0) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(Pal.radiusCapsule))
-                                .background(Pal.paint(Color(project.color.toInt()), dark).copy(alpha = if (dark) 0.22f else 0.13f))
-                                .clickable { onOpenProject(project._id) }
+                                .background(Candy.soft(DomainKind.TASK, dark))
+                                .clickable { onOpenProjectTask(task._id) }
                                 .padding(horizontal = 7.dp, vertical = 1.dp),
                         ) {
-                            Box(Modifier.size(6.dp).clip(CircleShape).background(Pal.paint(Color(project.color.toInt()), dark)))
+                            Box(Modifier.size(6.dp).clip(CircleShape).background(Candy.main(DomainKind.TASK)))
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                project.title,
+                                "项目 · ${subProgress.first}/${subProgress.second}",
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = Pal.paint(Color(project.color.toInt()), dark),
+                                color = Candy.ink(DomainKind.TASK, dark),
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -563,14 +562,6 @@ private fun PlanQuadrantTaskCard(
                             dueLabel,
                             fontSize = 11.5.sp,
                             color = MaterialTheme.colorScheme.outline,
-                            maxLines = 1,
-                        )
-                    }
-                    if (subProgress != null && subProgress.second > 0) {
-                        Text(
-                            "子任务 ${subProgress.first}/${subProgress.second}",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.primary,
                             maxLines = 1,
                         )
                     }
@@ -591,13 +582,13 @@ private fun PlanQuadrantTaskCard(
 
         DesktopContextMenu(expanded = contextMenuOpen, offset = menuOffset, onDismissRequest = { contextMenuOpen = false }) {
             otherQuadrants.forEach { target ->
-                DesktopMenuItem("移至${target.shortTitle}", color = Pal.priority(target.priorityValue)) {
+                DesktopMenuItem("移至${Pal.priorityFullLabel(target.priorityValue)}", color = Pal.priority(target.priorityValue)) {
                     contextMenuOpen = false
                     onMoveQuadrant(target)
                 }
             }
             DesktopMenuDivider()
-            DesktopMenuItem("标记为已完成", Icons.Filled.Check) { contextMenuOpen = false; onToggleDone() }
+            DesktopMenuItem(if (done) "标记为未完成" else "标记为已完成", Icons.Filled.Check) { contextMenuOpen = false; onToggleDone() }
             DesktopMenuItem("编辑待办", Icons.Filled.Edit) { contextMenuOpen = false; onEdit() }
             DesktopMenuItem("改期到明天 09:00", Icons.Filled.DateRange) { contextMenuOpen = false; onRescheduleTomorrow() }
             DesktopMenuItem("退回想法", IcIdea) { contextMenuOpen = false; onReturnToIdea() }

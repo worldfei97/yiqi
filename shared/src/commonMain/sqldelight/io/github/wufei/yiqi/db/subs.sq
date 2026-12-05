@@ -1,8 +1,10 @@
 CREATE TABLE subs (
   _id INTEGER PRIMARY KEY AUTOINCREMENT,
   task INTEGER NOT NULL,
+  parent_id INTEGER,
   title TEXT NOT NULL,
   done INTEGER NOT NULL DEFAULT 0,
+  priority INTEGER NOT NULL DEFAULT 0,
   sort INTEGER NOT NULL DEFAULT 0,
   deleted INTEGER NOT NULL DEFAULT 0,
   uuid TEXT,
@@ -10,12 +12,16 @@ CREATE TABLE subs (
 );
 
 CREATE UNIQUE INDEX sync_uuid_subs ON subs(uuid) WHERE uuid IS NOT NULL;
+CREATE INDEX subs_parent ON subs(parent_id) WHERE parent_id IS NOT NULL;
 
 insertSub:
 INSERT INTO subs (task, title, done, sort) VALUES (?, ?, ?, ?);
 
 insertSubFull:
 INSERT INTO subs (task, title, done, sort, deleted, uuid, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?);
+
+insertSubTree:
+INSERT INTO subs (task, parent_id, title, done, priority, sort, deleted, uuid, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 deleteForTask:
 DELETE FROM subs WHERE task = ?;
@@ -41,11 +47,23 @@ UPDATE subs SET title = ?, updated_at = ? WHERE _id = ?;
 updateSubSort:
 UPDATE subs SET sort = ?, updated_at = ? WHERE _id = ?;
 
+updateSubPriority:
+UPDATE subs SET priority = ?, updated_at = ? WHERE _id = ?;
+
+updateSubFull:
+UPDATE subs SET parent_id = ?, title = ?, done = ?, priority = ?, sort = ?, updated_at = ? WHERE _id = ?;
+
 selectSubById:
 SELECT * FROM subs WHERE _id = ?;
 
 selectMaxSortForTask:
 SELECT MAX(sort) FROM subs WHERE task = ? AND deleted = 0;
+
+selectMaxSortForRoot:
+SELECT MAX(sort) FROM subs WHERE task = ? AND parent_id IS NULL AND deleted = 0;
+
+selectMaxSortForParent:
+SELECT MAX(sort) FROM subs WHERE task = ? AND parent_id = ? AND deleted = 0;
 
 countOrphans:
 SELECT COUNT(*) FROM subs s LEFT JOIN tasks t ON t._id = s.task WHERE t._id IS NULL;

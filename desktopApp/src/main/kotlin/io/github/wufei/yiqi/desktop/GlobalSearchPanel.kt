@@ -57,7 +57,6 @@ import androidx.compose.ui.window.Dialog
 import io.github.wufei.yiqi.db.Habits
 import io.github.wufei.yiqi.db.Ideas
 import io.github.wufei.yiqi.db.Notes
-import io.github.wufei.yiqi.db.Projects
 import io.github.wufei.yiqi.db.Tasks
 import io.github.wufei.yiqi.notes.Markdown
 import io.github.wufei.yiqi.notes.NoteUtils
@@ -66,7 +65,6 @@ import kotlinx.coroutines.delay
 private sealed interface SearchRow {
     data class Header(val title: String, val count: Int) : SearchRow
     data class TaskRow(val task: Tasks) : SearchRow
-    data class ProjectRow(val project: Projects) : SearchRow
     data class IdeaRow(val idea: Ideas) : SearchRow
     data class HabitRow(val habit: Habits) : SearchRow
     data class NoteRow(val note: Notes) : SearchRow
@@ -75,7 +73,6 @@ private sealed interface SearchRow {
 private fun SearchRow.key(): String? = when (this) {
     is SearchRow.Header -> null
     is SearchRow.TaskRow -> "t-${task._id}"
-    is SearchRow.ProjectRow -> "p-${project._id}"
     is SearchRow.IdeaRow -> "i-${idea._id}"
     is SearchRow.HabitRow -> "h-${habit._id}"
     is SearchRow.NoteRow -> "n-${note._id}"
@@ -109,22 +106,32 @@ fun DesktopGlobalSearchDialog(
         if (q.isEmpty()) NoteUtils.GlobalSearchResult()
         else NoteUtils.searchAcrossDomains(db, q, limitPerGroup = 20)
     }
+    val subCountsByTask = remember(q) {
+        if (q.isEmpty()) emptyMap()
+        else db.yiqi.subsQueries.selectAllSubs().executeAsList()
+            .filter { it.deleted == 0L }
+            .groupBy { it.task }
+            .mapValues { (_, list) -> list.count { it.done != 0L } to list.size }
+    }
+    val projectTasks = remember(result, subCountsByTask) {
+        result.tasks.filter { (subCountsByTask[it._id]?.second ?: 0) > 0 }
+    }
     val showIdeas = domainFilter == 0 || domainFilter == 1
     val showTasks = domainFilter == 0 || domainFilter == 2
     val showProjects = domainFilter == 0 || domainFilter == 5
     val showHabits = domainFilter == 0 || domainFilter == 3
     val showNotes = domainFilter == 0 || domainFilter == 4
 
-    val rows = remember(q, domainFilter, result) {
+    val rows = remember(q, domainFilter, result, projectTasks) {
         buildList {
             if (q.isEmpty()) return@buildList
             if (showTasks && result.tasks.isNotEmpty()) {
                 add(SearchRow.Header("待办", result.tasks.size))
                 result.tasks.forEach { add(SearchRow.TaskRow(it)) }
             }
-            if (showProjects && result.projects.isNotEmpty()) {
-                add(SearchRow.Header("项目", result.projects.size))
-                result.projects.forEach { add(SearchRow.ProjectRow(it)) }
+            if (showProjects && projectTasks.isNotEmpty()) {
+                add(SearchRow.Header("项目", projectTasks.size))
+                projectTasks.forEach { add(SearchRow.TaskRow(it)) }
             }
             if (showIdeas && result.ideas.isNotEmpty()) {
                 add(SearchRow.Header("想法", result.ideas.size))
@@ -227,7 +234,7 @@ fun DesktopGlobalSearchDialog(
                         0 to "全部",
                         1 to "想法${if (q.isNotEmpty()) " (${result.ideas.size})" else ""}",
                         2 to "待办${if (q.isNotEmpty()) " (${result.tasks.size})" else ""}",
-                        5 to "项目${if (q.isNotEmpty()) " (${result.projects.size})" else ""}",
+                        5 to "项目${if (q.isNotEmpty()) " (${projectTasks.size})" else ""}",
                         3 to "习惯${if (q.isNotEmpty()) " (${result.habits.size})" else ""}",
                         4 to "记事${if (q.isNotEmpty()) " (${result.notes.size})" else ""}",
                     ).forEach { (idx, label) ->
@@ -281,37 +288,31 @@ fun DesktopGlobalSearchDialog(
                                     )
                                     is SearchRow.TaskRow -> {
                                         val t = row.task
+                                        val subProg = subCountsByTask[t._id]
                                         SearchResultRow(
                                             selected = selectedKey == row.key(),
-                                            onClick = { activate(row.key()) },
+                                            onClick = {
+                                                if (domainFilter == 5 && subProg != null && subProg.second > 0) {
+                                                    onClose()
+                                                    onOpenProject(t._id)
+                                                } else {
+                                                    activate(row.key())
+                                                }
+                                            },
                                         ) {
                                             Box(Modifier.size(8.dp).background(Pal.priority(t.priority), CircleShape))
                                             Spacer(Modifier.width(10.dp))
                                             Text(t.title, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            if (subProg != null && subProg.second > 0) {
+                                                Text(
+                                                    "项目 · ${subProg.first}/${subProg.second}",
+                                                    fontSize = 11.sp,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.padding(end = 8.dp),
+                                                )
+                                            }
                                             if (t.due != null) {
                                                 Text(dateHead(t.due!!), fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
-                                            }
-                                        }
-                                    }
-                                    is SearchRow.ProjectRow -> {
-                                        val p = row.project
-                                        SearchResultRow(
-                                            selected = selectedKey == row.key(),
-                                            onClick = { activate(row.key()) },
-                                        ) {
-                                            Icon(listIcon(p.icon), null, Modifier.size(16.dp), tint = Pal.paint(Color(p.color.toInt()), dark))
-                                            Spacer(Modifier.width(10.dp))
-                                            Text(p.title, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            if (p.description.isNotBlank()) {
-                                                Text(
-                                                    p.description.take(18),
-                                                    fontSize = 11.sp,
-                                                    color = MaterialTheme.colorScheme.outline,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            } else {
-                                                Text("项目", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
                                             }
                                         }
                                     }

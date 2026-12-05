@@ -6,12 +6,12 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -34,14 +34,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DatePicker
@@ -53,13 +50,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
@@ -67,7 +61,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -78,10 +71,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -95,17 +86,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import io.github.wufei.yiqi.core.ProjectActions
-import io.github.wufei.yiqi.core.ProjectMath
-import io.github.wufei.yiqi.core.QuickAdd
-import io.github.wufei.yiqi.db.Projects
+import io.github.wufei.yiqi.core.TaskGrouper
 import io.github.wufei.yiqi.db.Subs
 import io.github.wufei.yiqi.db.Tasks
-import kotlinx.coroutines.delay
 import kotlinx.datetime.DatePeriod
-import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.atTime
 import kotlinx.datetime.number
@@ -116,767 +101,400 @@ import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 
 /**
- * 项目视图（待办域内的一级结构化视图，不新增顶层域）：
- * - [listKey] = "projects"：项目总览（进行中 / 已完成 / 已归档 双列自适应卡片）；
- * - [listKey] = "project:<id>"：单项目三层树形大纲（项目卡 → 过滤条 → 快添条 → 主任务折叠子任务树）。
- * 待排期主任务（due = NULL）只出现在这里；已排期主任务同时出现在「今天 / 最近 7 天 / 计划 / 日历」并触发强提醒。
+ * 项目视图：任何拥有 ≥ 1 条子任务的待办自动成为项目待办（支持任意层级子任务树与子任务高/中/低优先级）。
+ * 顶部支持在「列表 / 三象图 / 连接图」三种展示方式间切换。
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProjectsPane(
     dark: Boolean,
-    listKey: String,
     version: Long,
-    onOpenOverview: () -> Unit,
-    onOpenProject: (Long) -> Unit,
-    onEditTask: (Long, Long?, Long?) -> Unit,
+    searchQuery: String,
+    onSearchChange: (String) -> Unit,
+    searchFocus: FocusRequester,
+    focusedTaskId: Long?,
+    onFocusTaskChange: (Long?) -> Unit,
+    onEditTask: (taskId: Long, prefillDue: Long?, prefillPriority: Long?, focusSubtask: Boolean) -> Unit,
     onModalStateChange: (Boolean) -> Unit = {},
 ) {
-    val projectId = listKey.removePrefix("project:").toLongOrNull()
-    if (listKey.startsWith("project:") && projectId != null) {
-        ProjectDetailPane(dark, projectId, version, onOpenOverview, onEditTask, onModalStateChange)
-    } else {
-        ProjectsOverviewPane(dark, version, onOpenProject, onModalStateChange)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 项目总览
-// ---------------------------------------------------------------------------
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ProjectsOverviewPane(
-    dark: Boolean,
-    version: Long,
-    onOpenProject: (Long) -> Unit,
-    onModalStateChange: (Boolean) -> Unit,
-) {
     val db = DesktopApp.db
-    val projects = remember(version) {
-        db.yiqi.projectsQueries.selectAliveProjects().executeAsList()
+    val allTasks = remember(version) {
+        db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L }
     }
-    val tasksByProject = remember(version) {
-        db.yiqi.tasksQueries.selectAllTasks().executeAsList()
-            .filter { it.deleted == 0L && it.project_id != null }
-            .groupBy { it.project_id!! }
-    }
-    val subsByTask = remember(version) {
-        db.yiqi.subsQueries.selectAllSubs().executeAsList()
-            .filter { it.deleted == 0L }
-            .groupBy { it.task }
+    val allSubs = remember(version) {
+        db.yiqi.subsQueries.selectAllSubs().executeAsList().filter { it.deleted == 0L }
     }
 
-    var statusFilter by remember { mutableIntStateOf(0) } // 0 进行中 1 已完成 2 已归档
-    var editingProject by remember { mutableStateOf<Projects?>(null) }
-    var creatingProject by remember { mutableStateOf(false) }
-    var deletingProject by remember { mutableStateOf<Projects?>(null) }
-    val listState = rememberLazyListState()
+    var viewMode by remember { mutableStateOf(ProjectViewMode.LIST) }
+    var quadrantMode by remember { mutableStateOf(ProjectQuadrantMode.BY_PROJECT) }
+    var statusFilter by remember { mutableStateOf(ProjectStatusFilter.ACTIVE) }
+    var expandedIds by remember { mutableStateOf(setOf<Long>()) }
+    var collapsedSubIds by remember { mutableStateOf(setOf<Long>()) }
+    var graphCollapsedIds by remember { mutableStateOf<Set<String>?>(null) }
+    var deletingTask by remember { mutableStateOf<Tasks?>(null) }
+    var deletingSub by remember { mutableStateOf<Pair<Subs, Int>?>(null) }
 
-    val localModalOpen = editingProject != null || creatingProject || deletingProject != null
-    LaunchedEffect(localModalOpen) { onModalStateChange(localModalOpen) }
-    DisposableEffect(Unit) { onDispose { onModalStateChange(false) } }
+    val nowMs = System.currentTimeMillis()
+    val allItems = remember(allTasks, allSubs, version) {
+        ProjectTaskModel.collect(allTasks, allSubs, desktopZone, nowMs)
+    }
+    val visibleItems = remember(allItems, statusFilter, searchQuery, version) {
+        ProjectTaskModel.filter(allItems, statusFilter, searchQuery, desktopZone, System.currentTimeMillis())
+    }
+    val activeCount = remember(allItems) { allItems.count { it.task.done == 0L } }
 
-    val byStatus = listOf(
-        ProjectMath.ProjectStatus.ACTIVE,
-        ProjectMath.ProjectStatus.COMPLETED,
-        ProjectMath.ProjectStatus.ARCHIVED,
-    )
-    val visibleSummaries = remember(projects, tasksByProject, subsByTask, statusFilter, version) {
-        ProjectMath.sortProjects(projects.filter { it.status == byStatus[statusFilter] }).map { p ->
-            ProjectMath.summarizeProject(
-                p,
-                tasksByProject[p._id].orEmpty(),
-                subsByTask,
-                desktopZone,
-                System.currentTimeMillis(),
-            )
+    // 连接图默认展开前 6 个进行中项目（且子任务节点默认展开）
+    val effectiveGraphCollapsed = remember(graphCollapsedIds, visibleItems) {
+        graphCollapsedIds ?: run {
+            val defaultExpanded = visibleItems.filter { it.task.done == 0L }.take(6).map { it.task._id }.toSet()
+            visibleItems.filter { it.task._id !in defaultExpanded }.map { "p-${it.task._id}" }.toSet()
         }
     }
-    val statusCounts = remember(projects) {
-        listOf(
-            projects.count { it.status == ProjectMath.ProjectStatus.ACTIVE },
-            projects.count { it.status == ProjectMath.ProjectStatus.COMPLETED },
-            projects.count { it.status == ProjectMath.ProjectStatus.ARCHIVED },
+
+    LaunchedEffect(focusedTaskId) {
+        if (focusedTaskId != null) {
+            expandedIds = expandedIds + focusedTaskId
+            graphCollapsedIds = effectiveGraphCollapsed - "p-$focusedTaskId"
+        }
+    }
+
+    LaunchedEffect(deletingTask, deletingSub) {
+        onModalStateChange(deletingTask != null || deletingSub != null)
+    }
+    DisposableEffect(Unit) { onDispose { onModalStateChange(false) } }
+
+    fun toggleTaskDone(item: ProjectTaskItem) {
+        val now = System.currentTimeMillis()
+        val markDone = item.task.done == 0L
+        ProjectActions.setMainTaskDone(db, item.task._id, markDone, now)
+        if (markDone) {
+            DesktopPetController.onYiqiGoalCompleted(item.task.title)
+        }
+        DesktopApp.bump()
+    }
+
+    fun updateTaskPriority(item: ProjectTaskItem, priority: Long) {
+        val t = item.task
+        val now = System.currentTimeMillis()
+        db.yiqi.tasksQueries.updateOneOff(
+            t.title,
+            t.note,
+            Pal.normalizePriority(priority),
+            t.due,
+            t.end?.takeIf { it > 0L },
+            t.list_id,
+            now,
+            t._id,
         )
+        DesktopApp.bump()
+    }
+
+    fun requestDeleteSub(sub: Subs) {
+        val descCount = ProjectActions.countSubtaskDescendants(db, sub._id)
+        if (descCount > 0) {
+            deletingSub = sub to descCount
+        } else {
+            ProjectActions.softDeleteSubtaskCascade(db, sub._id, System.currentTimeMillis())
+            DesktopApp.bump()
+        }
     }
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        Column(Modifier.widthIn(max = 1180.dp).fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp)) {
+        Column(
+            Modifier
+                .widthIn(max = if (viewMode == ProjectViewMode.LIST) 1180.dp else 1560.dp)
+                .fillMaxSize()
+                .padding(horizontal = 24.dp, vertical = 20.dp),
+        ) {
+            // 顶部标题栏 + 三视图切换 + 搜索 + 新建项目待办
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text("项目", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.width(16.dp))
-                SingleChoiceSegmentedButtonRow(Modifier.width(300.dp)) {
-                    listOf("进行中", "已完成", "已归档").forEachIndexed { idx, label ->
+                Spacer(Modifier.width(14.dp))
+                SingleChoiceSegmentedButtonRow(Modifier.width(234.dp)) {
+                    listOf(
+                        ProjectViewMode.LIST to "列表",
+                        ProjectViewMode.QUADRANTS to "三象图",
+                        ProjectViewMode.GRAPH to "连接图",
+                    ).forEachIndexed { idx, (mode, label) ->
                         SegmentedButton(
-                            selected = statusFilter == idx,
-                            onClick = { statusFilter = idx },
+                            selected = viewMode == mode,
+                            onClick = { viewMode = mode },
                             icon = {},
                             shape = SegmentedButtonDefaults.itemShape(idx, 3),
-                        ) {
-                            Text(
-                                if (statusCounts[idx] > 0) "$label ${statusCounts[idx]}" else label,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
+                        ) { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
                     }
                 }
                 Spacer(Modifier.weight(1f))
+                DesktopSearchBox(
+                    value = searchQuery,
+                    onValueChange = onSearchChange,
+                    placeholder = "搜索项目与子任务 (Ctrl+F)",
+                    focusRequester = searchFocus,
+                    modifier = Modifier.width(230.dp),
+                )
+                Spacer(Modifier.width(8.dp))
                 Button(
-                    onClick = { creatingProject = true },
+                    onClick = { onEditTask(-1L, null, null, true) },
                     shape = RoundedCornerShape(Pal.radiusCapsule),
                 ) {
                     Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("新建项目")
+                    Text("新建项目待办")
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                if (visibleSummaries.isEmpty()) {
-                    EmptyMascotState(
-                        text = when (statusFilter) {
-                            0 -> "还没有进行中的项目"
-                            1 -> "还没有已完成的项目"
-                            else -> "还没有归档的项目"
-                        },
-                        kind = DomainKind.TASK,
-                        hint = "项目用来承载大目标：主任务定日期，子任务做拆解",
-                    )
-                } else {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize().padding(end = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        items(visibleSummaries.size, key = { "pj-${visibleSummaries[it].project._id}" }) { i ->
-                            ProjectCard(
-                                dark = dark,
-                                summary = visibleSummaries[i],
-                                onClick = { onOpenProject(visibleSummaries[i].project._id) },
-                                onEdit = { editingProject = visibleSummaries[i].project },
-                                onDelete = { deletingProject = visibleSummaries[i].project },
-                            )
-                        }
-                    }
-                    DesktopVerticalScrollbar(listState)
-                }
-            }
-        }
-    }
-
-    if (creatingProject || editingProject != null) {
-        ProjectEditorDialog(
-            initial = editingProject,
-            onDismiss = {
-                creatingProject = false
-                editingProject = null
-            },
-            onConfirm = { title, description, color, icon, targetDate, pin ->
-                val now = System.currentTimeMillis()
-                val project = editingProject
-                if (project == null) {
-                    ProjectActions.createProject(
-                        db = db,
-                        title = title,
-                        description = description,
-                        color = color,
-                        icon = icon,
-                        targetDate = targetDate,
-                        pin = pin,
-                        nowMillis = now,
-                    )
-                } else {
-                    ProjectActions.updateProject(db, project._id, title, description, color, icon, targetDate, now)
-                    if ((pin != 0L) != (project.pin != 0L)) {
-                        ProjectActions.setProjectPin(db, project._id, pin, now)
-                    }
-                }
-                DesktopApp.bump()
-                creatingProject = false
-                editingProject = null
-            },
-        )
-    }
-
-    deletingProject?.let { project ->
-        DeleteProjectDialog(
-            project = project,
-            onDismiss = { deletingProject = null },
-            onConfirm = { deleteTasks ->
-                ProjectActions.deleteProject(db, project._id, deleteTasks, System.currentTimeMillis())
-                DesktopApp.bump()
-                deletingProject = null
-            },
-        )
-    }
-}
-
-@Composable
-private fun ProjectCard(
-    dark: Boolean,
-    summary: ProjectMath.ProjectSummary,
-    onClick: () -> Unit,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    val db = DesktopApp.db
-    val project = summary.project
-    val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
-    var menuOpen by remember { mutableStateOf(false) }
-    var menuOffset by remember { mutableStateOf(DpOffset.Zero) }
-    val density = LocalDensity.current
-    val color = Pal.paint(Color(project.color.toInt()), dark)
-
-    Box(Modifier.fillMaxWidth()) {
-        Surface(
-            modifier = Modifier.fillMaxWidth()
-                .hoverable(interaction)
-                .pointerInput(project._id) {
-                    awaitPointerEventScope {
-                        while (true) {
-                            val ev = awaitPointerEvent()
-                            if (ev.type == PointerEventType.Press && ev.buttons.isSecondaryPressed) {
-                                val pos = ev.changes.firstOrNull()?.position
-                                if (pos != null) {
-                                    menuOffset = with(density) { DpOffset(pos.x.toDp(), pos.y.toDp() - 200.dp) }
-                                }
-                                menuOpen = true
-                            }
-                        }
-                    }
-                },
-            shape = RoundedCornerShape(Pal.radiusCard),
-            color = if (hovered) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surface,
-            border = if (hovered) {
-                BorderStroke(1.dp, color.copy(alpha = 0.55f))
-            } else {
-                Pal.softCardBorder(MaterialTheme.colorScheme)
-            },
-        ) {
-            Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Box(
-                        Modifier.size(34.dp).clip(RoundedCornerShape(11.dp)).background(color.copy(alpha = if (dark) 0.28f else 0.16f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(listIcon(project.icon), null, Modifier.size(18.dp), tint = color)
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                project.title,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (project.pin != 0L) {
-                                Spacer(Modifier.width(6.dp))
-                                Icon(IcPushPin, "置顶", Modifier.size(13.dp), tint = MaterialTheme.colorScheme.outline)
-                            }
-                        }
-                        if (project.description.isNotBlank()) {
-                            Text(
-                                project.description,
-                                fontSize = 11.5.sp,
-                                color = MaterialTheme.colorScheme.outline,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = 2.dp),
-                            )
-                        }
-                    }
-                    if (hovered || menuOpen) {
-                        IconButton(
-                            onClick = { menuOffset = DpOffset(180.dp, 0.dp); menuOpen = true },
-                            modifier = Modifier.size(24.dp),
-                        ) {
-                            Icon(Icons.Filled.MoreVert, "项目菜单", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(10.dp))
-                // 进度条（ProjectMath 加权口径）
-                Box(
-                    Modifier.fillMaxWidth().height(8.dp)
-                        .clip(RoundedCornerShape(Pal.radiusCapsule))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                ) {
-                    Box(
-                        Modifier.fillMaxWidth(summary.progress.coerceIn(0f, 1f)).fillMaxHeight()
-                            .clip(RoundedCornerShape(Pal.radiusCapsule))
-                            .background(color),
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        "主任务 ${summary.doneTasks}/${summary.totalTasks}",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        "子任务 ${summary.doneSubs}/${summary.totalSubs}",
-                        fontSize = 11.5.sp,
-                        color = MaterialTheme.colorScheme.outline,
-                    )
-                    if (summary.overdueCount > 0) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(7.dp).clip(CircleShape).background(Pal.danger))
-                            Spacer(Modifier.width(3.dp))
-                            Text("逾期 ${summary.overdueCount}", fontSize = 11.5.sp, color = Pal.danger)
-                        }
-                    }
-                    if (summary.unscheduledCount > 0) {
-                        Text("待排期 ${summary.unscheduledCount}", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.outline)
-                    }
-                    Spacer(Modifier.weight(1f))
-                    project.target_date?.let { ymd ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.DateRange, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.outline)
-                            Spacer(Modifier.width(3.dp))
-                            Text("目标 ${ymdLabel(ymd)}", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
-                        }
-                    }
-                }
-            }
-        }
-        DesktopContextMenu(expanded = menuOpen, offset = menuOffset, onDismissRequest = { menuOpen = false }) {
-            DesktopMenuItem("编辑项目", Icons.Filled.Edit) { menuOpen = false; onEdit() }
-            DesktopMenuItem(
-                if (project.pin == 0L) "置顶" else "取消置顶",
-                IcPushPin,
-            ) {
-                menuOpen = false
-                ProjectActions.setProjectPin(db, project._id, if (project.pin == 0L) 1L else 0L, System.currentTimeMillis())
-                DesktopApp.bump()
-            }
-            when (project.status) {
-                ProjectMath.ProjectStatus.ACTIVE -> {
-                    DesktopMenuItem("标记完成", Icons.Filled.Check) {
-                        menuOpen = false
-                        ProjectActions.setProjectStatus(db, project._id, ProjectMath.ProjectStatus.COMPLETED, System.currentTimeMillis())
-                        DesktopApp.bump()
-                    }
-                    DesktopMenuItem("归档", Icons.Filled.DateRange) {
-                        menuOpen = false
-                        ProjectActions.setProjectStatus(db, project._id, ProjectMath.ProjectStatus.ARCHIVED, System.currentTimeMillis())
-                        DesktopApp.bump()
-                    }
-                }
-                ProjectMath.ProjectStatus.COMPLETED -> DesktopMenuItem("重新打开", Icons.Filled.Refresh) {
-                    menuOpen = false
-                    ProjectActions.setProjectStatus(db, project._id, ProjectMath.ProjectStatus.ACTIVE, System.currentTimeMillis())
-                    DesktopApp.bump()
-                }
-                else -> DesktopMenuItem("恢复进行中", Icons.Filled.Refresh) {
-                    menuOpen = false
-                    ProjectActions.setProjectStatus(db, project._id, ProjectMath.ProjectStatus.ACTIVE, System.currentTimeMillis())
-                    DesktopApp.bump()
-                }
-            }
-            DesktopMenuDivider()
-            DesktopMenuItem("删除项目", Icons.Filled.Delete, color = Pal.danger) { menuOpen = false; onDelete() }
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 单项目树形大纲
-// ---------------------------------------------------------------------------
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ProjectDetailPane(
-    dark: Boolean,
-    projectId: Long,
-    version: Long,
-    onOpenOverview: () -> Unit,
-    onEditTask: (Long, Long?, Long?) -> Unit,
-    onModalStateChange: (Boolean) -> Unit,
-) {
-    val db = DesktopApp.db
-    val project = remember(version, projectId) {
-        db.yiqi.projectsQueries.selectProjectById(projectId).executeAsOneOrNull()
-    }
-    val tasks = remember(version, projectId) {
-        db.yiqi.tasksQueries.selectTasksByProject(projectId).executeAsList()
-    }
-    val subsByTask = remember(version, projectId) {
-        db.yiqi.subsQueries.selectAllSubs().executeAsList()
-            .filter { it.deleted == 0L }
-            .groupBy { it.task }
-    }
-    val summary = remember(project, tasks, subsByTask, version) {
-        project?.let {
-            ProjectMath.summarizeProject(it, tasks, subsByTask, desktopZone, System.currentTimeMillis())
-        }
-    }
-
-    var taskFilter by remember { mutableStateOf(ProjectMath.TaskFilter.ACTIVE) }
-    var expandedIds by remember { mutableStateOf(setOf<Long>()) }
-    var quickText by remember { mutableStateOf("") }
-    var editingProject by remember { mutableStateOf(false) }
-    var deletingProject by remember { mutableStateOf(false) }
-    var deletingTask by remember { mutableStateOf<Tasks?>(null) }
-    val listState = rememberLazyListState()
-
-    val localModalOpen = editingProject || deletingProject || deletingTask != null
-    LaunchedEffect(localModalOpen) { onModalStateChange(localModalOpen) }
-    LaunchedEffect(projectId) { expandedIds = emptySet() }
-    DisposableEffect(Unit) { onDispose { onModalStateChange(false) } }
-
-    if (project == null || summary == null) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-            Column(Modifier.padding(24.dp)) {
-                TextButton(onClick = onOpenOverview) { Text("← 返回项目总览") }
-                Spacer(Modifier.height(12.dp))
-                EmptyMascotState("项目不存在或已被删除", kind = DomainKind.TASK)
-            }
-        }
-        return
-    }
-
-    val color = Pal.paint(Color(project.color.toInt()), dark)
-    val visibleTasks = summary.tasks.filter { s ->
-        when (taskFilter) {
-            ProjectMath.TaskFilter.ALL -> true
-            ProjectMath.TaskFilter.ACTIVE -> s.task.done == 0L
-            ProjectMath.TaskFilter.UNSCHEDULED -> s.task.done == 0L && !s.scheduled
-            ProjectMath.TaskFilter.SCHEDULED -> s.scheduled
-            ProjectMath.TaskFilter.DONE -> s.task.done != 0L
-        }
-    }
-
-    fun submitQuickTask() {
-        val raw = quickText.trim()
-        if (raw.isEmpty()) return
-        val now = System.currentTimeMillis()
-        val parsed = QuickAdd.parse(raw, now, desktopZone)
-        val title = parsed.title.trim().ifBlank { raw }
-        val due = parsed.due.takeIf { it > 0L }
-        val end = if (due != null) parsed.end.takeIf { it > due } else null
-        ProjectActions.addMainTask(
-            db = db,
-            projectId = projectId,
-            title = title,
-            note = "",
-            priority = parsed.priority.toLong(),
-            due = due,
-            end = end,
-            nowMillis = now,
-        )
-        quickText = ""
-        DesktopApp.bump()
-    }
-
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        Column(Modifier.widthIn(max = 1080.dp).fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp)) {
-            // 顶部项目卡：返回总览 + 标题区 + 编辑 / 状态 / 删除
-            Surface(
-                shape = RoundedCornerShape(Pal.radiusCard),
-                color = MaterialTheme.colorScheme.surface,
-                border = Pal.softCardBorder(MaterialTheme.colorScheme),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(16.dp)) {
-                    TextButton(onClick = onOpenOverview) {
-                        Icon(Icons.Filled.KeyboardArrowLeft, null, Modifier.size(16.dp))
-                        Text("总览")
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    Box(
-                        Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(color.copy(alpha = if (dark) 0.28f else 0.16f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(listIcon(project.icon), null, Modifier.size(20.dp), tint = color)
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(project.title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (project.pin != 0L) {
-                                Spacer(Modifier.width(6.dp))
-                                Icon(IcPushPin, "置顶", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.outline)
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            when (project.status) {
-                                ProjectMath.ProjectStatus.COMPLETED -> Text("已完成", fontSize = 11.sp, color = Candy.main(DomainKind.HABIT))
-                                ProjectMath.ProjectStatus.ARCHIVED -> Text("已归档", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
-                                else -> {}
-                            }
-                        }
-                        val statusLine = buildList {
-                            if (project.description.isNotBlank()) add(project.description)
-                            project.target_date?.let { add("目标 ${ymdLabel(it)}") }
-                        }.joinToString(" · ")
-                        if (statusLine.isNotBlank()) {
-                            Text(statusLine, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
-                        }
-                    }
-                    DesktopTooltip("编辑项目") {
-                        IconButton(onClick = { editingProject = true }, modifier = Modifier.size(30.dp)) {
-                            Icon(Icons.Filled.Edit, "编辑项目", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
-                        }
-                    }
-                    var statusMenu by remember { mutableStateOf(false) }
-                    Box {
-                        DesktopTooltip("项目状态") {
-                            IconButton(onClick = { statusMenu = true }, modifier = Modifier.size(30.dp)) {
-                                Icon(Icons.Filled.MoreVert, "项目状态", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
-                            }
-                        }
-                        DropdownMenu(expanded = statusMenu, onDismissRequest = { statusMenu = false }) {
-                            DropdownMenuItem(
-                                text = { Text(if (project.status == ProjectMath.ProjectStatus.ACTIVE) "标记完成" else "恢复进行中") },
-                                onClick = {
-                                    statusMenu = false
-                                    val next = if (project.status == ProjectMath.ProjectStatus.ACTIVE) ProjectMath.ProjectStatus.COMPLETED else ProjectMath.ProjectStatus.ACTIVE
-                                    ProjectActions.setProjectStatus(db, projectId, next, System.currentTimeMillis())
-                                    DesktopApp.bump()
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(if (project.status == ProjectMath.ProjectStatus.ARCHIVED) "取消归档" else "归档") },
-                                onClick = {
-                                    statusMenu = false
-                                    if (project.status == ProjectMath.ProjectStatus.ARCHIVED) {
-                                        ProjectActions.setProjectStatus(db, projectId, ProjectMath.ProjectStatus.ACTIVE, System.currentTimeMillis())
-                                    } else {
-                                        ProjectActions.setProjectStatus(db, projectId, ProjectMath.ProjectStatus.ARCHIVED, System.currentTimeMillis())
-                                    }
-                                    DesktopApp.bump()
-                                },
-                            )
-                        }
-                    }
-                    DesktopTooltip("删除项目") {
-                        IconButton(onClick = { deletingProject = true }, modifier = Modifier.size(30.dp)) {
-                            Icon(Icons.Filled.Delete, "删除项目", Modifier.size(16.dp), tint = Pal.danger)
-                        }
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
-            // 实时进度概览
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(color.copy(alpha = if (dark) 0.14f else 0.08f))
-                    .border(1.dp, color.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-            ) {
-                Box(
-                    Modifier.weight(1f).height(10.dp)
-                        .clip(RoundedCornerShape(Pal.radiusCapsule))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                ) {
-                    Box(
-                        Modifier.fillMaxWidth(summary.progress.coerceIn(0f, 1f)).fillMaxHeight()
-                            .clip(RoundedCornerShape(Pal.radiusCapsule))
-                            .background(color),
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    "主任务 ${summary.doneTasks}/${summary.totalTasks} · 子任务 ${summary.doneSubs}/${summary.totalSubs}",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                if (summary.overdueCount > 0) {
-                    Spacer(Modifier.width(8.dp))
-                    Text("逾期 ${summary.overdueCount}", fontSize = 12.sp, color = Pal.danger, fontWeight = FontWeight.Medium)
-                }
-                if (summary.unscheduledCount > 0) {
-                    Spacer(Modifier.width(8.dp))
-                    Text("待排期 ${summary.unscheduledCount}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
-            // 过滤条 + 全部展开/收起 + 主任务快添条
+            Spacer(Modifier.height(10.dp))
+            // 二级过滤条 + 视图模式副切换
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 listOf(
-                    ProjectMath.TaskFilter.ALL to "全部",
-                    ProjectMath.TaskFilter.ACTIVE to "未完成",
-                    ProjectMath.TaskFilter.UNSCHEDULED to "待排期",
-                    ProjectMath.TaskFilter.SCHEDULED to "已排期",
-                    ProjectMath.TaskFilter.DONE to "已完成",
+                    ProjectStatusFilter.ACTIVE to if (activeCount > 0) "进行中 $activeCount" else "进行中",
+                    ProjectStatusFilter.ALL to "全部",
+                    ProjectStatusFilter.DONE to "已完成",
                 ).forEach { (filter, label) ->
                     FilterPill(
                         label = label,
-                        selected = taskFilter == filter,
-                        accent = color,
+                        selected = statusFilter == filter,
+                        accent = Candy.main(DomainKind.TASK),
                         dark = dark,
-                        onClick = { taskFilter = filter },
+                        onClick = { statusFilter = filter },
                     )
                     Spacer(Modifier.width(6.dp))
                 }
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = {
-                    expandedIds = if (expandedIds.isEmpty()) {
-                        summary.tasks.filter { it.task.done == 0L }.map { it.task._id }.toSet()
-                    } else {
-                        emptySet()
-                    }
-                }) { Text(if (expandedIds.isEmpty()) "全部展开" else "全部收起") }
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(Pal.radiusCapsule))
-                    .background(Pal.cardColor(dark))
-                    .border(1.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.9f), RoundedCornerShape(Pal.radiusCapsule))
-                    .padding(start = 12.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
-            ) {
-                Icon(Icons.Filled.Add, null, Modifier.size(16.dp), tint = color)
-                Spacer(Modifier.width(8.dp))
-                BasicTextField(
-                    value = quickText,
-                    onValueChange = { quickText = it },
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface),
-                    cursorBrush = SolidColor(color),
-                    modifier = Modifier.weight(1f).height(36.dp).onPreviewKeyEvent { ev ->
-                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
-                            submitQuickTask()
-                            true
-                        } else false
-                    },
-                    decorationBox = { inner ->
-                        Box(contentAlignment = Alignment.CenterStart) {
-                            if (quickText.isEmpty()) {
-                                Text(
-                                    "添加主任务：回车待排期；带日期（如「周五 3 点」）自动排期",
-                                    fontSize = 12.5.sp,
-                                    color = MaterialTheme.colorScheme.outline,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            inner()
-                        }
-                    },
-                )
-                Box(
-                    Modifier.size(32.dp).clip(CircleShape).background(color)
-                        .clickable { submitQuickTask() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Filled.Check, "添加主任务", Modifier.size(17.dp), tint = Color.White)
-                }
-            }
 
-            Spacer(Modifier.height(12.dp))
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                if (visibleTasks.isEmpty()) {
-                    EmptyMascotState(
-                        text = when (taskFilter) {
-                            ProjectMath.TaskFilter.UNSCHEDULED -> "没有待排期的主任务"
-                            ProjectMath.TaskFilter.SCHEDULED -> "还没有排期的主任务"
-                            ProjectMath.TaskFilter.DONE -> "还没有已完成的主任务"
-                            else -> "这个项目还没有主任务"
-                        },
-                        kind = DomainKind.TASK,
-                        hint = "在上面输入框敲下第一个主任务吧",
-                    )
-                } else {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize().padding(end = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        items(visibleTasks.size, key = { "mt-${visibleTasks[it].task._id}" }) { i ->
-                            val s = visibleTasks[i]
-                            MainTaskCard(
-                                dark = dark,
-                                summary = s,
-                                projectColor = color,
-                                expanded = s.task._id in expandedIds,
-                                subs = subsByTask[s.task._id].orEmpty(),
-                                onToggleExpand = {
-                                    expandedIds = if (s.task._id in expandedIds) expandedIds - s.task._id else expandedIds + s.task._id
-                                },
-                                onEdit = { onEditTask(s.task._id, null, null) },
-                                onDelete = { deletingTask = s.task },
-                                onMove = { up ->
-                                    ProjectActions.moveMainTask(db, projectId, s.task._id, up, System.currentTimeMillis())
-                                    DesktopApp.bump()
-                                },
-                                onSchedule = { due ->
-                                    ProjectActions.scheduleMainTask(db, s.task._id, due, null, System.currentTimeMillis())
-                                    DesktopApp.bump()
-                                },
-                                onUnschedule = {
-                                    ProjectActions.unscheduleMainTask(db, s.task._id, System.currentTimeMillis())
-                                    DesktopApp.bump()
-                                },
-                                onToggleDone = { done ->
-                                    ProjectActions.setMainTaskDone(db, s.task._id, done, System.currentTimeMillis())
-                                    DesktopApp.bump()
-                                },
+                if (viewMode == ProjectViewMode.QUADRANTS) {
+                    Spacer(Modifier.width(10.dp))
+                    Box(Modifier.width(1.dp).height(16.dp).background(MaterialTheme.colorScheme.outlineVariant))
+                    Spacer(Modifier.width(10.dp))
+                    listOf(
+                        ProjectQuadrantMode.BY_PROJECT to "按项目优先级",
+                        ProjectQuadrantMode.BY_SUBTASK to "按子任务优先级",
+                    ).forEach { (mode, label) ->
+                        FilterPill(
+                            label = label,
+                            selected = quadrantMode == mode,
+                            accent = MaterialTheme.colorScheme.primary,
+                            dark = dark,
+                            onClick = { quadrantMode = mode },
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
+                }
+
+                if (focusedTaskId != null) {
+                    val focusedItem = allItems.firstOrNull { it.task._id == focusedTaskId }
+                    if (focusedItem != null) {
+                        Spacer(Modifier.width(8.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(Pal.radiusCapsule))
+                                .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f))
+                                .clickable { onFocusTaskChange(null) }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                "已定位：${focusedItem.task.title}  ✕",
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
-                    DesktopVerticalScrollbar(listState)
+                }
+
+                Spacer(Modifier.weight(1f))
+                if (viewMode == ProjectViewMode.LIST && visibleItems.isNotEmpty()) {
+                    TextButton(onClick = {
+                        expandedIds = if (expandedIds.isEmpty()) {
+                            visibleItems.map { it.task._id }.toSet()
+                        } else {
+                            emptySet()
+                        }
+                    }) { Text(if (expandedIds.isEmpty()) "全部展开" else "全部收起") }
                 }
             }
-        }
-    }
 
-    if (editingProject || deletingProject) {
-        if (editingProject) {
-            ProjectEditorDialog(
-                initial = project,
-                onDismiss = { editingProject = false },
-                onConfirm = { title, description, c, icon, targetDate, pin ->
-                    val now = System.currentTimeMillis()
-                    ProjectActions.updateProject(db, projectId, title, description, c, icon, targetDate, now)
-                    if ((pin != 0L) != (project.pin != 0L)) {
-                        ProjectActions.setProjectPin(db, projectId, pin, now)
+            Spacer(Modifier.height(10.dp))
+
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when (viewMode) {
+                    ProjectViewMode.LIST -> {
+                        if (visibleItems.isEmpty()) {
+                            EmptyMascotState(
+                                text = when {
+                                    searchQuery.isNotBlank() -> "没有匹配的项目待办"
+                                    statusFilter == ProjectStatusFilter.DONE -> "还没有已完成的项目待办"
+                                    else -> "还没有项目待办"
+                                },
+                                kind = DomainKind.TASK,
+                                hint = "给任意待办添加子任务后，会自动归入「项目」并支持多级拆解与优先级管理",
+                            )
+                        } else {
+                            val listState = rememberLazyListState()
+                            Box(Modifier.fillMaxSize()) {
+                                LazyColumn(
+                                    state = listState,
+                                    modifier = Modifier.fillMaxSize().padding(end = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    items(visibleItems.size, key = { "pt-${visibleItems[it].task._id}" }) { idx ->
+                                        val item = visibleItems[idx]
+                                        ProjectTaskListCard(
+                                            dark = dark,
+                                            item = item,
+                                            expanded = item.task._id in expandedIds,
+                                            collapsedSubIds = collapsedSubIds,
+                                            highlighted = focusedTaskId == item.task._id,
+                                            onToggleExpand = {
+                                                val id = item.task._id
+                                                expandedIds = if (id in expandedIds) expandedIds - id else expandedIds + id
+                                            },
+                                            onToggleSubCollapse = { subId ->
+                                                collapsedSubIds = if (subId in collapsedSubIds) {
+                                                    collapsedSubIds - subId
+                                                } else {
+                                                    collapsedSubIds + subId
+                                                }
+                                            },
+                                            onToggleDone = { toggleTaskDone(item) },
+                                            onEdit = { onEditTask(item.task._id, null, null, false) },
+                                            onChangePriority = { p -> updateTaskPriority(item, p) },
+                                            onFocusInGraph = {
+                                                onFocusTaskChange(item.task._id)
+                                                viewMode = ProjectViewMode.GRAPH
+                                            },
+                                            onSchedule = { due ->
+                                                ProjectActions.scheduleMainTask(db, item.task._id, due, null, System.currentTimeMillis())
+                                                DesktopApp.bump()
+                                            },
+                                            onDelete = { deletingTask = item.task },
+                                            onRequestDeleteSub = ::requestDeleteSub,
+                                        )
+                                    }
+                                }
+                                DesktopVerticalScrollbar(listState)
+                            }
+                        }
                     }
-                    DesktopApp.bump()
-                    editingProject = false
-                },
-            )
-        }
-        if (deletingProject) {
-            DeleteProjectDialog(
-                project = project,
-                onDismiss = { deletingProject = false },
-                onConfirm = { deleteTasks ->
-                    ProjectActions.deleteProject(db, projectId, deleteTasks, System.currentTimeMillis())
-                    DesktopApp.bump()
-                    deletingProject = false
-                    onOpenOverview()
-                },
-            )
+
+                    ProjectViewMode.QUADRANTS -> {
+                        if (quadrantMode == ProjectQuadrantMode.BY_PROJECT) {
+                            val buckets = remember(visibleItems) { ProjectTaskModel.bucketByPriority(visibleItems) }
+                            ProjectQuadrantsBoard(
+                                dark = dark,
+                                buckets = buckets,
+                                onCreateWithPriority = { prio -> onEditTask(-1L, null, prio, true) },
+                                onToggleDone = ::toggleTaskDone,
+                                onEdit = { id -> onEditTask(id, null, null, false) },
+                                onChangePriority = ::updateTaskPriority,
+                                onFocusInGraph = { id ->
+                                    onFocusTaskChange(id)
+                                    viewMode = ProjectViewMode.GRAPH
+                                },
+                                onDelete = { item -> deletingTask = item.task },
+                                onRequestDeleteSub = ::requestDeleteSub,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            val subBuckets = remember(visibleItems, focusedTaskId) {
+                                ProjectTaskModel.bucketSubtasksByPriority(visibleItems, focusedTaskId)
+                            }
+                            SubtaskQuadrantsBoard(
+                                dark = dark,
+                                buckets = subBuckets,
+                                onToggleSub = { sub ->
+                                    ProjectActions.toggleSubtaskCascade(db, sub._id, sub.done == 0L, System.currentTimeMillis())
+                                    DesktopApp.bump()
+                                },
+                                onChangeSubPriority = { sub, p ->
+                                    ProjectActions.setSubtaskPriority(db, sub._id, p, System.currentTimeMillis())
+                                    DesktopApp.bump()
+                                },
+                                onAddChildSub = { taskId, parentSubId, title ->
+                                    ProjectActions.addSubtask(db, taskId, title, System.currentTimeMillis(), parentId = parentSubId)
+                                    DesktopApp.bump()
+                                },
+                                onFocusTaskInGraph = { taskId ->
+                                    onFocusTaskChange(taskId)
+                                    viewMode = ProjectViewMode.GRAPH
+                                },
+                                onEditTask = { taskId -> onEditTask(taskId, null, null, false) },
+                                onDeleteSub = ::requestDeleteSub,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+
+                    ProjectViewMode.GRAPH -> {
+                        if (visibleItems.isEmpty()) {
+                            EmptyMascotState(
+                                text = "暂无可绘制连接图的项目待办",
+                                kind = DomainKind.TASK,
+                                hint = "给任意待办添加子任务后，即可在连接图中查看与交互",
+                            )
+                        } else {
+                            ProjectGraphCanvas(
+                                dark = dark,
+                                items = visibleItems,
+                                collapsedNodeIds = effectiveGraphCollapsed,
+                                focusedTaskId = focusedTaskId,
+                                onFocusTask = onFocusTaskChange,
+                                onToggleNodeCollapse = { nodeId ->
+                                    graphCollapsedIds = if (nodeId in effectiveGraphCollapsed) {
+                                        effectiveGraphCollapsed - nodeId
+                                    } else {
+                                        effectiveGraphCollapsed + nodeId
+                                    }
+                                },
+                                onExpandAll = {
+                                    graphCollapsedIds = emptySet()
+                                },
+                                onCollapseAll = {
+                                    graphCollapsedIds = visibleItems.map { "p-${it.task._id}" }.toSet()
+                                },
+                                onToggleTaskDone = ::toggleTaskDone,
+                                onEditTask = { id -> onEditTask(id, null, null, false) },
+                                onChangePriority = ::updateTaskPriority,
+                                onDeleteTask = { item -> deletingTask = item.task },
+                                onToggleSubDone = { sub ->
+                                    ProjectActions.toggleSubtaskCascade(db, sub._id, sub.done == 0L, System.currentTimeMillis())
+                                    DesktopApp.bump()
+                                },
+                                onChangeSubPriority = { sub, p ->
+                                    ProjectActions.setSubtaskPriority(db, sub._id, p, System.currentTimeMillis())
+                                    DesktopApp.bump()
+                                },
+                                onAddSubtask = { taskId, parentSubId, title ->
+                                    ProjectActions.addSubtask(
+                                        db = db,
+                                        taskId = taskId,
+                                        title = title,
+                                        nowMillis = System.currentTimeMillis(),
+                                        parentId = parentSubId,
+                                    )
+                                    DesktopApp.bump()
+                                },
+                                onDeleteSubtask = ::requestDeleteSub,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
     deletingTask?.let { task ->
         AlertDialog(
             onDismissRequest = { deletingTask = null },
-            title = { Text("删除主任务") },
-            text = { Text("将「${task.title}」移入回收站？其子任务一并保留在回收站中。") },
+            title = { Text("删除项目待办") },
+            text = { Text("将「${task.title}」移入回收站？其子任务一并保留，可在回收站恢复。") },
             confirmButton = {
                 TextButton(onClick = {
-                    ProjectActions.softDeleteMainTask(db, task._id, System.currentTimeMillis())
+                    val now = System.currentTimeMillis()
+                    db.yiqi.tasksQueries.softDeleteTask(now, now, task._id)
+                    if (focusedTaskId == task._id) onFocusTaskChange(null)
                     DesktopApp.bump()
                     deletingTask = null
                 }) { Text("删除", color = Pal.danger) }
@@ -884,28 +502,50 @@ private fun ProjectDetailPane(
             dismissButton = { TextButton(onClick = { deletingTask = null }) { Text("取消") } },
         )
     }
+
+    deletingSub?.let { (sub, descCount) ->
+        AlertDialog(
+            onDismissRequest = { deletingSub = null },
+            title = { Text("删除子任务") },
+            text = { Text("将「${sub.title}」及其 $descCount 条下级子任务一并删除？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    ProjectActions.softDeleteSubtaskCascade(db, sub._id, System.currentTimeMillis())
+                    DesktopApp.bump()
+                    deletingSub = null
+                }) { Text("删除", color = Pal.danger) }
+            },
+            dismissButton = { TextButton(onClick = { deletingSub = null }) { Text("取消") } },
+        )
+    }
 }
 
-/** 主任务卡：完成圆圈 + 标题 + 优先级 + 日期芯片 + 子任务计数 + 展开箭头 + 菜单；展开区为子任务树。 */
+// ---------------------------------------------------------------------------
+// 视图 1：多级树形列表大纲卡片
+// ---------------------------------------------------------------------------
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MainTaskCard(
+private fun ProjectTaskListCard(
     dark: Boolean,
-    summary: ProjectMath.MainTaskSummary,
-    projectColor: Color,
+    item: ProjectTaskItem,
     expanded: Boolean,
-    subs: List<Subs>,
+    collapsedSubIds: Set<Long>,
+    highlighted: Boolean,
     onToggleExpand: () -> Unit,
+    onToggleSubCollapse: (Long) -> Unit,
+    onToggleDone: () -> Unit,
     onEdit: () -> Unit,
-    onDelete: () -> Unit,
-    onMove: (Boolean) -> Unit,
+    onChangePriority: (Long) -> Unit,
+    onFocusInGraph: () -> Unit,
     onSchedule: (Long) -> Unit,
-    onUnschedule: () -> Unit,
-    onToggleDone: (Boolean) -> Unit,
+    onDelete: () -> Unit,
+    onRequestDeleteSub: (Subs) -> Unit,
 ) {
     val db = DesktopApp.db
-    val t = summary.task
+    val t = item.task
     val done = t.done != 0L
+    val accent = Pal.priorityRing(t.priority, dark)
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     var menuOpen by remember { mutableStateOf(false) }
@@ -913,30 +553,36 @@ private fun MainTaskCard(
     var scheduleMenu by remember { mutableStateOf(false) }
     var pickDate by remember { mutableStateOf(false) }
     var subInput by remember { mutableStateOf("") }
+    var addingChildForSubId by remember { mutableStateOf<Long?>(null) }
+    var childInput by remember { mutableStateOf("") }
     var editingSubId by remember { mutableStateOf<Long?>(null) }
     var editingSubText by remember { mutableStateOf("") }
     val density = LocalDensity.current
+
     val nowMs = System.currentTimeMillis()
     val todayDate = remember(nowMs / 60_000L) { local(nowMs).date }
-    val isOverdue = summary.overdue
     val isToday = t.due != null && local(t.due!!).date == todayDate
     val isTomorrow = t.due != null && local(t.due!!).date == todayDate.plus(DatePeriod(days = 1))
 
-    fun scheduleAt(due: Long) {
-        onSchedule(due)
-        scheduleMenu = false
+    val visibleTreeNodes = remember(item.subTree, collapsedSubIds, expanded) {
+        if (expanded) ProjectTaskModel.flattenVisibleSubTree(item.subTree, collapsedSubIds) else emptyList()
     }
 
     Surface(
         shape = RoundedCornerShape(Pal.radiusCardSmall),
-        color = MaterialTheme.colorScheme.surface,
-        border = Pal.softCardBorder(MaterialTheme.colorScheme),
+        color = if (hovered) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surface,
+        border = if (highlighted || hovered) {
+            BorderStroke(1.2.dp, accent.copy(alpha = if (highlighted) 0.75f else 0.4f))
+        } else {
+            Pal.softCardBorder(MaterialTheme.colorScheme)
+        },
         modifier = Modifier.fillMaxWidth().hoverable(interaction),
     ) {
         Column(Modifier.fillMaxWidth()) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
                     .pointerInput(t._id) {
                         awaitPointerEventScope {
                             while (true) {
@@ -951,81 +597,75 @@ private fun MainTaskCard(
                             }
                         }
                     }
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
                 Box(
                     Modifier.size(19.dp)
                         .background(if (done) Pal.accent else Color.Transparent, CircleShape)
-                        .border(
-                            if (t.priority == 3L) 2.5.dp else 2.dp,
-                            if (done) Pal.accent else Pal.priorityRing(t.priority, dark),
-                            CircleShape,
-                        )
-                        .clickable { onToggleDone(!done) },
+                        .border(if (t.priority == 3L) 2.5.dp else 2.dp, if (done) Pal.accent else accent, CircleShape)
+                        .clickable { onToggleDone() },
                     contentAlignment = Alignment.Center,
                 ) {
                     if (done) Icon(Icons.Filled.Check, null, Modifier.size(13.dp), tint = Color.White)
                 }
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f).clickable(onClick = onEdit)) {
-                    Text(
-                        t.title,
-                        fontSize = 14.5.sp,
-                        textDecoration = if (done) TextDecoration.LineThrough else null,
-                        color = if (done) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(top = 2.dp),
-                    ) {
-                        if (!done && t.priority >= 2L) {
-                            val pColor = Pal.priorityRing(t.priority, dark)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            t.title,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            textDecoration = if (done) TextDecoration.LineThrough else null,
+                            color = if (done) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (!done) {
                             Box(
                                 Modifier.clip(RoundedCornerShape(6.dp))
-                                    .background(pColor.copy(alpha = if (dark) 0.2f else 0.12f))
+                                    .background(accent.copy(alpha = if (dark) 0.2f else 0.12f))
                                     .padding(horizontal = 6.dp, vertical = 1.dp),
                             ) {
-                                Text(if (t.priority == 3L) "高" else "中", fontSize = 10.5.sp, fontWeight = FontWeight.Medium, color = pColor)
+                                Text(Pal.priorityLabel(t.priority), fontSize = 10.5.sp, fontWeight = FontWeight.Medium, color = accent)
                             }
                         }
-                        if (summary.totalSubs > 0) {
-                            Text(
-                                "子任务 ${summary.doneSubs}/${summary.totalSubs}",
-                                fontSize = 11.sp,
-                                color = if (summary.allSubsDone && !done) projectColor else MaterialTheme.colorScheme.outline,
-                                fontWeight = if (summary.allSubsDone && !done) FontWeight.Medium else FontWeight.Normal,
+                    }
+                    Spacer(Modifier.height(5.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            Modifier.width(140.dp).height(6.dp)
+                                .clip(RoundedCornerShape(Pal.radiusCapsule))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                        ) {
+                            Box(
+                                Modifier.fillMaxWidth(item.progress.coerceIn(0f, 1f)).fillMaxHeight()
+                                    .clip(RoundedCornerShape(Pal.radiusCapsule))
+                                    .background(accent),
                             )
                         }
-                        // 子任务全勾选不强制完成主任务，仅高亮提示 + 一键完成
-                        if (summary.allSubsDone && !done) {
+                        Text(
+                            "子任务 ${item.doneSubs}/${item.totalSubs}",
+                            fontSize = 11.5.sp,
+                            color = if (item.allSubsDone && !done) Candy.main(DomainKind.TASK) else MaterialTheme.colorScheme.outline,
+                            fontWeight = if (item.allSubsDone && !done) FontWeight.Medium else FontWeight.Normal,
+                        )
+                        if (item.allSubsDone && !done) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(Pal.radiusCapsule))
-                                    .background(projectColor.copy(alpha = if (dark) 0.25f else 0.14f))
-                                    .clickable { onToggleDone(true) }
+                                    .background(Candy.soft(DomainKind.TASK, dark))
+                                    .clickable { onToggleDone() }
                                     .padding(horizontal = 7.dp, vertical = 2.dp),
                             ) {
-                                Text("子任务已全完成 · 点击完成主任务", fontSize = 10.5.sp, color = projectColor, maxLines = 1)
+                                Text("子任务已全完成 · 点击完成主任务", fontSize = 10.5.sp, color = Candy.ink(DomainKind.TASK, dark))
                             }
-                        }
-                        if (t.note.isNotBlank()) {
-                            Text(
-                                t.note.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty(),
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.outline,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
                         }
                     }
                 }
                 Spacer(Modifier.width(10.dp))
-                // 日期芯片：已排期显时间/逾期色；待排期显「+ 排期」
+
                 Box {
                     Box(
                         Modifier
@@ -1033,41 +673,35 @@ private fun MainTaskCard(
                             .background(
                                 when {
                                     t.due == null -> MaterialTheme.colorScheme.surfaceContainerLow
-                                    isOverdue -> Pal.danger.copy(alpha = if (dark) 0.22f else 0.12f)
-                                    isToday -> projectColor.copy(alpha = if (dark) 0.25f else 0.14f)
+                                    item.overdue -> Pal.danger.copy(alpha = if (dark) 0.22f else 0.12f)
+                                    isToday -> Candy.soft(DomainKind.TASK, dark)
                                     else -> MaterialTheme.colorScheme.surfaceContainerLow
-                                }
+                                },
                             )
                             .border(
                                 1.dp,
-                                when {
-                                    t.due == null -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
-                                    isOverdue -> Pal.danger.copy(alpha = 0.5f)
-                                    else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-                                },
+                                if (item.overdue) Pal.danger.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
                                 RoundedCornerShape(Pal.radiusCapsule),
                             )
                             .clickable { scheduleMenu = true }
                             .padding(horizontal = 9.dp, vertical = 3.dp),
                     ) {
                         if (t.due == null) {
-                            Text("+ 排期", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("+ 排期", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         } else {
-                            val dueLabel = remember(t.due, todayDate) {
-                                val dayPrefix = when {
-                                    isToday -> "今天"
-                                    isTomorrow -> "明天"
-                                    else -> "${local(t.due!!).month.number}月${local(t.due!!).day}日"
-                                }
-                                "$dayPrefix ${timeOf(t.due!!)}"
+                            val dayPrefix = when {
+                                isToday -> "今天"
+                                isTomorrow -> "明天"
+                                else -> "${local(t.due!!).month.number}月${local(t.due!!).day}日"
                             }
+                            val label = "$dayPrefix ${timeOf(t.due!!)}"
                             Text(
-                                if (isOverdue) "$dueLabel · 已逾期" else dueLabel,
+                                if (item.overdue) "$label · 已逾期" else label,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = when {
-                                    isOverdue -> Pal.danger
-                                    isToday -> projectColor
+                                    item.overdue -> Pal.danger
+                                    isToday -> Candy.ink(DomainKind.TASK, dark)
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 },
                                 maxLines = 1,
@@ -1080,39 +714,33 @@ private fun MainTaskCard(
                         DropdownMenuItem(
                             text = { Text("今天 09:00") },
                             onClick = {
-                                scheduleAt(today.atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds())
+                                scheduleMenu = false
+                                onSchedule(today.atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds())
                             },
                         )
                         DropdownMenuItem(
                             text = { Text("明天 09:00") },
                             onClick = {
-                                scheduleAt(today.plus(DatePeriod(days = 1)).atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds())
+                                scheduleMenu = false
+                                onSchedule(today.plus(DatePeriod(days = 1)).atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds())
                             },
                         )
                         DropdownMenuItem(text = { Text("选择日期…") }, onClick = { scheduleMenu = false; pickDate = true })
-                        if (t.due != null) {
-                            DropdownMenuItem(
-                                text = { Text("取消排期（待排期）") },
-                                onClick = { scheduleMenu = false; onUnschedule() },
-                            )
-                        }
                     }
                 }
-                IconButton(onClick = onToggleExpand, modifier = Modifier.size(26.dp)) {
+
+                IconButton(onClick = onToggleExpand, modifier = Modifier.size(28.dp)) {
                     Icon(
                         if (expanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp,
                         if (expanded) "收起子任务" else "展开子任务",
                         Modifier.size(18.dp),
-                        tint = if (expanded) projectColor else MaterialTheme.colorScheme.outline,
+                        tint = if (expanded) accent else MaterialTheme.colorScheme.outline,
                     )
                 }
                 if (hovered || menuOpen) {
-                    DesktopTooltip("主任务菜单") {
-                        IconButton(
-                            onClick = { menuOffset = DpOffset(150.dp, 0.dp); menuOpen = true },
-                            modifier = Modifier.size(24.dp),
-                        ) {
-                            Icon(Icons.Filled.MoreVert, "主任务菜单", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
+                    DesktopTooltip("更多操作") {
+                        IconButton(onClick = { menuOffset = DpOffset(140.dp, 0.dp); menuOpen = true }, modifier = Modifier.size(24.dp)) {
+                            Icon(Icons.Filled.MoreVert, "更多操作", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
                         }
                     }
                 }
@@ -1120,16 +748,16 @@ private fun MainTaskCard(
 
             if (expanded) {
                 HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                // 展开区：左侧项目色引导竖线 + 子任务树 + 底部快添
-                Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 8.dp)) {
-                    Box(Modifier.width(3.dp).heightIn(min = 40.dp).clip(RoundedCornerShape(2.dp)).background(projectColor.copy(alpha = 0.55f)))
+                Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 10.dp)) {
+                    Box(Modifier.width(3.dp).heightIn(min = 36.dp).clip(RoundedCornerShape(2.dp)).background(accent.copy(alpha = 0.55f)))
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
-                        subs.forEach { sub ->
+                        visibleTreeNodes.forEach { node ->
+                            val sub = node.sub
                             SubRow(
                                 dark = dark,
-                                sub = sub,
-                                projectColor = projectColor,
+                                node = node,
+                                collapsed = sub._id in collapsedSubIds,
                                 editing = editingSubId == sub._id,
                                 editingText = editingSubText,
                                 onEditingTextChange = { editingSubText = it },
@@ -1142,19 +770,54 @@ private fun MainTaskCard(
                                     DesktopApp.bump()
                                 },
                                 onCancelEdit = { editingSubId = null },
+                                onToggleCollapse = { onToggleSubCollapse(sub._id) },
                                 onToggle = {
-                                    ProjectActions.toggleSubtask(db, sub._id, sub.done == 0L, System.currentTimeMillis())
+                                    ProjectActions.toggleSubtaskCascade(db, sub._id, sub.done == 0L, System.currentTimeMillis())
                                     DesktopApp.bump()
+                                },
+                                onChangePriority = { p ->
+                                    ProjectActions.setSubtaskPriority(db, sub._id, p, System.currentTimeMillis())
+                                    DesktopApp.bump()
+                                },
+                                onStartAddChild = {
+                                    if (sub._id in collapsedSubIds) onToggleSubCollapse(sub._id)
+                                    addingChildForSubId = sub._id
+                                    childInput = ""
                                 },
                                 onMove = { up ->
-                                    ProjectActions.moveSubtask(db, t._id, sub._id, up, System.currentTimeMillis())
+                                    ProjectActions.moveSubtaskSibling(db, t._id, sub._id, up, System.currentTimeMillis())
                                     DesktopApp.bump()
                                 },
-                                onDelete = {
-                                    ProjectActions.softDeleteSubtask(db, sub._id, System.currentTimeMillis())
-                                    DesktopApp.bump()
-                                },
+                                onDelete = { onRequestDeleteSub(sub) },
                             )
+                            if (addingChildForSubId == sub._id) {
+                                val childIndent = ((node.depth + 1).coerceAtMost(5) * 20).dp
+                                InlineChildSubInput(
+                                    indent = childIndent,
+                                    accent = Pal.priorityRing(sub.priority, dark),
+                                    text = childInput,
+                                    onTextChange = { childInput = it },
+                                    onSubmit = {
+                                        val clean = childInput.trim()
+                                        if (clean.isNotEmpty()) {
+                                            ProjectActions.addSubtask(
+                                                db = db,
+                                                taskId = t._id,
+                                                title = clean,
+                                                nowMillis = System.currentTimeMillis(),
+                                                parentId = sub._id,
+                                            )
+                                            DesktopApp.bump()
+                                        }
+                                        addingChildForSubId = null
+                                        childInput = ""
+                                    },
+                                    onCancel = {
+                                        addingChildForSubId = null
+                                        childInput = ""
+                                    },
+                                )
+                            }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
                             Icon(Icons.Filled.Add, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.outline)
@@ -1164,8 +827,8 @@ private fun MainTaskCard(
                                 onValueChange = { subInput = it },
                                 singleLine = true,
                                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurface),
-                                cursorBrush = SolidColor(projectColor),
-                                modifier = Modifier.weight(1f).height(30.dp).onPreviewKeyEvent { ev ->
+                                cursorBrush = SolidColor(accent),
+                                modifier = Modifier.weight(1f).height(28.dp).onPreviewKeyEvent { ev ->
                                     if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
                                         val clean = subInput.trim()
                                         if (clean.isNotEmpty()) {
@@ -1179,7 +842,7 @@ private fun MainTaskCard(
                                 decorationBox = { inner ->
                                     Box(contentAlignment = Alignment.CenterStart) {
                                         if (subInput.isEmpty()) {
-                                            Text("添加子任务，回车连续添加", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1)
+                                            Text("添加一级子任务，回车连续添加", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1)
                                         }
                                         inner()
                                     }
@@ -1192,12 +855,15 @@ private fun MainTaskCard(
         }
 
         DesktopContextMenu(expanded = menuOpen, offset = menuOffset, onDismissRequest = { menuOpen = false }) {
-            DesktopMenuItem(if (done) "标记为未完成" else "标记为已完成", Icons.Filled.Check) { menuOpen = false; onToggleDone(!done) }
-            DesktopMenuItem("编辑主任务", Icons.Filled.Edit) { menuOpen = false; onEdit() }
-            DesktopMenuItem("上移", Icons.Filled.KeyboardArrowUp) { menuOpen = false; onMove(true) }
-            DesktopMenuItem("下移", Icons.Filled.KeyboardArrowDown) { menuOpen = false; onMove(false) }
+            DesktopMenuItem(if (done) "标记为未完成" else "标记为已完成", Icons.Filled.Check) { menuOpen = false; onToggleDone() }
+            DesktopMenuItem("编辑待办", Icons.Filled.Edit) { menuOpen = false; onEdit() }
+            DesktopMenuItem("在连接图中聚焦") { menuOpen = false; onFocusInGraph() }
             DesktopMenuDivider()
-            DesktopMenuItem("删除主任务", Icons.Filled.Delete, color = Pal.danger) { menuOpen = false; onDelete() }
+            DesktopMenuItem("高优先级", color = Pal.priorityHigh) { menuOpen = false; onChangePriority(3L) }
+            DesktopMenuItem("中优先级", color = Pal.priorityMid) { menuOpen = false; onChangePriority(2L) }
+            DesktopMenuItem("低优先级", color = Pal.priorityLow) { menuOpen = false; onChangePriority(0L) }
+            DesktopMenuDivider()
+            DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.danger) { menuOpen = false; onDelete() }
         }
     }
 
@@ -1209,7 +875,7 @@ private fun MainTaskCard(
                 TextButton(onClick = {
                     state.selectedDateMillis?.let { picked ->
                         val d = Instant.fromEpochMilliseconds(picked).toLocalDateTime(TimeZone.UTC).date
-                        scheduleAt(d.atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds())
+                        onSchedule(d.atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds())
                     }
                     pickDate = false
                 }) { Text("确定") }
@@ -1219,37 +885,696 @@ private fun MainTaskCard(
     }
 }
 
-/** 子任务行：轻量检查项（勾选、行内编辑、hover 上移/下移/删除）。 */
+// ---------------------------------------------------------------------------
+// 视图 2A：三象图（按项目优先级）
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun ProjectQuadrantsBoard(
+    dark: Boolean,
+    buckets: List<ProjectQuadrantBucket>,
+    onCreateWithPriority: (Long) -> Unit,
+    onToggleDone: (ProjectTaskItem) -> Unit,
+    onEdit: (Long) -> Unit,
+    onChangePriority: (ProjectTaskItem, Long) -> Unit,
+    onFocusInGraph: (Long) -> Unit,
+    onDelete: (ProjectTaskItem) -> Unit,
+    onRequestDeleteSub: (Subs) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    BoxWithConstraints(modifier) {
+        val wide = maxWidth >= 760.dp
+        if (wide) {
+            Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                buckets.forEach { bucket ->
+                    ProjectQuadrantColumn(
+                        dark = dark,
+                        bucket = bucket,
+                        onCreateWithPriority = onCreateWithPriority,
+                        onToggleDone = onToggleDone,
+                        onEdit = onEdit,
+                        onChangePriority = onChangePriority,
+                        onFocusInGraph = onFocusInGraph,
+                        onDelete = onDelete,
+                        onRequestDeleteSub = onRequestDeleteSub,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    )
+                }
+            }
+        } else {
+            val scroll = rememberScrollState()
+            Box(Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier.fillMaxSize().verticalScroll(scroll).padding(end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    buckets.forEach { bucket ->
+                        ProjectQuadrantColumn(
+                            dark = dark,
+                            bucket = bucket,
+                            onCreateWithPriority = onCreateWithPriority,
+                            onToggleDone = onToggleDone,
+                            onEdit = onEdit,
+                            onChangePriority = onChangePriority,
+                            onFocusInGraph = onFocusInGraph,
+                            onDelete = onDelete,
+                            onRequestDeleteSub = onRequestDeleteSub,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 210.dp, max = 360.dp),
+                        )
+                    }
+                }
+                DesktopVerticalScrollbar(scroll)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProjectQuadrantColumn(
+    dark: Boolean,
+    bucket: ProjectQuadrantBucket,
+    onCreateWithPriority: (Long) -> Unit,
+    onToggleDone: (ProjectTaskItem) -> Unit,
+    onEdit: (Long) -> Unit,
+    onChangePriority: (ProjectTaskItem, Long) -> Unit,
+    onFocusInGraph: (Long) -> Unit,
+    onDelete: (ProjectTaskItem) -> Unit,
+    onRequestDeleteSub: (Subs) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val q = bucket.quadrant
+    val accent = Pal.priorityRing(q.priorityValue, dark)
+    val headerTint = accent.copy(alpha = if (dark) 0.16f else 0.09f)
+    val borderColor = accent.copy(alpha = if (dark) 0.42f else 0.28f)
+    val listState = rememberLazyListState()
+    val columnTitle = when (q) {
+        TaskGrouper.PlanQuadrant.HIGH -> "高优先级项目"
+        TaskGrouper.PlanQuadrant.MEDIUM -> "中优先级项目"
+        TaskGrouper.PlanQuadrant.LOW -> "低优先级项目"
+    }
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(18.dp),
+        color = Pal.cardColor(dark),
+        border = BorderStroke(1.dp, borderColor),
+        shadowElevation = 1.dp,
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().background(headerTint).padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+            ) {
+                Box(Modifier.size(9.dp).clip(CircleShape).background(accent))
+                Spacer(Modifier.width(8.dp))
+                Text(columnTitle, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Box(
+                    Modifier.clip(RoundedCornerShape(Pal.radiusCapsule))
+                        .background(accent.copy(alpha = if (dark) 0.26f else 0.16f))
+                        .padding(horizontal = 7.dp, vertical = 1.dp),
+                ) {
+                    Text(bucket.items.size.toString(), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = accent)
+                }
+                Spacer(Modifier.width(4.dp))
+                DesktopTooltip("新建${columnTitle}待办") {
+                    IconButton(onClick = { onCreateWithPriority(q.priorityValue) }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Filled.Add, "新建", Modifier.size(17.dp), tint = accent)
+                    }
+                }
+            }
+            Box(Modifier.weight(1f).fillMaxWidth().padding(10.dp)) {
+                if (bucket.items.isEmpty()) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("暂无$columnTitle", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.outline)
+                    }
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize().padding(end = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(bucket.items.size, key = { "pq-${q.name}-${bucket.items[it].task._id}" }) { idx ->
+                            val item = bucket.items[idx]
+                            ProjectQuadrantCard(
+                                dark = dark,
+                                item = item,
+                                accent = accent,
+                                onToggleDone = { onToggleDone(item) },
+                                onEdit = { onEdit(item.task._id) },
+                                onMovePriority = { target -> onChangePriority(item, target) },
+                                onFocusInGraph = { onFocusInGraph(item.task._id) },
+                                onDelete = { onDelete(item) },
+                                onRequestDeleteSub = onRequestDeleteSub,
+                            )
+                        }
+                    }
+                    DesktopVerticalScrollbar(listState)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProjectQuadrantCard(
+    dark: Boolean,
+    item: ProjectTaskItem,
+    accent: Color,
+    onToggleDone: () -> Unit,
+    onEdit: () -> Unit,
+    onMovePriority: (Long) -> Unit,
+    onFocusInGraph: () -> Unit,
+    onDelete: () -> Unit,
+    onRequestDeleteSub: (Subs) -> Unit,
+) {
+    val db = DesktopApp.db
+    val t = item.task
+    val done = t.done != 0L
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    var expanded by remember { mutableStateOf(false) }
+    var subInput by remember { mutableStateOf("") }
+    var menuOpen by remember { mutableStateOf(false) }
+    var menuOffset by remember { mutableStateOf(DpOffset.Zero) }
+    val density = LocalDensity.current
+
+    val flatTree = remember(item.subTree, expanded) {
+        if (expanded) ProjectTaskModel.flattenVisibleSubTree(item.subTree, emptySet()) else emptyList()
+    }
+
+    Box(Modifier.fillMaxWidth()) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .hoverable(interaction)
+                .pointerInput(t._id) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            if (ev.type == PointerEventType.Press && ev.buttons.isSecondaryPressed) {
+                                val pos = ev.changes.firstOrNull()?.position
+                                if (pos != null) {
+                                    menuOffset = with(density) { DpOffset(pos.x.toDp(), pos.y.toDp() - size.height.toDp()) }
+                                }
+                                menuOpen = true
+                            }
+                        }
+                    }
+                },
+            shape = RoundedCornerShape(12.dp),
+            color = if (hovered) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surface,
+            border = if (hovered) BorderStroke(1.dp, accent.copy(alpha = 0.45f)) else Pal.softCardBorder(MaterialTheme.colorScheme),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.Top, modifier = Modifier.fillMaxWidth()) {
+                    Box(
+                        Modifier.padding(top = 2.dp).size(17.dp)
+                            .background(if (done) Pal.accent else Color.Transparent, CircleShape)
+                            .border(2.dp, if (done) Pal.accent else accent, CircleShape)
+                            .clickable { onToggleDone() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (done) Icon(Icons.Filled.Check, null, Modifier.size(11.dp), tint = Color.White)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        t.title,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        textDecoration = if (done) TextDecoration.LineThrough else null,
+                        color = if (done) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).clickable(onClick = onEdit),
+                    )
+                    IconButton(onClick = { expanded = !expanded }, modifier = Modifier.size(22.dp)) {
+                        Icon(
+                            if (expanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp,
+                            "展开子任务",
+                            Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.outline,
+                        )
+                    }
+                }
+                Box(
+                    Modifier.fillMaxWidth().height(5.dp)
+                        .clip(RoundedCornerShape(Pal.radiusCapsule))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                ) {
+                    Box(
+                        Modifier.fillMaxWidth(item.progress.coerceIn(0f, 1f)).fillMaxHeight()
+                            .clip(RoundedCornerShape(Pal.radiusCapsule))
+                            .background(accent),
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("子任务 ${item.doneSubs}/${item.totalSubs}", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                    t.due?.let { due ->
+                        val ld = local(due).date
+                        Text(
+                            "${ld.month.number}月${ld.day}日 ${timeOf(due)}",
+                            fontSize = 11.sp,
+                            color = if (item.overdue) Pal.danger else MaterialTheme.colorScheme.outline,
+                        )
+                    }
+                }
+                if (expanded) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    flatTree.forEach { node ->
+                        val sub = node.sub
+                        val subDone = sub.done != 0L
+                        val subAccent = Pal.priorityRing(sub.priority, dark)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = (node.depth.coerceAtMost(4) * 14).dp, top = 2.dp, bottom = 2.dp),
+                        ) {
+                            Box(
+                                Modifier.size(14.dp)
+                                    .background(if (subDone) subAccent else Color.Transparent, CircleShape)
+                                    .border(1.5.dp, if (subDone) subAccent else subAccent.copy(alpha = 0.85f), CircleShape)
+                                    .clickable {
+                                        ProjectActions.toggleSubtaskCascade(db, sub._id, !subDone, System.currentTimeMillis())
+                                        DesktopApp.bump()
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (subDone) Icon(Icons.Filled.Check, null, Modifier.size(9.dp), tint = Color.White)
+                            }
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                sub.title,
+                                fontSize = 12.sp,
+                                textDecoration = if (subDone) TextDecoration.LineThrough else null,
+                                color = if (subDone) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(subAccent.copy(alpha = if (dark) 0.2f else 0.12f))
+                                    .clickable {
+                                        val next = when (Pal.normalizePriority(sub.priority)) {
+                                            0L -> 2L
+                                            2L -> 3L
+                                            else -> 0L
+                                        }
+                                        ProjectActions.setSubtaskPriority(db, sub._id, next, System.currentTimeMillis())
+                                        DesktopApp.bump()
+                                    }
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                            ) {
+                                Text(Pal.priorityLabel(sub.priority), fontSize = 9.5.sp, color = subAccent)
+                            }
+                            IconButton(onClick = { onRequestDeleteSub(sub) }, modifier = Modifier.size(18.dp)) {
+                                Icon(Icons.Filled.Delete, "删除子任务", Modifier.size(11.dp), tint = MaterialTheme.colorScheme.outline)
+                            }
+                        }
+                    }
+                    BasicTextField(
+                        value = subInput,
+                        onValueChange = { subInput = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface),
+                        cursorBrush = SolidColor(accent),
+                        modifier = Modifier.fillMaxWidth().height(24.dp).onPreviewKeyEvent { ev ->
+                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
+                                val clean = subInput.trim()
+                                if (clean.isNotEmpty()) {
+                                    ProjectActions.addSubtask(db, t._id, clean, System.currentTimeMillis())
+                                    DesktopApp.bump()
+                                    subInput = ""
+                                }
+                                true
+                            } else false
+                        },
+                        decorationBox = { inner ->
+                            Box(contentAlignment = Alignment.CenterStart) {
+                                if (subInput.isEmpty()) Text("+ 回车新增一级子任务", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                                inner()
+                            }
+                        },
+                    )
+                }
+            }
+        }
+
+        DesktopContextMenu(expanded = menuOpen, offset = menuOffset, onDismissRequest = { menuOpen = false }) {
+            DesktopMenuItem(if (done) "标记为未完成" else "标记为已完成", Icons.Filled.Check) { menuOpen = false; onToggleDone() }
+            DesktopMenuItem("编辑待办", Icons.Filled.Edit) { menuOpen = false; onEdit() }
+            DesktopMenuItem("在连接图中聚焦") { menuOpen = false; onFocusInGraph() }
+            DesktopMenuDivider()
+            listOf(3L, 2L, 0L).filter { it != Pal.normalizePriority(t.priority) }.forEach { target ->
+                DesktopMenuItem("移至${Pal.priorityFullLabel(target)}", color = Pal.priority(target)) {
+                    menuOpen = false
+                    onMovePriority(target)
+                }
+            }
+            DesktopMenuDivider()
+            DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.danger) { menuOpen = false; onDelete() }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 视图 2B：三象图（按子任务优先级）
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun SubtaskQuadrantsBoard(
+    dark: Boolean,
+    buckets: List<SubtaskQuadrantBucket>,
+    onToggleSub: (Subs) -> Unit,
+    onChangeSubPriority: (Subs, Long) -> Unit,
+    onAddChildSub: (taskId: Long, parentSubId: Long, title: String) -> Unit,
+    onFocusTaskInGraph: (Long) -> Unit,
+    onEditTask: (Long) -> Unit,
+    onDeleteSub: (Subs) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    BoxWithConstraints(modifier) {
+        val wide = maxWidth >= 760.dp
+        if (wide) {
+            Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                buckets.forEach { bucket ->
+                    SubtaskQuadrantColumn(
+                        dark = dark,
+                        bucket = bucket,
+                        onToggleSub = onToggleSub,
+                        onChangeSubPriority = onChangeSubPriority,
+                        onAddChildSub = onAddChildSub,
+                        onFocusTaskInGraph = onFocusTaskInGraph,
+                        onEditTask = onEditTask,
+                        onDeleteSub = onDeleteSub,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    )
+                }
+            }
+        } else {
+            val scroll = rememberScrollState()
+            Box(Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier.fillMaxSize().verticalScroll(scroll).padding(end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    buckets.forEach { bucket ->
+                        SubtaskQuadrantColumn(
+                            dark = dark,
+                            bucket = bucket,
+                            onToggleSub = onToggleSub,
+                            onChangeSubPriority = onChangeSubPriority,
+                            onAddChildSub = onAddChildSub,
+                            onFocusTaskInGraph = onFocusTaskInGraph,
+                            onEditTask = onEditTask,
+                            onDeleteSub = onDeleteSub,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 210.dp, max = 360.dp),
+                        )
+                    }
+                }
+                DesktopVerticalScrollbar(scroll)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubtaskQuadrantColumn(
+    dark: Boolean,
+    bucket: SubtaskQuadrantBucket,
+    onToggleSub: (Subs) -> Unit,
+    onChangeSubPriority: (Subs, Long) -> Unit,
+    onAddChildSub: (taskId: Long, parentSubId: Long, title: String) -> Unit,
+    onFocusTaskInGraph: (Long) -> Unit,
+    onEditTask: (Long) -> Unit,
+    onDeleteSub: (Subs) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val q = bucket.quadrant
+    val accent = Pal.priorityRing(q.priorityValue, dark)
+    val headerTint = accent.copy(alpha = if (dark) 0.16f else 0.09f)
+    val borderColor = accent.copy(alpha = if (dark) 0.42f else 0.28f)
+    val listState = rememberLazyListState()
+    val columnTitle = when (q) {
+        TaskGrouper.PlanQuadrant.HIGH -> "高优先级子任务"
+        TaskGrouper.PlanQuadrant.MEDIUM -> "中优先级子任务"
+        TaskGrouper.PlanQuadrant.LOW -> "低优先级子任务"
+    }
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(18.dp),
+        color = Pal.cardColor(dark),
+        border = BorderStroke(1.dp, borderColor),
+        shadowElevation = 1.dp,
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().background(headerTint).padding(horizontal = 14.dp, vertical = 12.dp),
+            ) {
+                Box(Modifier.size(9.dp).clip(CircleShape).background(accent))
+                Spacer(Modifier.width(8.dp))
+                Text(columnTitle, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Box(
+                    Modifier.clip(RoundedCornerShape(Pal.radiusCapsule))
+                        .background(accent.copy(alpha = if (dark) 0.26f else 0.16f))
+                        .padding(horizontal = 7.dp, vertical = 1.dp),
+                ) {
+                    Text(bucket.items.size.toString(), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = accent)
+                }
+            }
+            Box(Modifier.weight(1f).fillMaxWidth().padding(10.dp)) {
+                if (bucket.items.isEmpty()) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("暂无$columnTitle", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.outline)
+                    }
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize().padding(end = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(bucket.items.size, key = { "sq-${q.name}-${bucket.items[it].sub._id}" }) { idx ->
+                            val item = bucket.items[idx]
+                            SubtaskQuadrantCard(
+                                dark = dark,
+                                item = item,
+                                accent = accent,
+                                onToggle = { onToggleSub(item.sub) },
+                                onMovePriority = { target -> onChangeSubPriority(item.sub, target) },
+                                onAddChild = { title -> onAddChildSub(item.task._id, item.sub._id, title) },
+                                onFocusInGraph = { onFocusTaskInGraph(item.task._id) },
+                                onEditTask = { onEditTask(item.task._id) },
+                                onDelete = { onDeleteSub(item.sub) },
+                            )
+                        }
+                    }
+                    DesktopVerticalScrollbar(listState)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubtaskQuadrantCard(
+    dark: Boolean,
+    item: SubtaskQuadrantItem,
+    accent: Color,
+    onToggle: () -> Unit,
+    onMovePriority: (Long) -> Unit,
+    onAddChild: (String) -> Unit,
+    onFocusInGraph: () -> Unit,
+    onEditTask: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val sub = item.sub
+    val done = sub.done != 0L
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    var addingChild by remember { mutableStateOf(false) }
+    var childText by remember { mutableStateOf("") }
+    var menuOpen by remember { mutableStateOf(false) }
+    var menuOffset by remember { mutableStateOf(DpOffset.Zero) }
+    val density = LocalDensity.current
+
+    Box(Modifier.fillMaxWidth()) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .hoverable(interaction)
+                .pointerInput(sub._id) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            if (ev.type == PointerEventType.Press && ev.buttons.isSecondaryPressed) {
+                                val pos = ev.changes.firstOrNull()?.position
+                                if (pos != null) {
+                                    menuOffset = with(density) { DpOffset(pos.x.toDp(), pos.y.toDp() - size.height.toDp()) }
+                                }
+                                menuOpen = true
+                            }
+                        }
+                    }
+                },
+            shape = RoundedCornerShape(12.dp),
+            color = if (hovered) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surface,
+            border = if (hovered) BorderStroke(1.dp, accent.copy(alpha = 0.45f)) else Pal.softCardBorder(MaterialTheme.colorScheme),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(
+                    item.breadcrumb.joinToString(" › "),
+                    fontSize = 10.5.sp,
+                    color = MaterialTheme.colorScheme.outline,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clickable { onEditTask() },
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Box(
+                        Modifier.size(16.dp)
+                            .background(if (done) accent else Color.Transparent, CircleShape)
+                            .border(1.5.dp, if (done) accent else accent.copy(alpha = 0.85f), CircleShape)
+                            .clickable { onToggle() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (done) Icon(Icons.Filled.Check, null, Modifier.size(10.dp), tint = Color.White)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        sub.title,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        textDecoration = if (done) TextDecoration.LineThrough else null,
+                        color = if (done) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (hovered || menuOpen) {
+                        DesktopTooltip("添加下级子任务") {
+                            IconButton(onClick = { addingChild = true; childText = "" }, modifier = Modifier.size(20.dp)) {
+                                Icon(Icons.Filled.Add, "添加下级", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                        IconButton(onClick = { menuOffset = DpOffset(100.dp, 0.dp); menuOpen = true }, modifier = Modifier.size(20.dp)) {
+                            Icon(Icons.Filled.MoreVert, "更多", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.outline)
+                        }
+                    }
+                }
+                if (item.descendantCount > 0) {
+                    Text(
+                        "含 ${item.descendantCount} 条下级子任务",
+                        fontSize = 10.5.sp,
+                        color = Candy.ink(DomainKind.TASK, dark),
+                    )
+                }
+                if (addingChild) {
+                    InlineChildSubInput(
+                        indent = 0.dp,
+                        accent = accent,
+                        text = childText,
+                        onTextChange = { childText = it },
+                        onSubmit = {
+                            val clean = childText.trim()
+                            if (clean.isNotEmpty()) onAddChild(clean)
+                            addingChild = false
+                            childText = ""
+                        },
+                        onCancel = { addingChild = false; childText = "" },
+                    )
+                }
+            }
+        }
+
+        DesktopContextMenu(expanded = menuOpen, offset = menuOffset, onDismissRequest = { menuOpen = false }) {
+            DesktopMenuItem(if (done) "标记为未完成" else "标记为已完成", Icons.Filled.Check) { menuOpen = false; onToggle() }
+            DesktopMenuItem("添加下级子任务", Icons.Filled.Add) { menuOpen = false; addingChild = true; childText = "" }
+            DesktopMenuItem("在连接图中聚焦所属项目") { menuOpen = false; onFocusInGraph() }
+            DesktopMenuDivider()
+            listOf(3L, 2L, 0L).filter { it != Pal.normalizePriority(sub.priority) }.forEach { target ->
+                DesktopMenuItem("移至${Pal.priorityFullLabel(target)}", color = Pal.priority(target)) {
+                    menuOpen = false
+                    onMovePriority(target)
+                }
+            }
+            DesktopMenuDivider()
+            DesktopMenuItem("删除子任务", Icons.Filled.Delete, color = Pal.danger) { menuOpen = false; onDelete() }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 树形子任务行与小组件
+// ---------------------------------------------------------------------------
+
 @Composable
 private fun SubRow(
     dark: Boolean,
-    sub: Subs,
-    projectColor: Color,
+    node: SubtaskNode,
+    collapsed: Boolean,
     editing: Boolean,
     editingText: String,
     onEditingTextChange: (String) -> Unit,
     onStartEdit: () -> Unit,
     onCommitEdit: () -> Unit,
     onCancelEdit: () -> Unit,
+    onToggleCollapse: () -> Unit,
     onToggle: () -> Unit,
+    onChangePriority: (Long) -> Unit,
+    onStartAddChild: () -> Unit,
     onMove: (Boolean) -> Unit,
     onDelete: () -> Unit,
 ) {
+    val sub = node.sub
     val done = sub.done != 0L
+    val accent = Pal.priorityRing(sub.priority, dark)
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    var prioMenu by remember { mutableStateOf(false) }
+    val indent = (node.depth.coerceAtMost(5) * 20).dp
+
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = indent)
             .clip(RoundedCornerShape(9.dp))
             .background(if (hovered) MaterialTheme.colorScheme.surfaceContainerLow else Color.Transparent)
             .hoverable(interaction)
             .padding(horizontal = 4.dp, vertical = 3.dp),
     ) {
+        if (node.depth > 0) {
+            Box(
+                Modifier
+                    .width(2.dp)
+                    .height(18.dp)
+                    .clip(RoundedCornerShape(1.dp))
+                    .background(accent.copy(alpha = 0.35f)),
+            )
+            Spacer(Modifier.width(6.dp))
+        }
+        if (node.children.isNotEmpty()) {
+            Text(
+                if (collapsed) "▸" else "▾",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.outline,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable { onToggleCollapse() }
+                    .padding(horizontal = 4.dp, vertical = 1.dp),
+            )
+            Spacer(Modifier.width(2.dp))
+        } else {
+            Spacer(Modifier.width(16.dp))
+        }
         Box(
             Modifier.size(16.dp)
-                .background(if (done) projectColor else Color.Transparent, CircleShape)
-                .border(1.5.dp, if (done) projectColor else MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                .background(if (done) accent else Color.Transparent, CircleShape)
+                .border(1.5.dp, if (done) accent else accent.copy(alpha = 0.85f), CircleShape)
                 .clickable { onToggle() },
             contentAlignment = Alignment.Center,
         ) {
@@ -1262,14 +1587,12 @@ private fun SubRow(
                 onValueChange = onEditingTextChange,
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface),
-                cursorBrush = SolidColor(projectColor),
+                cursorBrush = SolidColor(accent),
                 modifier = Modifier.weight(1f).onPreviewKeyEvent { ev ->
                     if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
-                        onCommitEdit()
-                        true
+                        onCommitEdit(); true
                     } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
-                        onCancelEdit()
-                        true
+                        onCancelEdit(); true
                     } else false
                 },
             )
@@ -1285,13 +1608,41 @@ private fun SubRow(
                 modifier = Modifier.weight(1f).clickable(onClick = onStartEdit),
             )
         }
+
+        // 优先级徽章（点击弹出高/中/低选择）
+        Box {
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(accent.copy(alpha = if (dark) 0.2f else 0.12f))
+                    .clickable { prioMenu = true }
+                    .padding(horizontal = 6.dp, vertical = 1.dp),
+            ) {
+                Text(Pal.priorityLabel(sub.priority), fontSize = 10.sp, fontWeight = FontWeight.Medium, color = accent)
+            }
+            DropdownMenu(expanded = prioMenu, onDismissRequest = { prioMenu = false }) {
+                listOf(3L to "高优先级", 2L to "中优先级", 0L to "低优先级").forEach { (v, label) ->
+                    DropdownMenuItem(
+                        text = { Text(label, color = Pal.priority(v)) },
+                        onClick = { prioMenu = false; onChangePriority(v) },
+                    )
+                }
+            }
+        }
+
         if (hovered) {
-            DesktopTooltip("上移") {
+            Spacer(Modifier.width(4.dp))
+            DesktopTooltip("添加下级子任务") {
+                IconButton(onClick = onStartAddChild, modifier = Modifier.size(22.dp)) {
+                    Icon(Icons.Filled.Add, "添加下级", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                }
+            }
+            DesktopTooltip("同级上移") {
                 IconButton(onClick = { onMove(true) }, modifier = Modifier.size(22.dp)) {
                     Icon(Icons.Filled.KeyboardArrowUp, "上移", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.outline)
                 }
             }
-            DesktopTooltip("下移") {
+            DesktopTooltip("同级下移") {
                 IconButton(onClick = { onMove(false) }, modifier = Modifier.size(22.dp)) {
                     Icon(Icons.Filled.KeyboardArrowDown, "下移", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.outline)
                 }
@@ -1305,243 +1656,51 @@ private fun SubRow(
     }
 }
 
-// ---------------------------------------------------------------------------
-// 编辑 / 删除弹窗
-// ---------------------------------------------------------------------------
-
-/** 项目编辑弹窗：名称、简介、8 档常用色、20 图标、可选目标截止日、置顶开关；Ctrl+Enter 保存。 */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ProjectEditorDialog(
-    initial: Projects?,
-    onDismiss: () -> Unit,
-    onConfirm: (title: String, description: String, color: Long, icon: Long, targetDate: Long?, pin: Long) -> Unit,
+private fun InlineChildSubInput(
+    indent: androidx.compose.ui.unit.Dp,
+    accent: Color,
+    text: String,
+    onTextChange: (String) -> Unit,
+    onSubmit: () -> Unit,
+    onCancel: () -> Unit,
 ) {
-    var title by remember(initial) { mutableStateOf(initial?.title ?: "") }
-    var description by remember(initial) { mutableStateOf(initial?.description ?: "") }
-    var colorIndex by remember(initial) {
-        mutableStateOf(
-            Pal.listColors.indexOfFirst { (it.toArgb().toLong() and 0xFFFFFFFFL) == (initial?.color ?: 0L) }
-                .let { if (it < 0) 0 else it },
-        )
-    }
-    var iconIndex by remember(initial) { mutableStateOf(initial?.icon?.toInt() ?: 0) }
-    var targetDate by remember(initial) { mutableStateOf(initial?.target_date) }
-    var pinned by remember(initial) { mutableStateOf(initial?.pin != 0L) }
-    var pickDate by remember { mutableStateOf(false) }
-    val titleFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        delay(50)
-        runCatching { titleFocus.requestFocus() }
-    }
-
-    val doSave = {
-        if (title.isNotBlank()) {
-            onConfirm(
-                title.trim(),
-                description.trimEnd(),
-                Pal.listColors[colorIndex].toArgb().toLong() and 0xFFFFFFFFL,
-                iconIndex.toLong(),
-                targetDate,
-                if (pinned) 1L else 0L,
-            )
-        }
-    }
-
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = Pal.softCardBorder(MaterialTheme.colorScheme),
-            tonalElevation = 6.dp,
-            modifier = Modifier.onPreviewKeyEvent { ev ->
-                if (ev.type == KeyEventType.KeyDown && ev.isCtrlPressed && ev.key == Key.Enter) {
-                    doSave()
-                    true
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = indent, top = 2.dp, bottom = 2.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+    ) {
+        Icon(Icons.Filled.Add, null, Modifier.size(13.dp), tint = accent)
+        Spacer(Modifier.width(6.dp))
+        BasicTextField(
+            value = text,
+            onValueChange = onTextChange,
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface),
+            cursorBrush = SolidColor(accent),
+            modifier = Modifier.weight(1f).focusRequester(focus).onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
+                    onSubmit(); true
                 } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
-                    onDismiss()
-                    true
+                    onCancel(); true
                 } else false
             },
-        ) {
-            Column(
-                Modifier.width(460.dp).heightIn(max = 640.dp).padding(20.dp).verticalScroll(rememberScrollState()),
-            ) {
-                Text(if (initial == null) "新建项目" else "编辑项目", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().focusRequester(titleFocus),
-                    placeholder = { Text("项目名称") },
-                    singleLine = true,
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = description,
-                    onValueChange = { description = it },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("项目简介（可选）") },
-                    minLines = 2,
-                    maxLines = 4,
-                )
-                Spacer(Modifier.height(12.dp))
-                Text("颜色", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Pal.listColors.forEachIndexed { idx, c ->
-                        Box(
-                            Modifier.size(if (colorIndex == idx) 30.dp else 24.dp)
-                                .clip(CircleShape)
-                                .background(c)
-                                .border(
-                                    if (colorIndex == idx) 3.dp else 1.dp,
-                                    if (colorIndex == idx) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outlineVariant,
-                                    CircleShape,
-                                )
-                                .clickable { colorIndex = idx },
-                        )
-                    }
+            decorationBox = { inner ->
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (text.isEmpty()) Text("输入下级子任务名称，回车确认（Esc 取消）", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.outline)
+                    inner()
                 }
-                Spacer(Modifier.height(12.dp))
-                Text("图标", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
-                Spacer(Modifier.height(6.dp))
-                val icons = listIcons
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                ) {
-                    icons.forEachIndexed { idx, ic ->
-                        val selected = iconIndex == idx
-                        Box(
-                            Modifier.size(if (selected) 34.dp else 30.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (selected) Pal.listColors[colorIndex].copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceContainerLow)
-                                .border(
-                                    if (selected) 1.5.dp else 1.dp,
-                                    if (selected) Pal.listColors[colorIndex] else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                                    RoundedCornerShape(10.dp),
-                                )
-                                .clickable { iconIndex = idx },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(ic, null, Modifier.size(16.dp), tint = if (selected) Pal.listColors[colorIndex] else MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                        .clickable { pickDate = true }
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                ) {
-                    Icon(Icons.Filled.DateRange, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
-                    Spacer(Modifier.width(8.dp))
-                    Text("目标截止日", fontSize = 13.sp, color = MaterialTheme.colorScheme.outline)
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        targetDate?.let { ymdLabel(it) } ?: "（可选）",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    if (targetDate != null) {
-                        TextButton(onClick = { targetDate = null }) { Text("清除", fontSize = 12.sp) }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Icon(IcPushPin, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.outline)
-                    Spacer(Modifier.width(8.dp))
-                    Text("在侧边栏置顶", fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    Switch(checked = pinned, onCheckedChange = { pinned = it })
-                }
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = onDismiss) { Text("取消") }
-                    Button(enabled = title.isNotBlank(), onClick = doSave) { Text("保存") }
-                }
-            }
-        }
-    }
-
-    if (pickDate) {
-        val state = rememberDatePickerState()
-        DatePickerDialog(
-            onDismissRequest = { pickDate = false },
-            confirmButton = {
-                TextButton(onClick = {
-                    state.selectedDateMillis?.let { picked ->
-                        val d = Instant.fromEpochMilliseconds(picked).toLocalDateTime(TimeZone.UTC).date
-                        targetDate = ymdOf(d)
-                    }
-                    pickDate = false
-                }) { Text("确定") }
             },
-            dismissButton = { TextButton(onClick = { pickDate = false }) { Text("取消") } },
-        ) { DatePicker(state) }
+        )
     }
 }
-
-/** 删除项目确认窗：双选项（连同主任务移入回收站 / 仅删项目保留任务）。 */
-@Composable
-fun DeleteProjectDialog(
-    project: Projects,
-    onDismiss: () -> Unit,
-    onConfirm: (deleteTasks: Boolean) -> Unit,
-) {
-    var deleteTasks by remember { mutableStateOf(true) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("删除项目「${project.title}」") },
-        text = {
-            Column {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (deleteTasks) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f) else Color.Transparent)
-                        .clickable { deleteTasks = true }
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                ) {
-                    RadioButton(selected = deleteTasks, onClick = { deleteTasks = true })
-                    Column {
-                        Text("连同主任务移入回收站", fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
-                        Text("项目与名下主任务一起软删，可在回收站一键联动恢复", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.outline)
-                    }
-                }
-                Spacer(Modifier.height(4.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (!deleteTasks) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f) else Color.Transparent)
-                        .clickable { deleteTasks = false }
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                ) {
-                    RadioButton(selected = !deleteTasks, onClick = { deleteTasks = false })
-                    Column {
-                        Text("仅删除项目，保留任务", fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
-                        Text("已排期主任务转为普通待办；待排期未完成主任务将退回「想法」", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.outline)
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onConfirm(deleteTasks) }) { Text("删除", color = Pal.danger) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-    )
-}
-
-// ---------------------------------------------------------------------------
-// 小组件
-// ---------------------------------------------------------------------------
 
 @Composable
 private fun FilterPill(label: String, selected: Boolean, accent: Color, dark: Boolean, onClick: () -> Unit) {
@@ -1549,10 +1708,8 @@ private fun FilterPill(label: String, selected: Boolean, accent: Color, dark: Bo
         modifier = Modifier
             .clip(RoundedCornerShape(Pal.radiusCapsule))
             .background(
-                when {
-                    selected -> accent.copy(alpha = if (dark) 0.26f else 0.15f)
-                    else -> MaterialTheme.colorScheme.surfaceContainerLow
-                }
+                if (selected) accent.copy(alpha = if (dark) 0.26f else 0.15f)
+                else MaterialTheme.colorScheme.surfaceContainerLow,
             )
             .border(
                 1.dp,
@@ -1571,21 +1728,4 @@ private fun FilterPill(label: String, selected: Boolean, accent: Color, dark: Bo
             softWrap = false,
         )
     }
-}
-
-/** yyyyMMdd ↔ LocalDate 转换与展示。 */
-internal fun ymdOf(date: LocalDate): Long = date.year * 10_000L + date.month.number * 100L + date.day.toLong()
-
-internal fun ymdToDate(ymd: Long): LocalDate? {
-    if (ymd <= 0L) return null
-    val y = (ymd / 10_000L).toInt()
-    val m = ((ymd % 10_000L) / 100L).toInt()
-    val d = (ymd % 100L).toInt()
-    if (y < 1900 || m !in 1..12 || d !in 1..31) return null
-    return runCatching { LocalDate(y, m, d) }.getOrNull()
-}
-
-internal fun ymdLabel(ymd: Long): String {
-    val date = ymdToDate(ymd) ?: return ymd.toString()
-    return "${date.year}年${date.month.number}月${date.day}日"
 }

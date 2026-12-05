@@ -115,9 +115,48 @@ import kotlin.time.Instant
 
 private data class SubDraft(
     val key: String = UUID.randomUUID().toString(),
+    val existingId: Long? = null,
+    val parentKey: String? = null,
     val title: String,
     val done: Boolean = false,
+    val priority: Long = 0L,
 )
+
+private fun orderedDraftTree(subs: List<SubDraft>): List<Pair<SubDraft, Int>> {
+    if (subs.isEmpty()) return emptyList()
+    val keys = subs.mapTo(HashSet()) { it.key }
+    val byParent = subs.groupBy { s -> s.parentKey?.takeIf { it in keys && it != s.key } }
+    val out = ArrayList<Pair<SubDraft, Int>>(subs.size)
+    val visited = HashSet<String>()
+    fun walk(parentKey: String?, depth: Int) {
+        for (s in byParent[parentKey].orEmpty()) {
+            if (!visited.add(s.key)) continue
+            out += s to depth
+            walk(s.key, depth + 1)
+        }
+    }
+    walk(null, 0)
+    // 防环兜底：若有孤立环节点未被访问，平铺追加
+    for (s in subs) {
+        if (visited.add(s.key)) out += s to 0
+    }
+    return out
+}
+
+private fun collectDraftSubtreeKeys(subs: List<SubDraft>, rootKey: String): Set<String> {
+    val byParent = subs.groupBy { it.parentKey }
+    val result = HashSet<String>()
+    val queue = ArrayDeque<String>()
+    queue.add(rootKey)
+    result.add(rootKey)
+    while (queue.isNotEmpty()) {
+        val cur = queue.removeFirst()
+        for (child in byParent[cur].orEmpty()) {
+            if (result.add(child.key)) queue.add(child.key)
+        }
+    }
+    return result
+}
 
 
 private fun defaultTodayDueMillis(): Long {
@@ -136,6 +175,7 @@ fun EditorDialog(
     prefillNote: String? = null,
     prefillPriority: Long? = null,
     prefillProjectId: Long? = null,
+    focusSubtaskInput: Boolean = false,
     sourceIdeaId: Long? = null,
     allowDropAttachments: Boolean = true,
     onSaved: (() -> Unit)? = null,
@@ -145,8 +185,17 @@ fun EditorDialog(
     val existing = remember(taskId) { taskId?.let { db.yiqi.tasksQueries.selectTaskById(it).executeAsOneOrNull() } }
     val initialSubs = remember(existing) {
         existing?.let {
-            db.yiqi.subsQueries.selectForTask(it._id).executeAsList().map { s ->
-                SubDraft(key = "sub-${s._id}", title = s.title, done = s.done != 0L)
+            val raw = db.yiqi.subsQueries.selectForTask(it._id).executeAsList()
+            val aliveIds = raw.mapTo(HashSet()) { s -> s._id }
+            raw.map { s ->
+                SubDraft(
+                    key = "sub-${s._id}",
+                    existingId = s._id,
+                    parentKey = s.parent_id?.takeIf { pid -> pid in aliveIds }?.let { pid -> "sub-$pid" },
+                    title = s.title,
+                    done = s.done != 0L,
+                    priority = Pal.normalizePriority(s.priority),
+                )
             }
         } ?: emptyList()
     }
@@ -164,6 +213,8 @@ fun EditorDialog(
     var note by remember(existing, prefillNote) { mutableStateOf(initialNote) }
     var subs by remember(existing) { mutableStateOf(initialSubs) }
     var newSubText by remember(existing) { mutableStateOf("") }
+    var addingChildParentKey by remember(existing) { mutableStateOf<String?>(null) }
+    var childSubText by remember(existing) { mutableStateOf("") }
     var due by remember(existing, prefillDue, initialProjectId) { mutableStateOf(initialDue) }
     var end by remember(existing) { mutableStateOf(initialEnd) }
     var priority by remember(existing, prefillPriority) { mutableStateOf(initialPriority) }
@@ -173,11 +224,7 @@ fun EditorDialog(
         db.yiqi.listsQueries.selectAllLists().executeAsList()
             .filter { it.deleted == 0L && it.default_kind != 2L }
     }
-    val projects = remember {
-        db.yiqi.projectsQueries.selectActiveProjects().executeAsList()
-    }
     var showListMenu by remember { mutableStateOf(false) }
-    var showProjectMenu by remember { mutableStateOf(false) }
     var datePick by remember { mutableStateOf(false) }
     var timePick by remember { mutableStateOf(false) }
     var endPick by remember { mutableStateOf(false) }
@@ -200,7 +247,8 @@ fun EditorDialog(
         selectedListId != existing?.list_id ||
         reminders != originalReminders ||
         newSubText.isNotBlank() ||
-        subs.map { it.title to it.done } != initialSubs.map { it.title to it.done }
+        subs.map { listOf(it.key, it.parentKey, it.title, it.done, it.priority) } !=
+        initialSubs.map { listOf(it.key, it.parentKey, it.title, it.done, it.priority) }
 
     LaunchedEffect(Unit) {
         delay(50)
@@ -240,18 +288,32 @@ fun EditorDialog(
         if (end != null && end!! <= newDue) end = null
     }
 
-    /** 取消项目归属时若仍无日期，自动回填默认今天时间（普通待办 due 必填口径）。 */
-    fun clearProject() {
-        projectId = null
-        if (due == null) due = defaultTodayDueMillis()
-        if (due == null) end = null
-    }
-
     fun appendNewSub() {
         val clean = newSubText.trim()
         if (clean.isNotEmpty()) {
             subs = subs + SubDraft(title = clean, done = false)
             newSubText = ""
+        }
+    }
+
+    fun toggleDraftSubCascade(targetKey: String, checked: Boolean) {
+        val subtree = collectDraftSubtreeKeys(subs, targetKey)
+        val byKey = subs.associateBy { it.key }
+        val ancestorsToUncheck = HashSet<String>()
+        if (!checked) {
+            var pKey = byKey[targetKey]?.parentKey
+            val visited = HashSet<String>().apply { add(targetKey) }
+            while (pKey != null && visited.add(pKey)) {
+                ancestorsToUncheck += pKey
+                pKey = byKey[pKey]?.parentKey
+            }
+        }
+        subs = subs.map { s ->
+            when {
+                s.key in subtree -> s.copy(done = checked)
+                s.key in ancestorsToUncheck -> s.copy(done = false)
+                else -> s
+            }
         }
     }
 
@@ -374,28 +436,35 @@ fun EditorDialog(
                                     color = MaterialTheme.colorScheme.primary,
                                 )
                             }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "添加子任务后自动归入「项目」",
+                                fontSize = 11.sp,
+                                color = if (focusSubtaskInput) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.8f),
+                            )
                         }
                         Spacer(Modifier.height(6.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-                            subs.forEachIndexed { idx, sub ->
+                            val orderedSubs = remember(subs) { orderedDraftTree(subs) }
+                            orderedSubs.forEach { (sub, depth) ->
+                                val subAccent = Pal.priorityRing(sub.priority, false)
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.fillMaxWidth()
+                                        .padding(start = (depth.coerceAtMost(4) * 18).dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(MaterialTheme.colorScheme.surfaceContainerLow)
                                         .padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                                 ) {
                                     Checkbox(
                                         checked = sub.done,
-                                        onCheckedChange = { checked ->
-                                            subs = subs.toMutableList().also { it[idx] = sub.copy(done = checked) }
-                                        },
+                                        onCheckedChange = { checked -> toggleDraftSubCascade(sub.key, checked) },
                                         modifier = Modifier.size(30.dp),
                                     )
                                     OutlinedTextField(
                                         value = sub.title,
                                         onValueChange = { value ->
-                                            subs = subs.toMutableList().also { it[idx] = sub.copy(title = value) }
+                                            subs = subs.map { if (it.key == sub.key) it.copy(title = value) else it }
                                         },
                                         singleLine = true,
                                         textStyle = MaterialTheme.typography.bodyMedium.copy(
@@ -405,13 +474,81 @@ fun EditorDialog(
                                         ),
                                         modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
                                     )
-                                    DesktopTooltip("删除子任务") {
+                                    DesktopTooltip("切换优先级（高/中/低）") {
+                                        Box(
+                                            Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(subAccent.copy(alpha = 0.14f))
+                                                .clickable {
+                                                    val next = when (Pal.normalizePriority(sub.priority)) {
+                                                        0L -> 2L
+                                                        2L -> 3L
+                                                        else -> 0L
+                                                    }
+                                                    subs = subs.map { if (it.key == sub.key) it.copy(priority = next) else it }
+                                                }
+                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        ) {
+                                            Text(Pal.priorityLabel(sub.priority), fontSize = 10.5.sp, fontWeight = FontWeight.Medium, color = subAccent)
+                                        }
+                                    }
+                                    DesktopTooltip("添加下级子任务") {
                                         IconButton(
-                                            onClick = { subs = subs.filterNot { it.key == sub.key } },
-                                            modifier = Modifier.size(26.dp),
+                                            onClick = { addingChildParentKey = sub.key; childSubText = "" },
+                                            modifier = Modifier.size(24.dp),
+                                        ) {
+                                            Icon(Icons.Filled.Add, "添加下级", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                    }
+                                    DesktopTooltip("删除子任务（含下级）") {
+                                        IconButton(
+                                            onClick = {
+                                                val removeKeys = collectDraftSubtreeKeys(subs, sub.key)
+                                                subs = subs.filterNot { it.key in removeKeys }
+                                                if (addingChildParentKey in removeKeys) addingChildParentKey = null
+                                            },
+                                            modifier = Modifier.size(24.dp),
                                         ) {
                                             Icon(Icons.Filled.Close, "删除子任务", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.outline)
                                         }
+                                    }
+                                }
+                                if (addingChildParentKey == sub.key) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth().padding(start = ((depth + 1).coerceAtMost(4) * 18).dp),
+                                    ) {
+                                        OutlinedTextField(
+                                            value = childSubText,
+                                            onValueChange = { childSubText = it },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(10.dp),
+                                            placeholder = { Text("输入下级子任务（回车新增）", fontSize = 12.sp) },
+                                            modifier = Modifier.weight(1f).onPreviewKeyEvent { ev ->
+                                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter && !ev.isCtrlPressed && !ev.isShiftPressed && !ev.isAltPressed) {
+                                                    val clean = childSubText.trim()
+                                                    if (clean.isNotEmpty()) {
+                                                        subs = subs + SubDraft(parentKey = sub.key, title = clean, done = false)
+                                                    }
+                                                    addingChildParentKey = null
+                                                    childSubText = ""
+                                                    true
+                                                } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
+                                                    addingChildParentKey = null
+                                                    childSubText = ""
+                                                    true
+                                                } else false
+                                            },
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        TextButton(onClick = {
+                                            val clean = childSubText.trim()
+                                            if (clean.isNotEmpty()) {
+                                                subs = subs + SubDraft(parentKey = sub.key, title = clean, done = false)
+                                            }
+                                            addingChildParentKey = null
+                                            childSubText = ""
+                                        }) { Text("添加") }
                                     }
                                 }
                             }
@@ -530,39 +667,6 @@ fun EditorDialog(
                         }
                         Box {
                             EditorRow(
-                                "所属项目",
-                                projects.firstOrNull { it._id == projectId }?.title ?: "无项目",
-                            ) { showProjectMenu = true }
-                            DropdownMenu(
-                                expanded = showProjectMenu,
-                                onDismissRequest = { showProjectMenu = false },
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("无项目") },
-                                    onClick = {
-                                        showProjectMenu = false
-                                        clearProject()
-                                    },
-                                )
-                                projects.forEach { p ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Box(Modifier.size(8.dp).background(Pal.paint(Color(p.color.toInt()), false), CircleShape))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text(p.title)
-                                            }
-                                        },
-                                        onClick = {
-                                            projectId = p._id
-                                            showProjectMenu = false
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                        Box {
-                            EditorRow(
                                 "清单",
                                 taskLists.firstOrNull { it._id == selectedListId }?.name ?: "无清单",
                             ) { showListMenu = true }
@@ -588,7 +692,7 @@ fun EditorDialog(
                                 }
                             }
                         }
-                        EditorRow("优先级", when (priority) { 2L -> "中"; 3L -> "高"; else -> "无 / 低" }) { showPriority = true }
+                        EditorRow("优先级", Pal.priorityLabel(priority)) { showPriority = true }
                     }
                     DesktopVerticalScrollbar(dialogScroll)
                 }
@@ -717,14 +821,15 @@ fun EditorDialog(
         )
     }
     if (showPriority) {
+        val currentPriority = Pal.normalizePriority(priority)
         AlertDialog(
             onDismissRequest = { showPriority = false },
             title = { Text("优先级") },
             text = {
                 Column {
-                    listOf(0L to "无 / 低", 2L to "中", 3L to "高").forEach { (v, name) ->
+                    listOf(3L to "高", 2L to "中", 0L to "低").forEach { (v, name) ->
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { priority = v; showPriority = false }) {
-                            RadioButton(v == priority, onClick = { priority = v; showPriority = false })
+                            RadioButton(v == currentPriority, onClick = { priority = v; showPriority = false })
                             Box(Modifier.size(10.dp).background(Pal.priority(v), CircleShape))
                             Spacer(Modifier.width(8.dp))
                             Text(name)
@@ -817,17 +922,50 @@ private fun saveTask(
     val db = DesktopApp.db
     val now = System.currentTimeMillis()
     fun replaceSubs(taskId: Long) {
-        db.yiqi.subsQueries.softDeleteForTask(now, now, taskId)
-        subs.forEachIndexed { idx, s ->
-            db.yiqi.subsQueries.insertSubFull(
-                taskId,
-                s.title.trim(),
-                if (s.done) 1L else 0L,
-                idx.toLong(),
-                0L,
-                UUID.randomUUID().toString(),
-                now,
-            )
+        val prevSubs = db.yiqi.subsQueries.selectForTask(taskId).executeAsList()
+        val keptIds = subs.mapNotNullTo(HashSet()) { it.existingId }
+        for (old in prevSubs) {
+            if (old._id !in keptIds) {
+                db.yiqi.subsQueries.softDeleteSub(now, now, old._id)
+            }
+        }
+        val keyToDbId = HashMap<String, Long>()
+        for (s in subs) {
+            s.existingId?.let { keyToDbId[s.key] = it }
+        }
+        val ordered = orderedDraftTree(subs)
+        val siblingIndexByParent = HashMap<String?, Long>()
+        for ((s, _) in ordered) {
+            val resolvedParentId = s.parentKey?.let { keyToDbId[it] }
+            val sort = siblingIndexByParent[s.parentKey] ?: 0L
+            siblingIndexByParent[s.parentKey] = sort + 1L
+            val normPrio = Pal.normalizePriority(s.priority)
+            val doneFlag = if (s.done) 1L else 0L
+            if (s.existingId != null) {
+                db.yiqi.subsQueries.updateSubFull(
+                    parent_id = resolvedParentId,
+                    title = s.title.trim(),
+                    done = doneFlag,
+                    priority = normPrio,
+                    sort = sort,
+                    updated_at = now,
+                    _id = s.existingId,
+                )
+            } else {
+                val uuid = UUID.randomUUID().toString()
+                db.yiqi.subsQueries.insertSubTree(
+                    task = taskId,
+                    parent_id = resolvedParentId,
+                    title = s.title.trim(),
+                    done = doneFlag,
+                    priority = normPrio,
+                    sort = sort,
+                    deleted = 0L,
+                    uuid = uuid,
+                    updated_at = now,
+                )
+                keyToDbId[s.key] = db.yiqi.subsQueries.selectSubIdByUuid(uuid).executeAsOne()
+            }
         }
     }
     if (existing != null) {

@@ -828,8 +828,10 @@ class SyncService(
                 "subs",
                 listOf(
                     ColDef.Str("task_uuid", required = true),
+                    ColDef.Str("parent_uuid", nullable = true),
                     ColDef.Str("title", required = true),
                     ColDef.Int64("done", default = 0L),
+                    ColDef.Int64("priority", default = 0L),
                     ColDef.Int64("sort", default = 0L),
                 ),
             ),

@@ -12,7 +12,7 @@ import app.cash.sqldelight.db.SqlDriver
  */
 object SchemaMigrations {
 
-    const val CURRENT_VERSION: Long = 6L
+    const val CURRENT_VERSION: Long = 7L
     const val UNFILED_LIST_UUID = "7c3a1d9e-4b2f-4c6a-8d5e-1f0a2b3c4d5e"
 
     private val SYNCED_TABLES = listOf(
@@ -107,6 +107,9 @@ object SchemaMigrations {
                 }
                 if (!tableExists(driver, "projects")) {
                     YiqiDatabase.Schema.migrate(driver, 5L, 6L).value
+                }
+                if ("parent_id" !in tableColumns(driver, "subs")) {
+                    YiqiDatabase.Schema.migrate(driver, 6L, 7L).value
                 }
                 writeUserVersion(driver, CURRENT_VERSION)
             }
