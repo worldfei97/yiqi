@@ -32,13 +32,12 @@
 
 ## 构建环境
 
-- JDK 17：`C:\Program Files\Eclipse Adoptium\jdk-17.0.20.101-hotspot\`
-- Android SDK：`F:\20_projects\tools\android-sdk`（platform-tools / emulator / build-tools 35 齐全）
-- 离线 Gradle：`F:\20_projects\tools\gradle-8.9\bin\gradle.bat`，配 `GRADLE_USER_HOME=F:\20_projects\tools\gradle-user` 可完全离线构建
-- 本仓库构建在上述命令后加 `-p "F:\20_projects\yiqi"`；版本组合 Kotlin 2.2.21 / CMP 1.9.0 / AGP 8.7.3 / material3 1.9.0，KMP 依赖已一次性入 `gradle-user` 缓存，恒可 `--offline`（版本坑见 `docs/phase-a.md`）
-- 桌面 MSI 打包的 WiX 在 `F:\20_projects\tools\wix3`（nuget `Wix` 3.11.2 解压，github 资产被网络重置）：`WIX_PATH=F:\20_projects\tools\wix3 JAVA_TOOL_OPTIONS="-Dcompose.desktop.application.downloadWix=false" gradle.bat :desktopApp:packageMsi`（见 `docs/phase-d.md`）
-- 模拟器：AVD「ReminderTest」（Android 15），emulator 在 SDK 目录内
-- 构建命令一律 `--offline`（依赖已在 .gradle-user 缓存）
+- JDK 17：通过 `JAVA_HOME` 指定
+- Android SDK：通过 `ANDROID_HOME` 或根目录 `local.properties`（`sdk.dir=...`）指定（需 `compileSdk 35` / `build-tools 35`）
+- Gradle：使用仓库根目录 `./gradlew` / `.\gradlew.bat`（Gradle 8.9）；离线环境可配置 `GRADLE_USER_HOME` 并附加 `--offline`
+- 版本组合：Kotlin 2.2.21 / CMP 1.9.0 / AGP 8.7.3 / material3 1.9.0（版本坑见 `docs/phase-a.md`）
+- 桌面 MSI 打包：使用 WiX Toolset 3.11+（`WIX_PATH` 或系统 `PATH`），执行 `JAVA_TOOL_OPTIONS="-Dcompose.desktop.application.downloadWix=false" ./gradlew :desktopApp:packageYiqiMsi`（见 `docs/phase-d.md`）
+- Android 模拟器：建议 Android 15（API 35）AVD 进行真机/模拟器验收
 
 ## 验证纪律
 

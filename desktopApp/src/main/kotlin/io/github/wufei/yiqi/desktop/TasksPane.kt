@@ -544,6 +544,7 @@ fun TasksPane(
                         val now = System.currentTimeMillis()
                         db.yiqi.tasksQueries.markCompleted(now, now, task._id)
                         DesktopApp.bump()
+                        DesktopPetController.onYiqiGoalCompleted(task.title)
                     },
                     onMoveQuadrant = { task, target ->
                         val now = System.currentTimeMillis()
@@ -766,7 +767,10 @@ private fun TaskRow(
     fun toggleDone() {
         val now = System.currentTimeMillis()
         if (done) db.yiqi.tasksQueries.unmarkTask(now, t._id)
-        else db.yiqi.tasksQueries.markCompleted(now, now, t._id)
+        else {
+            db.yiqi.tasksQueries.markCompleted(now, now, t._id)
+            DesktopPetController.onYiqiGoalCompleted(t.title)
+        }
         DesktopApp.bump()
     }
 

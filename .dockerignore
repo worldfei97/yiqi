@@ -13,6 +13,7 @@ desktopApp/
 shared/
 design/
 docs/
-效果图/
+e2e/
+.github/
 *.png
 data/

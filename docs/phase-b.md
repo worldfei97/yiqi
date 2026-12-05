@@ -59,7 +59,7 @@ shared/src/
 ## 命令
 
 ```bash
-... gradle.bat -p "F:\20_projects\yiqi" :shared:jvmTest :androidApp:assembleDebug :androidApp:assembleDebugAndroidTest :desktopApp:compileKotlin --offline
+./gradlew :shared:jvmTest :androidApp:assembleDebug :androidApp:assembleDebugAndroidTest :desktopApp:compileKotlin --offline
 ```
 
 仪器层实跑（阶段 C，需模拟器 + 密钥流程）：主包 release 覆盖安装保数据，测试 APK 同密钥重签后 `am instrument -w io.github.wufei.yiqi.test/io.github.wufei.yiqi.android.CoreInstrumentation`。

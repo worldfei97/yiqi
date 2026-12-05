@@ -43,7 +43,7 @@ desktopApp/src/main/kotlin/io/github/wufei/yiqi/desktop/
 └── Main.kt         主窗口（侧栏+待办页+快速添加）+ EditorDialog + SettingsDialog（备份）+ NewListDialog
 ```
 
-命令：`gradle.bat -p F:\20_projects\yiqi :desktopApp:run`（数据在 `%APPDATA%\yiqi\`）。
+命令：`./gradlew :desktopApp:run`（数据在 `%APPDATA%\yiqi\`）。
 
 ## 第二批（D-2，2026-11-13）
 
@@ -61,9 +61,9 @@ GitHub release 资产被网络重置（`downloadWix` 任务失败）。解法：
 
 ```bash
 curl -sL https://api.nuget.org/v3-flatcontainer/wix/3.11.2/wix.3.11.2.nupkg -o wix.nupkg
-# 解压 tools/* 到 F:\20_projects\tools\wix3
-WIX_PATH="F:\20_projects\tools\wix3" JAVA_TOOL_OPTIONS="-Dcompose.desktop.application.downloadWix=false" \
-  gradle.bat :desktopApp:packageMsi
+# 解压 tools/* 到 <WIX_PATH>
+WIX_PATH="<WIX_PATH>" JAVA_TOOL_OPTIONS="-Dcompose.desktop.application.downloadWix=false" \
+  ./gradlew :desktopApp:packageMsi
 ```
 
 ### 验收方法教训

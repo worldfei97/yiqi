@@ -1,7 +1,7 @@
 param(
     [ValidateSet('1', '2', '3', '4', 'all')]
     [string]$Tier = 'all',
-    [string]$RepoRoot = 'F:\20_projects\yiqi'
+    [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot)
 )
 
 Set-StrictMode -Version Latest
@@ -67,18 +67,41 @@ function Read-GradleProperties {
     return $map
 }
 
+function Resolve-AndroidSdkRoot {
+    param([string]$Root)
+    foreach ($cand in @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT)) {
+        if (-not [string]::IsNullOrWhiteSpace($cand) -and (Test-Path $cand)) {
+            return $cand
+        }
+    }
+    $localProps = Join-Path $Root 'local.properties'
+    if (Test-Path $localProps) {
+        foreach ($line in Get-Content -Path $localProps -Encoding UTF8) {
+            if ($line -match '^\s*sdk\.dir\s*=\s*(.+)$') {
+                $raw = $Matches[1].Trim().Replace('\\', '\').Replace('\:', ':')
+                if (Test-Path $raw) { return $raw }
+            }
+        }
+    }
+    return $null
+}
+
 function Find-ApkSigner {
-    $buildToolsRoot = 'F:\20_projects\tools\android-sdk\build-tools'
-    if (-not (Test-Path $buildToolsRoot)) {
-        return $null
+    $sdkRoot = Resolve-AndroidSdkRoot -Root $RepoRoot
+    if (-not [string]::IsNullOrWhiteSpace($sdkRoot)) {
+        $buildToolsRoot = Join-Path $sdkRoot 'build-tools'
+        if (Test-Path $buildToolsRoot) {
+            $preferred = Join-Path $buildToolsRoot '35.0.0\apksigner.bat'
+            if (Test-Path $preferred) { return $preferred }
+            $dirs = @(Get-ChildItem -Path $buildToolsRoot -Directory | Sort-Object Name -Descending)
+            foreach ($d in $dirs) {
+                $cand = Join-Path $d.FullName 'apksigner.bat'
+                if (Test-Path $cand) { return $cand }
+            }
+        }
     }
-    $preferred = Join-Path $buildToolsRoot '35.0.0\apksigner.bat'
-    if (Test-Path $preferred) { return $preferred }
-    $dirs = @(Get-ChildItem -Path $buildToolsRoot -Directory | Sort-Object Name -Descending)
-    foreach ($d in $dirs) {
-        $cand = Join-Path $d.FullName 'apksigner.bat'
-        if (Test-Path $cand) { return $cand }
-    }
+    $cmd = Get-Command apksigner -ErrorAction SilentlyContinue
+    if ($null -ne $cmd) { return $cmd.Source }
     return $null
 }
 
@@ -237,8 +260,10 @@ if ($runTier2) {
         Assert-True ($androidGradle -match 'applicationId\s*=\s*"io\.github\.wufei\.yiqi"') 'applicationId mismatch'
         $ksPropsPath = Join-Path $RepoRoot 'keystore.properties'
         $ksPath = Join-Path $RepoRoot 'yiqi.keystore'
-        Assert-True (Test-Path $ksPropsPath) 'Missing keystore.properties'
-        Assert-True (Test-Path $ksPath) 'Missing yiqi.keystore'
+        if (-not (Test-Path $ksPropsPath) -or -not (Test-Path $ksPath)) {
+            Write-Host '[SKIP] T2-8.3 - Missing local signing keystore (expected in clean open-source checkout)'
+            return
+        }
 
         $apk = Join-Path $RepoRoot 'androidApp\build\outputs\apk\release\yiqi-1.0.apk'
         Assert-True (Test-Path $apk) "Missing signed APK for cert check: $apk"
@@ -253,8 +278,16 @@ if ($runTier2) {
         $apkCertSha = $Matches[1].ToLowerInvariant()
 
         $ksProps = Read-GradleProperties -PropsPath $ksPropsPath
-        $keytool = 'C:\Program Files\Eclipse Adoptium\jdk-17.0.20.101-hotspot\bin\keytool.exe'
-        Assert-True (Test-Path $keytool) "keytool.exe not found at $keytool"
+        $keytool = $null
+        if (-not [string]::IsNullOrWhiteSpace($env:JAVA_HOME)) {
+            $cand = Join-Path $env:JAVA_HOME 'bin\keytool.exe'
+            if (Test-Path $cand) { $keytool = $cand }
+        }
+        if ($null -eq $keytool) {
+            $ktCmd = Get-Command keytool -ErrorAction SilentlyContinue
+            if ($null -ne $ktCmd) { $keytool = $ktCmd.Source }
+        }
+        Assert-True (-not [string]::IsNullOrWhiteSpace($keytool) -and (Test-Path $keytool)) "keytool not found (set JAVA_HOME or add keytool to PATH)"
         $ktOut = & $keytool -list -v -keystore $ksPath -storepass $ksProps['storePassword'] -alias $ksProps['keyAlias'] 2>&1
         if ($LASTEXITCODE -ne 0) {
             throw "keytool failed: $($ktOut -join '; ')"

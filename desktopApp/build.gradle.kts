@@ -60,7 +60,7 @@ tasks.matching { it.name == "createRuntimeImage" }.configureEach {
         exec {
             commandLine(
                 jlink.absolutePath,
-                "--add-modules", "java.base,java.desktop,java.logging,java.sql,java.naming,java.management,jdk.crypto.ec,jdk.unsupported",
+                "--add-modules", "java.base,java.desktop,java.logging,java.sql,java.naming,java.management,jdk.crypto.ec,jdk.unsupported,jdk.httpserver",
                 "--strip-debug", "--no-header-files", "--no-man-pages",
                 "--output", out.absolutePath,
             )
@@ -75,8 +75,16 @@ tasks.register("packageYiqiMsi") {
     description = "Build branded Chinese MSI installer (Product Name = 意栖, custom wizard artwork & icons)"
     dependsOn("createDistributable")
     doLast {
-        val wixDir = File(System.getenv("WIX_PATH") ?: "F:\\20_projects\\tools\\wix3")
-        require(File(wixDir, "candle.exe").isFile) { "WiX3 not found in ${wixDir.absolutePath}" }
+        val wixDir = listOfNotNull(
+            System.getenv("WIX_PATH")?.takeIf { it.isNotBlank() }?.let(::File),
+            System.getenv("WIX")?.takeIf { it.isNotBlank() }?.let { File(it, "bin") },
+            System.getenv("PATH")
+                ?.split(File.pathSeparator)
+                ?.firstOrNull { File(it, "candle.exe").isFile }
+                ?.let(::File),
+            File("C:\\Program Files (x86)\\WiX Toolset v3.11\\bin"),
+        ).firstOrNull { File(it, "candle.exe").isFile }
+            ?: error("WiX Toolset v3.11 not found (candle.exe). Install WiX 3.11+ or set WIX_PATH.")
         val javaBin = File(System.getProperty("java.home"), "bin/java.exe")
         val appDir = layout.buildDirectory.dir("compose/binaries/main/app/yiqi").get().asFile
         val workDir = layout.buildDirectory.dir("installer").get().asFile.apply { mkdirs() }

@@ -5,19 +5,34 @@ param(
     [string]$Mode = 'shared',
     [string]$ServerUrl = '',
     [switch]$ValidateOnly,
-    [switch]$SkipGradle
+    [switch]$SkipGradle,
+    [switch]$Offline
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
-$JavaHomePath = 'C:\Program Files\Eclipse Adoptium\jdk-17.0.20.101-hotspot'
-$GradleUserHomePath = 'F:\20_projects\tools\gradle-user'
-$GradleBatPath = 'F:\20_projects\tools\gradle-8.9\bin\gradle.bat'
+$JavaHomePath = $env:JAVA_HOME
+if ([string]::IsNullOrWhiteSpace($JavaHomePath)) {
+    $javaCmd = Get-Command java -ErrorAction SilentlyContinue
+    if ($null -ne $javaCmd) {
+        $JavaHomePath = Split-Path -Parent (Split-Path -Parent $javaCmd.Source)
+    }
+}
 
-$env:JAVA_HOME = $JavaHomePath
-$env:GRADLE_USER_HOME = $GradleUserHomePath
+$GradleCmd = $env:GRADLE_BIN
+if ([string]::IsNullOrWhiteSpace($GradleCmd)) {
+    $wrapperBat = Join-Path $RepoRoot 'gradlew.bat'
+    if (Test-Path $wrapperBat) {
+        $GradleCmd = $wrapperBat
+    } else {
+        $gradleCmdInfo = Get-Command gradle -ErrorAction SilentlyContinue
+        if ($null -ne $gradleCmdInfo) {
+            $GradleCmd = $gradleCmdInfo.Source
+        }
+    }
+}
 
 function Get-SharedTestsFilter {
     param([string]$SelectedTier)
@@ -148,7 +163,8 @@ if ($ValidateOnly) {
     Test-FixturesIntegrity -FixturesDir (Join-Path $PSScriptRoot 'fixtures')
 
     $filter = Get-SharedTestsFilter -SelectedTier $Tier
-    $sharedPlan = if ($Mode -eq 'shared' -or $Mode -eq 'all') { "ACTIVE -> :shared:jvmTest --offline --tests `"$filter`"" } else { 'skipped by -Mode' }
+    $offlineFlag = if ($Offline) { ' --offline' } else { '' }
+    $sharedPlan = if ($Mode -eq 'shared' -or $Mode -eq 'all') { "ACTIVE -> :shared:jvmTest$offlineFlag --tests `"$filter`"" } else { 'skipped by -Mode' }
     $serverPlan = if ($Mode -eq 'server' -or $Mode -eq 'all') { "ACTIVE -> e2e/server-e2e.ps1 -Tier $Tier" } else { 'skipped by -Mode' }
     $artifactsPlan = if ($Mode -eq 'artifacts' -or $Mode -eq 'all') { "ACTIVE -> e2e/artifacts-e2e.ps1 -Tier $Tier" } else { 'skipped by -Mode' }
     Write-Host ''
@@ -164,13 +180,17 @@ if ($ValidateOnly) {
 $hasFailure = $false
 
 if (($Mode -eq 'shared' -or $Mode -eq 'all') -and (-not $SkipGradle)) {
-    if (-not (Test-Path $GradleBatPath)) {
-        [Console]::Error.WriteLine("ERROR: Offline Gradle not found at $GradleBatPath")
+    if ([string]::IsNullOrWhiteSpace($GradleCmd) -or -not (Test-Path $GradleCmd)) {
+        [Console]::Error.WriteLine("ERROR: Gradle executable not found. Ensure gradlew.bat exists or set GRADLE_BIN / PATH.")
         exit 1
     }
     $filter = Get-SharedTestsFilter -SelectedTier $Tier
-    Write-Host "=== Running :shared:jvmTest --offline --tests `"$filter`" ==="
-    & $GradleBatPath -p $RepoRoot :shared:jvmTest --offline --tests $filter
+    $gradleArgs = @('-p', $RepoRoot, ':shared:jvmTest', '--tests', $filter)
+    if ($Offline) {
+        $gradleArgs += '--offline'
+    }
+    Write-Host "=== Running :shared:jvmTest $($gradleArgs -join ' ') ==="
+    & $GradleCmd @gradleArgs
     if ($LASTEXITCODE -ne 0) {
         $hasFailure = $true
         [Console]::Error.WriteLine("ERROR: :shared:jvmTest failed with exit code $LASTEXITCODE")
@@ -205,7 +225,9 @@ if ($Mode -eq 'server' -or $Mode -eq 'all') {
                 $psi.WorkingDirectory = $RepoRoot
                 $psi.UseShellExecute = $false
                 $psi.CreateNoWindow = $true
-                $psi.EnvironmentVariables['JAVA_HOME'] = $JavaHomePath
+                if (-not [string]::IsNullOrWhiteSpace($JavaHomePath)) {
+                    $psi.EnvironmentVariables['JAVA_HOME'] = $JavaHomePath
+                }
                 $psi.EnvironmentVariables['YIQI_HOST'] = '127.0.0.1'
                 $psi.EnvironmentVariables['YIQI_SERVER_PORT'] = "$port"
                 $psi.EnvironmentVariables['YIQI_PORT'] = "$port"

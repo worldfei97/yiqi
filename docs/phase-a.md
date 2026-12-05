@@ -46,12 +46,11 @@
 ## 构建与测试命令
 
 ```bash
-JAVA_HOME="C:\Program Files\Eclipse Adoptium\jdk-17.0.20.101-hotspot" \
-GRADLE_USER_HOME="F:\20_projects\tools\gradle-user" \
-"F:\20_projects\tools\gradle-8.9\bin\gradle.bat" -p "F:\20_projects\yiqi" \
-  :shared:jvmTest :androidApp:assembleDebug :desktopApp:compileKotlin --offline
+JAVA_HOME="<JDK_17_HOME>" \
+GRADLE_USER_HOME="<GRADLE_USER_HOME>" \
+./gradlew :shared:jvmTest :androidApp:assembleDebug :desktopApp:compileKotlin --offline
 ```
 
-桌面窗口：`... gradle.bat -p "F:\20_projects\yiqi" :desktopApp:run`。
+桌面窗口：`./gradlew :desktopApp:run`。
 
 首次拉依赖需去掉 `--offline`（KMP/CMP 依赖已一次性补进 `.gradle-user` 缓存，之后恒可离线）。

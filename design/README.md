@@ -20,13 +20,12 @@
 ## 重新生成桌面资源
 
 ```bash
-JDK="/c/Program Files/Eclipse Adoptium/jdk-17.0.20.101-hotspot"
-mkdir -p /tmp/yiqi-gen && "$JDK/bin/javac" -d /tmp/yiqi-gen design/tools/GenIcon.java
-"$JDK/bin/java" -cp /tmp/yiqi-gen GenIcon "F:/20_projects/yiqi"
+mkdir -p /tmp/yiqi-gen && "$JAVA_HOME/bin/javac" -d /tmp/yiqi-gen design/tools/GenIcon.java
+"$JAVA_HOME/bin/java" -cp /tmp/yiqi-gen GenIcon .
 ```
 
 GenIcon.java 内嵌同一套几何常量，改图标先改 `design/icon.svg`，再同步改 GenIcon 与 Android 矢量。
 
-## 探索记录
+## 说明
 
-`concept-b-nest.svg`（落巢）、`concept-c-roof-check.svg`（檐下勾）为落选方向；`variant-*.svg` 为方案 A 的鸟形/符号迭代（最终取 A3「落点」，弃鸟形）。`preview.html` / `birds.html` 是对比页；`*.png` 为渲染预览，不入仓。
+最终采用「落点」极简方案；渲染预览图（`*.png`）不入仓。

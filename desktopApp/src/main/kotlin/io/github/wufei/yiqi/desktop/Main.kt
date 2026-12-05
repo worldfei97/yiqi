@@ -413,6 +413,10 @@ fun main(args: Array<String>) {
         DesktopApp.trayMenuAnchor.value?.let { anchor ->
             DesktopTrayMenuWindow(anchor, dark)
         }
+
+        // Windows 2.5D 桌宠与伴生 4-Tab 面板
+        DesktopPetWindow(dark = dark)
+        DesktopPetPanelWindow(dark = dark)
     }
 }
 

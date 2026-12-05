@@ -7,9 +7,9 @@
 
 ## 执行约束与验证要求（交接必读）
 
-1. **离线构建**：所有 Gradle 命令一律带 `--offline`，环境路径遵循根目录 `AGENTS.md`：
-   - `GRADLE_USER_HOME=F:\20_projects\tools\gradle-user`
-   - `F:\20_projects\tools\gradle-8.9\bin\gradle.bat -p "F:\20_projects\yiqi" ... --offline`
+1. **离线构建**：离线环境执行 Gradle 命令可带 `--offline`（配置好 `GRADLE_USER_HOME` 缓存）：
+   - `GRADLE_USER_HOME=<GRADLE_USER_HOME>`
+   - `./gradlew ... --offline`
 2. **安装与保数据**：使用 `:androidApp:assembleRelease --offline` 产出带 `yiqi.keystore` 签名的 APK 覆盖安装，**不要使用 AGP `connected*` 任务**（会卸载清数据）。
 3. **测试与验收**：
    - 修改完成后需跑通 `:shared:jvmTest --offline`（如有共享层改动）及 `:androidApp:assembleRelease --offline`。
