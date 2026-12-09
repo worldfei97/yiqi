@@ -76,6 +76,7 @@ docker compose up -d   # 映射 8742 端口与 ./data 持久化卷
 
 - [产品与架构演进路线图](docs/roadmap.md)
 - [Windows 桌面端 UI 与交互设计规范](docs/desktop-ui-ux-polish.md)
+- [3D 桌宠渲染（VRM）架构与取舍](docs/pet3d.md)
 - [图标规范](design/README.md)
 - [历史遗产与踩坑记录](docs/legacy.md)
 - [阶段 A](docs/phase-a.md) · [阶段 B](docs/phase-b.md) · [阶段 C](docs/phase-c.md) · [阶段 D](docs/phase-d.md)
