@@ -23,7 +23,8 @@ dependencies {
     // 3D 桌宠渲染（实验）：libGDX 离屏渲染，帧读回后画进现有透明窗
     implementation("com.badlogicgames.gdx:gdx:1.13.1")
     implementation("com.badlogicgames.gdx:gdx-backend-lwjgl3:1.13.1")
-    implementation("com.github.mgsx-dev.gdx-gltf:gltf:2.3.0")
+    // gdx-gltf 只在 JitPack 上，318KB，直接收进 libs 以保证离线可构建
+    implementation(files("libs/gdx-gltf-2.3.0.jar"))
     runtimeOnly("com.badlogicgames.gdx:gdx-platform:1.13.1:natives-desktop")
     testImplementation(kotlin("test"))
     testImplementation("junit:junit:4.13.2")
