@@ -44,6 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -80,6 +81,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.WindowDecoration
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.rememberDialogState
+import kotlinx.coroutines.delay
 import java.awt.Toolkit
 import java.awt.Window as AwtWindow
 import java.awt.datatransfer.StringSelection
@@ -94,13 +96,27 @@ object PetAssetCache {
     private val sprites = ConcurrentHashMap<PetCharacter, ImageBitmap>()
     private val portraits = ConcurrentHashMap<PetCharacter, ImageBitmap>()
     private val externalPacks = ConcurrentHashMap<PetCharacter, CharacterSpritePack>()
+    private val missingSprites = ConcurrentHashMap.newKeySet<PetCharacter>()
+    private val missingPortraits = ConcurrentHashMap.newKeySet<PetCharacter>()
 
-    fun spriteOf(ch: PetCharacter): ImageBitmap? = sprites.getOrPut(ch) {
-        loadBitmap(ch.spriteResourcePath) ?: return null
+    fun spriteOf(ch: PetCharacter): ImageBitmap? {
+        sprites[ch]?.let { return it }
+        if (ch in missingSprites) return null
+        val loaded = loadBitmap(ch.spriteResourcePath) ?: run {
+            missingSprites += ch
+            return null
+        }
+        return sprites.putIfAbsent(ch, loaded) ?: loaded
     }
 
-    fun portraitOf(ch: PetCharacter): ImageBitmap? = portraits.getOrPut(ch) {
-        loadBitmap(ch.portraitResourcePath) ?: return null
+    fun portraitOf(ch: PetCharacter): ImageBitmap? {
+        portraits[ch]?.let { return it }
+        if (ch in missingPortraits) return null
+        val loaded = loadBitmap(ch.portraitResourcePath) ?: run {
+            missingPortraits += ch
+            return null
+        }
+        return portraits.putIfAbsent(ch, loaded) ?: loaded
     }
 
     fun packOf(ch: PetCharacter): CharacterSpritePack = externalPacks[ch] ?: CharacterSpritePack.EMPTY
@@ -165,7 +181,17 @@ fun DesktopPetWindow(dark: Boolean) {
         LaunchedEffect(window) {
             runCatching {
                 window.isAlwaysOnTop = true
-                window.toFront()
+            }
+            // 句柄要等 AWT peer 真正创建；首次可能还是 0，重试几次
+            repeat(20) {
+                if (DesktopPetController.attachPetWindow(window)) return@LaunchedEffect
+                delay(50)
+            }
+        }
+        DisposableEffect(window) {
+            onDispose {
+                DesktopPetController.detachPetWindow()
+                DesktopPetController.setPointerOverPet(false)
             }
         }
         LaunchedEffect(winX, winY) {
@@ -209,6 +235,20 @@ private fun PetStageContent(
     }
     val interactionSource = remember { MutableInteractionSource() }
     val stageHovered by interactionSource.collectIsHoveredAsState()
+
+    // 立绘 alpha 掩码：决定透明留白是否放行鼠标（3D 模式下由渲染器写入）
+    val render3dOn = DesktopPetController.render3d.value
+    LaunchedEffect(ch, spritePackVersion, sprite, render3dOn) {
+        if (!render3dOn) PetHitMask.buildFromBitmap(sprite)
+    }
+    // 指针进入桌宠后整窗保持可点，直到指针离开（否则下巴上方的工具栏还没点到就穿透了）
+    LaunchedEffect(stageHovered) {
+        DesktopPetController.setPointerOverPet(stageHovered)
+    }
+    DisposableEffect(Unit) {
+        onDispose { DesktopPetController.setPointerOverPet(false) }
+    }
+
     var contextMenuOpen by remember { mutableStateOf(false) }
     var contextMenuOffset by remember { mutableStateOf(DpOffset(80.dp, 120.dp)) }
 
@@ -216,6 +256,7 @@ private fun PetStageContent(
     var hoverNormY by remember { mutableFloatStateOf(0f) }
     var tiltX by remember { mutableFloatStateOf(0f) }
     var tiltY by remember { mutableFloatStateOf(0f) }
+    var flingTiltShown by remember { mutableFloatStateOf(0f) }
 
     var animTime by remember { mutableFloatStateOf(0f) }
     var behaviorStartTime by remember { mutableFloatStateOf(0f) }
@@ -231,16 +272,42 @@ private fun PetStageContent(
             behaviorStartTime = 0f
             tiltX = 0f
             tiltY = 0f
+            flingTiltShown = 0f
             return@LaunchedEffect
         }
         val startNanos = withFrameNanos { it }
+        var lastLookNanos = 0L
+        var lastPetX = DesktopPetController.windowX.value
         while (true) {
             val now = withFrameNanos { it }
             animTime = ((now - startNanos) / 1_000_000_000.0).toFloat()
-            val targetTiltY = if (stageHovered) hoverNormX * 11f else 0f
-            val targetTiltX = if (stageHovered) -hoverNormY * 8f else 0f
-            tiltY += (targetTiltY - tiltY) * 0.16f
-            tiltX += (targetTiltX - tiltX) * 0.16f
+
+            // 全局视线：鼠标在别的窗口里，角色也会转头看过去
+            if (!stageHovered && now - lastLookNanos > 33_000_000L) {
+                lastLookNanos = now
+                DesktopPetWin32.cursorScreenPoint()?.let { cursor ->
+                    val look = PetPointerMath.normalizedLook(
+                        cursorX = cursor.first.toDouble(),
+                        cursorY = cursor.second.toDouble(),
+                        centerX = DesktopPetController.windowX.value + DesktopPetController.windowWidthPx() / 2.0,
+                        centerY = DesktopPetController.windowY.value + DesktopPetController.windowHeightPx() * 0.62,
+                        radius = 420.0 * scale,
+                    )
+                    hoverNormX = look.first
+                    hoverNormY = look.second
+                }
+            }
+
+            tiltY += (hoverNormX * 11f - tiltY) * 0.16f
+            tiltX += (-hoverNormY * 8f - tiltX) * 0.16f
+            flingTiltShown += (DesktopPetController.flingTilt.value - flingTiltShown) * 0.22f
+            if (DesktopPetController.render3d.value) {
+                Pet3dRenderer.setLook(hoverNormX, hoverNormY)
+                Pet3dRenderer.setBehavior(DesktopPetController.behavior.value)
+                val wx = DesktopPetController.windowX.value
+                Pet3dRenderer.setMotion((wx - lastPetX) * 30f)
+                lastPetX = wx
+            }
         }
     }
 
@@ -353,10 +420,20 @@ private fun PetStageContent(
                 bodyScaleX = 1.05f - slow * 0.4f
                 bodyRotZ = 4.5f
             }
+            PetBehaviorState.SIT -> {
+                // 坐在窗口沿上：呼吸更轻，身体轻轻左右晃，像腿在晃
+                val breath = sin(t * 1.9f) * 0.022f
+                bodyScaleY = 1f + breath
+                bodyScaleX = 1f - breath * 0.45f
+                bodyRotZ = sin(t * 0.95f) * 1.8f
+            }
         }
     }
 
-    val spriteSize = (186f * scale).dp
+    val spriteSize = (DesktopPetController.PET_SPRITE_SIZE_DP * scale).dp
+    val spriteAreaDp =
+        (DesktopPetController.PET_SPRITE_SIZE_DP + DesktopPetController.PET_SPRITE_BOTTOM_PADDING_DP) * scale
+    val bubbleHeadroomDp = (winH - spriteAreaDp).coerceAtLeast(0f)
     val showToolbar = stageHovered || contextMenuOpen
 
     Box(
@@ -383,7 +460,7 @@ private fun PetStageContent(
                 shadowElevation = 6.dp,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 26.dp)
+                    .padding(top = (bubbleHeadroomDp - 44f).coerceAtLeast(4f).dp)
                     .clickable { DesktopPetController.openPanel(PetPanelTab.POMODORO) },
             ) {
                 Row(
@@ -443,7 +520,7 @@ private fun PetStageContent(
             contentAlignment = Alignment.BottomCenter,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = (28f * scale).dp)
+                .padding(bottom = (DesktopPetController.PET_SPRITE_BOTTOM_PADDING_DP * scale).dp)
                 .size(spriteSize)
                 .pointerInput(winW, winH) {
                     awaitPointerEventScope {
@@ -505,7 +582,7 @@ private fun PetStageContent(
                                         } else if (startWin != null && startCur != null && endCur != null) {
                                             val fx = startWin.first + (endCur.first - startCur.first)
                                             val fy = startWin.second + (endCur.second - startCur.second)
-                                            DesktopPetController.finishDragAndSnap(fx, fy)
+                                            DesktopPetController.endDragWithFling(fx, fy)
                                         } else {
                                             DesktopPetController.finishDragAndSnap(awtWindow.x, awtWindow.y)
                                         }
@@ -595,7 +672,17 @@ private fun PetStageContent(
                 }
             }
 
-            if (activeClip != null) {
+            val pet3dFrame = Pet3dRenderer.latest()
+            if (pet3dFrame != null) {
+                Image(
+                    bitmap = pet3dFrame,
+                    contentDescription = "3D 桌宠（实验）",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(bottom = (4f * scale).dp),
+                )
+            } else if (activeClip != null) {
                 val frameIdx = activeClip.frameIndexAt(actionT)
                 Canvas(
                     modifier = Modifier
@@ -607,7 +694,7 @@ private fun PetStageContent(
                             scaleX = clipScaleX * dirSign
                             scaleY = clipScaleY
                             translationY = clipOffsetYDp * density.density
-                            rotationZ = clipRotZ
+                            rotationZ = clipRotZ + flingTiltShown
                             rotationX = tiltX
                             rotationY = (tiltY + clipActionRotY) * dirSign
                             cameraDistance = 12f * density.density
@@ -649,7 +736,7 @@ private fun PetStageContent(
                             scaleX = bodyScaleX * dirSign
                             scaleY = bodyScaleY
                             translationY = bodyOffsetYDp * density.density
-                            rotationZ = bodyRotZ
+                            rotationZ = bodyRotZ + flingTiltShown
                             rotationX = tiltX
                             rotationY = (tiltY + actionRotY) * dirSign
                             cameraDistance = 12f * density.density
@@ -672,6 +759,21 @@ private fun PetStageContent(
                             center = Offset(px, py),
                         )
                     }
+                }
+            }
+
+            // Landing dust ring：抛掷落地时脚下扩散一圈
+            val landingAgeMs = System.currentTimeMillis() - DesktopPetController.landingPulse.value
+            if (dynamic && landingAgeMs in 0L..420L) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val phase = (landingAgeMs / 420f).coerceIn(0f, 1f)
+                    val alpha = (1f - phase) * 0.45f
+                    val r = (10f + phase * 26f) * density.density
+                    drawOval(
+                        color = Color.White.copy(alpha = alpha),
+                        topLeft = Offset(size.width / 2f - r, size.height - r * 0.55f),
+                        size = Size(r * 2f, r * 0.55f),
+                    )
                 }
             }
 
@@ -754,6 +856,32 @@ private fun PetStageContent(
                 DesktopMenuItem(label = "走一走（任务栏散步）", icon = Icons.Filled.PlayArrow) {
                     contextMenuOpen = false
                     DesktopPetController.triggerWalkNow()
+                }
+                if (DesktopPetController.seated.value) {
+                    DesktopMenuItem(label = "站起来") {
+                        contextMenuOpen = false
+                        DesktopPetController.leaveSeat()
+                    }
+                }
+                DesktopMenuItem(
+                    label = if (DesktopPetController.sitOnWindows.value) "✓ 坐在窗口边缘" else "坐在窗口边缘",
+                ) {
+                    contextMenuOpen = false
+                    DesktopPetController.toggleSitOnWindows()
+                }
+                DesktopMenuItem(
+                    label = if (DesktopPetController.render3d.value) {
+                        "✓ 3D 角色（VRM）· ${Pet3dRenderer.fps.value}fps"
+                    } else {
+                        "3D 角色（VRM）"
+                    },
+                ) {
+                    contextMenuOpen = false
+                    DesktopPetController.toggle3d()
+                }
+                DesktopMenuItem(label = "导入 VRM 模型…") {
+                    contextMenuOpen = false
+                    DesktopPetController.importVrmModel()
                 }
                 DesktopMenuItem(label = "做个小动作", icon = Icons.Filled.Refresh) {
                     contextMenuOpen = false

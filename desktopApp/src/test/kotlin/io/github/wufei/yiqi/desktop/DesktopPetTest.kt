@@ -349,6 +349,27 @@ class DesktopPetTest {
     }
 
     @Test
+    fun petWindowReservesHeadroomForLongBubbles() {
+        var previous = 0
+        for (scale in listOf(0.75f, 1.0f, 1.25f)) {
+            val height = DesktopPetController.windowHeightForScale(scale)
+            val spriteBottom =
+                (DesktopPetController.PET_SPRITE_SIZE_DP + DesktopPetController.PET_SPRITE_BOTTOM_PADDING_DP) * scale
+            assertTrue(height > previous, "Window should grow with pet scale")
+            assertTrue(
+                height >= DesktopPetController.BASE_WINDOW_HEIGHT * scale,
+                "Window should never be shorter than the legacy size",
+            )
+            assertTrue(
+                height - spriteBottom >= 139.0,
+                "scale=$scale leaves only ${height - spriteBottom}dp above the sprite; " +
+                    "a 3-line AI bubble with buttons needs ~112dp",
+            )
+            previous = height
+        }
+    }
+
+    @Test
     fun allSixCharacterSpritesAndPortraitsLoadWithTransparency() {
         val loader = DesktopPetTest::class.java.classLoader
         for (ch in PetCharacter.entries) {
@@ -363,6 +384,33 @@ class DesktopPetTest {
             val topRightAlpha = (spriteImg.getRGB(511, 0) ushr 24) and 0xFF
             assertEquals(0, topLeftAlpha, "Top-left corner should be transparent for ${ch.id}")
             assertEquals(0, topRightAlpha, "Top-right corner should be transparent for ${ch.id}")
+
+            // Art QA: no baked ground shadow / leftover background blocks.
+            val pixels = IntArray(512 * 512)
+            spriteImg.getRGB(0, 0, 512, 512, pixels, 0, 512)
+            var opaqueCount = 0
+            var maxOpaqueY = -1
+            var bottomLeftOpaque = 0
+            var bottomRightOpaque = 0
+            for (i in pixels.indices) {
+                val alpha = (pixels[i] ushr 24) and 0xFF
+                if (alpha <= 8) continue
+                opaqueCount++
+                val y = i / 512
+                if (y > maxOpaqueY) maxOpaqueY = y
+                if (y >= 440) {
+                    val x = i % 512
+                    if (x < 80) bottomLeftOpaque++
+                    if (x > 460) bottomRightOpaque++
+                }
+            }
+            assertTrue(opaqueCount > 20_000, "Sprite looks empty for ${ch.id}")
+            assertTrue(
+                maxOpaqueY in 480..505,
+                "Feet baseline for ${ch.id} should be ~497, was $maxOpaqueY",
+            )
+            assertEquals(0, bottomLeftOpaque, "Leftover background block at bottom-left for ${ch.id}")
+            assertEquals(0, bottomRightOpaque, "Leftover background block at bottom-right for ${ch.id}")
 
             val portraitStream = loader.getResourceAsStream(ch.portraitResourcePath)
             assertNotNull(portraitStream, "Missing portrait for ${ch.id}")

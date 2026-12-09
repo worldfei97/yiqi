@@ -128,6 +128,7 @@ enum class PetBehaviorState {
     REMIND,
     HAPPY,
     SLEEP,
+    SIT,
 }
 
 enum class PetPanelTab(val label: String) {
@@ -361,6 +362,9 @@ data class PetConfig(
     val activeCharacterId: String = PetCharacter.DEEPSEEK.id,
     val autoRoam: Boolean = true,
     val hideOnFullscreen: Boolean = true,
+    val sitOnWindows: Boolean = true,
+    val renderer3d: Boolean = false,
+    val vrmPath: String? = null,
     val petScale: Float = 1.0f,
     val posX: Int? = null,
     val posY: Int? = null,
@@ -415,6 +419,9 @@ object PetConfigCodec {
             put("activeCharacterId", config.activeCharacterId)
             put("autoRoam", config.autoRoam)
             put("hideOnFullscreen", config.hideOnFullscreen)
+            put("sitOnWindows", config.sitOnWindows)
+            put("renderer3d", config.renderer3d)
+            if (config.vrmPath != null) put("vrmPath", config.vrmPath)
             put("petScale", config.petScale)
             if (config.posX != null) put("posX", config.posX)
             if (config.posY != null) put("posY", config.posY)
@@ -504,6 +511,9 @@ object PetConfigCodec {
             activeCharacterId = PetCharacter.fromId(str("activeCharacterId", def.activeCharacterId)).id,
             autoRoam = bool("autoRoam", def.autoRoam),
             hideOnFullscreen = bool("hideOnFullscreen", def.hideOnFullscreen),
+            sitOnWindows = bool("sitOnWindows", def.sitOnWindows),
+            renderer3d = bool("renderer3d", def.renderer3d),
+            vrmPath = (root["vrmPath"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() },
             petScale = scale,
             posX = intOrNull("posX"),
             posY = intOrNull("posY"),

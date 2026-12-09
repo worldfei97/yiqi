@@ -48,6 +48,7 @@ data class CharacterSpritePack(
             PetBehaviorState.POKE -> listOf("poke", "idle")
             PetBehaviorState.DRAG -> listOf("drag", "idle")
             PetBehaviorState.SLEEP -> listOf("sleep", "idle")
+            PetBehaviorState.SIT -> listOf("sit", "idle")
             PetBehaviorState.FOCUS -> listOf("focus", "thinking", "idle")
             PetBehaviorState.IDLE -> listOf("idle")
         }

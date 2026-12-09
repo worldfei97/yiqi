@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import javax.swing.SwingUtilities
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.random.Random
@@ -32,6 +33,11 @@ object DesktopPetController {
 
     const val BASE_WINDOW_WIDTH = 276
     const val BASE_WINDOW_HEIGHT = 304
+    const val PET_SPRITE_SIZE_DP = 186f
+    const val PET_SPRITE_BOTTOM_PADDING_DP = 28f
+
+    /** 顶部为气泡预留的固定高度，不随桌宠缩放档位变化，避免长气泡压住头顶/按钮。 */
+    private const val PET_BUBBLE_HEADROOM_DP = 140
 
     val enabled = mutableStateOf(true)
     val fullscreenHidden = mutableStateOf(false)
@@ -57,6 +63,27 @@ object DesktopPetController {
     val windowY = mutableStateOf(0)
     val dragging = mutableStateOf(false)
 
+    /** 抛掷过程中的身体倾斜角（度），由速度驱动、松手后归零。 */
+    val flingTilt = mutableStateOf(0f)
+
+    /** 最近一次落地的时间戳，用于在脚下画一圈尘土。 */
+    val landingPulse = mutableStateOf(0L)
+
+    /** 指针是否正压在桌宠上（由悬浮窗回填），用于决策整窗是否保持可点击。 */
+    val pointerOverPet = mutableStateOf(false)
+
+    /** 是否允许拖到窗口上沿时坐上去。 */
+    val sitOnWindows = mutableStateOf(true)
+
+    /** 当前是否正坐在某个窗口上。 */
+    val seated = mutableStateOf(false)
+
+    /** 3D 渲染模式（实验）：加载用户导入的 VRM 模型。 */
+    val render3d = mutableStateOf(false)
+
+    /** 已导入的 VRM 绝对路径（可为空）。 */
+    val vrmPath = mutableStateOf<String?>(null)
+
     val webhookEnabled = mutableStateOf(true)
     val webhookPort = mutableStateOf(18742)
     val webhookAutoSwitchCharacter = mutableStateOf(true)
@@ -79,11 +106,112 @@ object DesktopPetController {
     private val roamSessionCounter = AtomicLong(0L)
     @Volatile private var lastPetRewardMs: Long = 0L
     @Volatile private var initialized = false
+    @Volatile private var petHwnd: Long = 0L
+    @Volatile private var clickThrough: Boolean? = null
+
+    private val velocitySampler = PetVelocitySampler()
+    @Volatile private var flingState: PetMotionState? = null
+    @Volatile private var flingLastNanos: Long = 0L
+    private var flingFuture: ScheduledFuture<*>? = null
+
+    @Volatile private var petWindowRef: java.awt.Window? = null
+    @Volatile private var seatHwnd: Long = 0L
+    @Volatile private var seatDx: Int = 0
+    @Volatile private var seatDy: Int = 0
+    @Volatile private var lastSeatX: Int = Int.MIN_VALUE
+    @Volatile private var lastSeatY: Int = Int.MIN_VALUE
+    @Volatile private var lastZOrderFixMs: Long = 0L
+    private var seatFollowFuture: ScheduledFuture<*>? = null
 
     fun windowWidthPx(): Int = (BASE_WINDOW_WIDTH * petScale.value).roundToInt()
-    fun windowHeightPx(): Int = (BASE_WINDOW_HEIGHT * petScale.value).roundToInt()
+
+    fun windowHeightForScale(scale: Float): Int = maxOf(
+        (BASE_WINDOW_HEIGHT * scale).roundToInt(),
+        ((PET_SPRITE_SIZE_DP + PET_SPRITE_BOTTOM_PADDING_DP) * scale).roundToInt() + PET_BUBBLE_HEADROOM_DP,
+    )
+
+    fun windowHeightPx(): Int = windowHeightForScale(petScale.value)
 
     fun isPetWindowVisible(): Boolean = enabled.value && !fullscreenHidden.value
+
+    // --- 透明像素点击穿透 ---
+
+    /** 悬浮窗创建/销毁时回填原生句柄；返回 false 表示窗口 peer 还没创建好。 */
+    fun attachPetWindow(window: java.awt.Window): Boolean {
+        petWindowRef = window
+        petHwnd = DesktopPetWin32.windowHandle(window)
+        clickThrough = null
+        if (petHwnd == 0L) return false
+        refreshClickThrough()
+        return true
+    }
+
+    fun detachPetWindow() {
+        leaveSeat(restoreTopmost = false)
+        petWindowRef = null
+        petHwnd = 0L
+        clickThrough = null
+    }
+
+    fun setPointerOverPet(over: Boolean) {
+        if (pointerOverPet.value == over) return
+        onEdt { if (pointerOverPet.value != over) pointerOverPet.value = over }
+    }
+
+    private fun refreshClickThrough() {
+        val hwnd = petHwnd
+        if (hwnd == 0L) return
+        val through = computeClickThrough()
+        if (through == clickThrough) return
+        clickThrough = through
+        DesktopPetWin32.setClickThrough(hwnd, through)
+    }
+
+    /**
+     * 命中规则（自上而下短路）：
+     * 1. 拖拽中 / 指针已进入桌宠 → 整窗可点；
+     * 2. 气泡显示时顶部留白区可点（否则气泡上的按钮点不到）；
+     * 3. 其余交给立绘 alpha 掩码，压在角色身上才算命中。
+     */
+    private fun computeClickThrough(): Boolean {
+        if (!isPetWindowVisible()) return true
+        if (dragging.value) return false
+
+        val cursor = DesktopPetWin32.cursorScreenPoint() ?: return true
+        val winW = windowWidthPx()
+        val winH = windowHeightPx()
+        val localX = cursor.first - windowX.value
+        val localY = cursor.second - windowY.value
+        val inside = localX in 0 until winW && localY in 0 until winH
+
+        if (pointerOverPet.value && inside) return false
+        if (!inside) {
+            // 窗口变穿透后 AWT 不一定能收到 mouseExited，这里兜底清掉悬停态，避免工具栏卡住
+            setPointerOverPet(false)
+            return true
+        }
+
+        val bubbleVisible = bubbleText.value != null ||
+            activeAlert.value != null ||
+            pomodoro.value.status != PomodoroStatus.IDLE
+        if (bubbleVisible) {
+            val headroomPx = (winH - (PET_SPRITE_SIZE_DP + PET_SPRITE_BOTTOM_PADDING_DP) * petScale.value)
+                .toInt()
+                .coerceAtLeast(0)
+            if (localY <= headroomPx) return false
+        }
+
+        val scale = petScale.value
+        val uv = PetPointerMath.spriteUv(
+            localX = localX,
+            localY = localY,
+            winW = winW,
+            winH = winH,
+            spriteSize = PET_SPRITE_SIZE_DP * scale,
+            bottomPadding = PET_SPRITE_BOTTOM_PADDING_DP * scale,
+        ) ?: return true
+        return PetHitMask.isOpaque(uv.first, uv.second) != true
+    }
 
     fun init(configFile: File = File(DesktopApp.dataDir, "pet.json")) {
         if (initialized) return
@@ -94,7 +222,7 @@ object DesktopPetController {
         val todayYmd = PetReminderScheduler.todayYmdString(now, desktopZone)
 
         val winW = (BASE_WINDOW_WIDTH * cfg.petScale).roundToInt()
-        val winH = (BASE_WINDOW_HEIGHT * cfg.petScale).roundToInt()
+        val winH = windowHeightForScale(cfg.petScale)
         val (initX, initY) = if (cfg.posX != null && cfg.posY != null) {
             val area = DesktopPetWin32.workAreaForPoint(cfg.posX, cfg.posY)
             DesktopPetWin32.snapPetPosition(cfg.posX, cfg.posY, winW, winH, area)
@@ -117,6 +245,7 @@ object DesktopPetController {
             character.value = PetCharacter.fromId(cfg.activeCharacterId)
             autoRoam.value = cfg.autoRoam
             hideOnFullscreen.value = cfg.hideOnFullscreen
+            sitOnWindows.value = cfg.sitOnWindows
             petScale.value = cfg.petScale
             bubbleForYiqiReminders.value = cfg.bubbleForYiqiReminders
             playSoundForCustomReminders.value = cfg.playSoundForCustomReminders
@@ -144,6 +273,19 @@ object DesktopPetController {
             startWebhookServer(cfg.webhookPort)
         }
 
+        // 3D：配置里的模型 / 调试参数 -Dyiqi.vrm=<path>
+        val debugVrm = System.getProperty("yiqi.vrm")?.takeIf { it.isNotBlank() && File(it).isFile }
+        val modelPath = debugVrm ?: cfg.vrmPath
+        val want3d = (cfg.renderer3d || System.getenv("YIQI_PET3D") == "1" || System.getProperty("yiqi.pet3d") == "1") &&
+            modelPath != null
+        onEdt {
+            vrmPath.value = modelPath
+            render3d.value = want3d
+        }
+        if (want3d && modelPath != null) {
+            Pet3dRenderer.start(modelPath)
+        }
+
         val exec = Executors.newSingleThreadScheduledExecutor { r ->
             Thread(r, "yiqi-pet").apply { isDaemon = true }
         }
@@ -151,6 +293,8 @@ object DesktopPetController {
         exec.scheduleAtFixedRate({ runCatching { tickOneSecond() } }, 1, 1, TimeUnit.SECONDS)
         exec.scheduleAtFixedRate({ runCatching { pollFullscreen() } }, 1500, 1500, TimeUnit.MILLISECONDS)
         exec.scheduleAtFixedRate({ runCatching { triggerAutonomousRoam() } }, 4, 6, TimeUnit.SECONDS)
+        // 40ms 一次命中测试：透明像素放行，角色身上收回点击
+        exec.scheduleAtFixedRate({ runCatching { refreshClickThrough() } }, 120, 40, TimeUnit.MILLISECONDS)
     }
 
     fun shutdown() {
@@ -162,9 +306,14 @@ object DesktopPetController {
         behaviorResetFuture?.cancel(false)
         bubbleResetFuture?.cancel(false)
         saveFuture?.cancel(false)
+        stopFling()
+        leaveSeat(restoreTopmost = false)
+        Pet3dRenderer.stop()
         saveNow()
         runCatching { executor?.shutdownNow() }
         executor = null
+        petHwnd = 0L
+        clickThrough = null
     }
 
     private fun onEdt(block: () -> Unit) {
@@ -182,6 +331,9 @@ object DesktopPetController {
         activeCharacterId = character.value.id,
         autoRoam = autoRoam.value,
         hideOnFullscreen = hideOnFullscreen.value,
+        sitOnWindows = sitOnWindows.value,
+        renderer3d = render3d.value,
+        vrmPath = vrmPath.value,
         petScale = petScale.value,
         posX = windowX.value,
         posY = windowY.value,
@@ -215,6 +367,14 @@ object DesktopPetController {
         store.save(currentConfigSnapshot())
     }
 
+    /** 当前应回落到哪个「静态」行为：坐在窗口上 > 专注中 > 待机。 */
+    private fun restingBehavior(): PetBehaviorState = when {
+        seated.value -> PetBehaviorState.SIT
+        pomodoro.value.status == PomodoroStatus.RUNNING && pomodoro.value.mode == PomodoroMode.FOCUS ->
+            PetBehaviorState.FOCUS
+        else -> PetBehaviorState.IDLE
+    }
+
     private fun setBehaviorTemp(next: PetBehaviorState, durationMs: Long? = null) {
         behaviorResetFuture?.cancel(false)
         behaviorResetFuture = null
@@ -223,12 +383,7 @@ object DesktopPetController {
             behaviorResetFuture = executor?.schedule({
                 onEdt {
                     if (dragging.value) return@onEdt
-                    val p = pomodoro.value
-                    behavior.value = if (p.status == PomodoroStatus.RUNNING && p.mode == PomodoroMode.FOCUS) {
-                        PetBehaviorState.FOCUS
-                    } else {
-                        PetBehaviorState.IDLE
-                    }
+                    behavior.value = restingBehavior()
                 }
             }, durationMs, TimeUnit.MILLISECONDS)
         }
@@ -402,6 +557,7 @@ object DesktopPetController {
     }
 
     private fun startWalkSession() {
+        leaveSeat()
         val winW = windowWidthPx()
         val winH = windowHeightPx()
         val startX = windowX.value
@@ -499,6 +655,7 @@ object DesktopPetController {
     }
 
     fun setPetScale(scale: Float) {
+        if (seated.value) leaveSeat()
         val normalized = when {
             scale <= 0.85f -> 0.75f
             scale >= 1.15f -> 1.25f
@@ -507,7 +664,7 @@ object DesktopPetController {
         onEdt {
             petScale.value = normalized
             val winW = (BASE_WINDOW_WIDTH * normalized).roundToInt()
-            val winH = (BASE_WINDOW_HEIGHT * normalized).roundToInt()
+            val winH = windowHeightForScale(normalized)
             val area = DesktopPetWin32.workAreaForPoint(windowX.value, windowY.value)
             val (sx, sy) = DesktopPetWin32.snapPetPosition(windowX.value, windowY.value, winW, winH, area)
             windowX.value = sx
@@ -517,6 +674,7 @@ object DesktopPetController {
     }
 
     fun setEnabled(on: Boolean) {
+        if (!on) leaveSeat()
         onEdt {
             enabled.value = on
             if (!on) {
@@ -561,6 +719,10 @@ object DesktopPetController {
     }
 
     fun startDragging() {
+        leaveSeat()
+        stopFling()
+        velocitySampler.reset()
+        DesktopPetWin32.cursorScreenPoint()?.let { velocitySampler.record(System.nanoTime(), it.first, it.second) }
         roamStepFuture?.cancel(false)
         onEdt {
             dragging.value = true
@@ -569,6 +731,7 @@ object DesktopPetController {
     }
 
     fun updateDragPosition(x: Int, y: Int) {
+        velocitySampler.record(System.nanoTime(), x, y)
         onEdt {
             windowX.value = x
             windowY.value = y
@@ -584,17 +747,279 @@ object DesktopPetController {
             dragging.value = false
             windowX.value = sx
             windowY.value = sy
-            val p = pomodoro.value
-            behavior.value = if (p.status == PomodoroStatus.RUNNING && p.mode == PomodoroMode.FOCUS) {
-                PetBehaviorState.FOCUS
-            } else {
-                PetBehaviorState.IDLE
-            }
+            behavior.value = restingBehavior()
         }
         scheduleSave()
     }
 
+    // --- 松手抛掷（惯性 / 重力 / 回弹） ---
+
+    /**
+     * 拖拽松手：速度足够就进入物理飞行，否则直接落地吸附。
+     * 速度取自最近 100ms 的拖动采样，停顿后再松手不会被误判成「甩」。
+     */
+    fun endDragWithFling(x: Int, y: Int) {
+        velocitySampler.record(System.nanoTime(), x, y)
+        val (vx, vy) = velocitySampler.velocity()
+        velocitySampler.reset()
+
+        // 先看落点是不是某个窗口的上沿，是就直接坐上去
+        if (sitOnWindows.value && trySeat(x, y)) return
+
+        if (abs(vx) < 40.0 && abs(vy) < 40.0) {
+            finishDragAndSnap(x, y)
+            return
+        }
+
+        startFling(x, y, vx, vy)
+    }
+
+    private fun startFling(x: Int, y: Int, vx: Double, vy: Double) {
+        onEdt { dragging.value = false }
+        flingState = PetMotionState(x.toDouble(), y.toDouble(), vx, vy)
+        flingLastNanos = System.nanoTime()
+        onEdt { setBehaviorTemp(PetBehaviorState.DRAG, 10_000L) }
+        flingFuture?.cancel(false)
+        flingFuture = executor?.scheduleAtFixedRate({ runCatching { tickFling() } }, 0, 16, TimeUnit.MILLISECONDS)
+    }
+
+    private fun tickFling() {
+        val current = flingState ?: return
+        if (!isPetWindowVisible()) {
+            stopFling()
+            return
+        }
+
+        val now = System.nanoTime()
+        val dt = ((now - flingLastNanos) / 1_000_000_000.0).coerceIn(0.0, PetMotionMath.MAX_DT)
+        flingLastNanos = now
+
+        val winW = windowWidthPx()
+        val winH = windowHeightPx()
+        // 每帧按当前中心重新定位工作区：跨屏抛掷时地面高度会跟着换
+        val area = DesktopPetWin32.workAreaForPoint(
+            (current.x + winW / 2.0).toInt(),
+            (current.y + winH / 2.0).toInt(),
+        )
+        val bounds = PetMotionMath.Bounds(area.x, area.y, area.x + area.width, area.y + area.height)
+        val step = PetMotionMath.step(current, winW, winH, bounds, dt)
+        flingState = step.state
+
+        val tilt = (-step.state.vx * 0.02).coerceIn(-12.0, 12.0).toFloat()
+        onEdt {
+            windowX.value = step.state.x.roundToInt()
+            windowY.value = step.state.y.roundToInt()
+            flingTilt.value = tilt
+        }
+
+        if (step.bouncedFloor && step.impactSpeed > 600.0) {
+            onEdt { landingPulse.value = System.currentTimeMillis() }
+        }
+
+        if (step.settled) {
+            val sx = step.state.x.roundToInt()
+            val sy = step.state.y.roundToInt()
+            stopFling()
+            finishDragAndSnap(sx, sy)
+        }
+    }
+
+    private fun stopFling() {
+        flingFuture?.cancel(false)
+        flingFuture = null
+        flingState = null
+        if (flingTilt.value != 0f) onEdt { flingTilt.value = 0f }
+    }
+
+    // --- 坐在窗口上沿 ---
+
+    /**
+     * 落点附近有窗口上沿就坐上去。
+     * 枚举在鼠标松开时抛到后台线程做，避免一次性 1~3ms 的 Win32 调用卡住渲染帧。
+     */
+    private fun trySeat(x: Int, y: Int): Boolean {
+        val window = petWindowRef ?: return false
+        val hwnd = petHwnd
+        if (hwnd == 0L) return false
+        val winW = windowWidthPx()
+        val winH = windowHeightPx()
+        val feetOffset = (PET_SPRITE_BOTTOM_PADDING_DP * petScale.value).roundToInt()
+        val area = DesktopPetWin32.workAreaForPoint(x + winW / 2, y + winH / 2)
+        // 角色是「坐」在窗口上沿的，头顶还要占掉一个立绘的高度，太靠上的窗口会出屏
+        val spritePx = (PET_SPRITE_SIZE_DP * petScale.value).roundToInt()
+        val candidates = DesktopPetWin32.listSeatWindows(window, hwnd, ProcessHandle.current().pid())
+        val seat = PetSeatMath.findSeat(
+            petX = x,
+            petY = y,
+            winW = winW,
+            winH = winH,
+            feetOffsetFromBottom = feetOffset,
+            minSeatTop = area.y + spritePx,
+            verticalTolerance = 36,
+            candidates = candidates,
+        ) ?: return false
+        applySeat(seat)
+        return true
+    }
+
+    private fun applySeat(seat: PetSeat) {
+        stopFling()
+        seatHwnd = seat.hwnd
+        seatDx = seat.dx
+        seatDy = seat.dy
+        lastSeatX = seat.x
+        lastSeatY = seat.y
+        lastZOrderFixMs = 0L
+        onEdt {
+            dragging.value = false
+            windowX.value = seat.x
+            windowY.value = seat.y
+            seated.value = true
+            behavior.value = PetBehaviorState.SIT
+            // 取消置顶后再插到目标窗口正下方，遮挡由系统 z 序免费实现
+            petWindowRef?.let { w ->
+                w.isAlwaysOnTop = false
+                if (petHwnd != 0L) DesktopPetWin32.placeDirectlyBelow(petHwnd, seat.hwnd)
+            }
+        }
+        seatFollowFuture?.cancel(false)
+        seatFollowFuture = executor?.scheduleAtFixedRate({ runCatching { tickSeat() } }, 60, 60, TimeUnit.MILLISECONDS)
+        scheduleSave()
+    }
+
+    private fun tickSeat() {
+        val hwnd = seatHwnd
+        if (hwnd == 0L) return
+        if (!isPetWindowVisible() || dragging.value) {
+            leaveSeat()
+            return
+        }
+        val window = petWindowRef ?: return
+        if (!DesktopPetWin32.isWindowAlive(hwnd) || DesktopPetWin32.isMinimized(hwnd)) {
+            dropFromSeat()
+            return
+        }
+        if (!DesktopPetWin32.sameMonitor(petHwnd, hwnd)) {
+            dropFromSeat()
+            return
+        }
+
+        val rect = DesktopPetWin32.windowSeatRect(window, petHwnd, hwnd)
+        if (rect == null || rect.right - rect.left < 140 || rect.bottom - rect.top < 60) {
+            dropFromSeat()
+            return
+        }
+
+        val nx = rect.left + seatDx
+        val ny = rect.top + seatDy
+        if (nx != lastSeatX || ny != lastSeatY) {
+            lastSeatX = nx
+            lastSeatY = ny
+            onEdt {
+                windowX.value = nx
+                windowY.value = ny
+            }
+        }
+
+        // 目标窗口可能被别的操作顶掉 z 序；限频纠偏，避免每帧 SetWindowPos
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastZOrderFixMs > 250 && DesktopPetWin32.windowAbove(petHwnd) != hwnd) {
+            lastZOrderFixMs = nowMs
+            DesktopPetWin32.placeDirectlyBelow(petHwnd, hwnd)
+        }
+    }
+
+    /** 目标窗口消失/最小化/换屏：脱离并做一次自由落体。 */
+    private fun dropFromSeat() {
+        val x = windowX.value
+        val y = windowY.value
+        leaveSeat(restoreTopmost = true)
+        startFling(x, y, 0.0, 200.0)
+    }
+
+    fun leaveSeat(restoreTopmost: Boolean = true) {
+        seatFollowFuture?.cancel(false)
+        seatFollowFuture = null
+        val hadSeat = seatHwnd != 0L
+        seatHwnd = 0L
+        seatDx = 0
+        seatDy = 0
+        lastSeatX = Int.MIN_VALUE
+        lastSeatY = Int.MIN_VALUE
+        if (!hadSeat) return
+        onEdt {
+            seated.value = false
+            if (restoreTopmost) {
+                petWindowRef?.let { runCatching { it.isAlwaysOnTop = true } }
+            }
+            if (behavior.value == PetBehaviorState.SIT) {
+                behavior.value = restingBehavior()
+            }
+        }
+    }
+
+    fun toggleSitOnWindows() {
+        val next = !sitOnWindows.value
+        onEdt { sitOnWindows.value = next }
+        if (!next) leaveSeat()
+        scheduleSave()
+    }
+
+    fun toggle3d() {
+        val next = !render3d.value
+        if (next) {
+            val path = vrmPath.value
+            if (path == null || !File(path).isFile) {
+                showBubble("先在「角色」面板导入一个 VRM 模型吧~", 3200L)
+                return
+            }
+            Pet3dRenderer.start(path)
+        } else {
+            Pet3dRenderer.stop()
+        }
+        onEdt { render3d.value = next }
+        scheduleSave()
+    }
+
+    fun remove3dModel() {
+        Pet3dRenderer.stop()
+        onEdt {
+            render3d.value = false
+            vrmPath.value = null
+        }
+        showBubble("已移除 3D 模型", 2200L)
+        scheduleSave()
+    }
+
+    /** 导入 VRM：选文件 → 复制到 dataDir/pets3d → 立即切换 3D。 */
+    fun importVrmModel() {
+        onEdt {
+            val dialog = java.awt.FileDialog(null as java.awt.Frame?, "选择 VRM 模型", java.awt.FileDialog.LOAD)
+            dialog.setFilenameFilter { _, name -> name.endsWith(".vrm", ignoreCase = true) }
+            dialog.isMultipleMode = false
+            dialog.isVisible = true
+            val name = dialog.file ?: return@onEdt
+            val src = File(dialog.directory ?: "", name)
+            if (!src.isFile) return@onEdt
+
+            val dir = File(DesktopApp.dataDir, "pets3d").apply { mkdirs() }
+            val dst = File(dir, "imported.vrm")
+            runCatching { src.copyTo(dst, overwrite = true) }
+                .onFailure {
+                    showBubble("复制模型失败：${it.message?.take(30)}", 3200L)
+                    return@onEdt
+                }
+
+            Pet3dRenderer.start(dst.absolutePath)
+            vrmPath.value = dst.absolutePath
+            render3d.value = true
+            scheduleSave()
+            showBubble("已导入 ${name.take(20)}，3D 模式启动~", 2800L)
+        }
+    }
+
     fun resetToBottomRight() {
+        leaveSeat()
         val winW = windowWidthPx()
         val winH = windowHeightPx()
         val (rx, ry) = DesktopPetWin32.defaultBottomRightPosition(winW, winH)
@@ -731,14 +1156,7 @@ object DesktopPetController {
         onEdt {
             activeAlert.value = null
             bubbleText.value = null
-            val p = pomodoro.value
-            setBehaviorTemp(
-                if (p.status == PomodoroStatus.RUNNING && p.mode == PomodoroMode.FOCUS) {
-                    PetBehaviorState.FOCUS
-                } else {
-                    PetBehaviorState.IDLE
-                },
-            )
+            setBehaviorTemp(restingBehavior())
         }
     }
 
@@ -810,14 +1228,7 @@ object DesktopPetController {
             if (activeAlert.value is PetBubbleAlert.Yiqi) {
                 activeAlert.value = null
                 bubbleText.value = null
-                val p = pomodoro.value
-                setBehaviorTemp(
-                    if (p.status == PomodoroStatus.RUNNING && p.mode == PomodoroMode.FOCUS) {
-                        PetBehaviorState.FOCUS
-                    } else {
-                        PetBehaviorState.IDLE
-                    },
-                )
+                setBehaviorTemp(restingBehavior())
             }
         }
     }
@@ -956,14 +1367,7 @@ object DesktopPetController {
         onEdt {
             thinkingSource.value = null
             if (behavior.value == PetBehaviorState.THINKING || behavior.value == PetBehaviorState.SPEAKING) {
-                val p = pomodoro.value
-                setBehaviorTemp(
-                    if (p.status == PomodoroStatus.RUNNING && p.mode == PomodoroMode.FOCUS) {
-                        PetBehaviorState.FOCUS
-                    } else {
-                        PetBehaviorState.IDLE
-                    },
-                )
+                setBehaviorTemp(restingBehavior())
             }
         }
     }

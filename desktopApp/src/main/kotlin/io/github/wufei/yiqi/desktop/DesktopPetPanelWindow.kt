@@ -1095,6 +1095,49 @@ private fun PetCharacterTab() {
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
+            // ---- 3D 角色（VRM）----
+            Text("3D 角色（VRM）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.outline)
+            val vrmPath = DesktopPetController.vrmPath.value
+            val render3d = DesktopPetController.render3d.value
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        vrmPath?.let { java.io.File(it).name } ?: "未导入模型",
+                        fontSize = 12.5.sp,
+                        maxLines = 1,
+                    )
+                    Text(
+                        if (vrmPath == null) "导入自己的 .vrm 模型后即可切换" else Pet3dRenderer.status.value,
+                        fontSize = 10.5.sp,
+                        color = MaterialTheme.colorScheme.outline,
+                        maxLines = 1,
+                    )
+                }
+                Switch(
+                    checked = render3d,
+                    enabled = vrmPath != null,
+                    onCheckedChange = { DesktopPetController.toggle3d() },
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { DesktopPetController.importVrmModel() },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("导入 VRM…", fontSize = 12.sp)
+                }
+                if (vrmPath != null) {
+                    OutlinedButton(
+                        onClick = { DesktopPetController.remove3dModel() },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("移除", fontSize = 12.sp)
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text("桌宠大小", fontSize = 12.5.sp, modifier = Modifier.weight(1f))
                 SingleChoiceSegmentedButtonRow(Modifier.width(180.dp)) {
