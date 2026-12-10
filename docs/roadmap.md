@@ -206,4 +206,10 @@
 - [x] 重新产出签名 `yiqi-1.0.apk` 与品牌化 `yiqi-1.0.msi`。
 - [ ] Docker 镜像构建与 `docker compose up` 实测（本机未安装 Docker，仅完成产物契约检查）。
 
-> **v1.2 进行中**：同步可靠性（✅ 冲突可观测、设备远程注销、失败退避与持久化；待做 Android 后台定时同步）、✅ 备份加密（可选密码 AES-256-GCM 整包加密）、✅ 桌面端待办/习惯右栏抽屉与托盘「查看今日待办」、Android 通知快捷打卡与系统分享入口、3D 桌宠 MToon 材质与弹簧骨碰撞体（见 `docs/pet3d.md`）。
+### v1.2 发布收口（2026-12-11）
+- [x] 同步可靠性：冲突覆盖可观测、设备远程注销自动清会话、失败退避与失败状态持久化。
+- [x] 备份加密：可选密码 PBKDF2-HMAC-SHA256 + AES-256-GCM 整包加密，双端导入密码流程。
+- [x] 桌面端：已有待办编辑与习惯详情改右栏抽屉，托盘菜单补齐「查看今日待办 / 立即同步」。
+- [x] 产出签名 `yiqi-1.2.apk`（versionCode 12）、`yiqi-1.2.msi` 与 `yiqi-1.2.0-portable-win-x64.zip`。
+
+> **下一步候选（v1.3）**：Android 后台定时同步（WorkManager）、Android 接收系统分享入想法、Docker 镜像与 `docker compose up` 实测、3D 桌宠 MToon 材质与弹簧骨碰撞体（见 `docs/pet3d.md`）、桌面透明便签组件与自绘标题栏。
