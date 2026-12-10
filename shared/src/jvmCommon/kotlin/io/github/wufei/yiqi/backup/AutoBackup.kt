@@ -158,7 +158,7 @@ object AutoBackup {
         val tmp = File(backupDir, "$targetName.tmp")
         try {
             tmp.outputStream().use { out ->
-                Backup.exportTo(out, db, settings, mediaLoader)
+                Backup.exportTo(out, db, settings, mediaLoader = mediaLoader)
             }
             if (!tmp.renameTo(target)) {
                 tmp.copyTo(target, overwrite = true)

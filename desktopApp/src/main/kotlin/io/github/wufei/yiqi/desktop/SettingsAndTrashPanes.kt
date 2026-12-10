@@ -34,6 +34,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -68,6 +69,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -96,6 +98,11 @@ fun SettingsPane(onModalStateChange: (Boolean) -> Unit = {}) {
     var trashAutoPurge by remember { mutableStateOf(DesktopApp.prefTrashAutoPurge()) }
     var backupCount by remember { mutableIntStateOf(DesktopApp.listAutoBackups().size) }
     var message by remember { mutableStateOf("") }
+    var showExportPassword by remember { mutableStateOf(false) }
+    var exportPassword by remember { mutableStateOf("") }
+    var pendingImportBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var importPassword by remember { mutableStateOf("") }
+    var importPasswordError by remember { mutableStateOf<String?>(null) }
     var autostart by remember { mutableStateOf(DesktopApp.autostartEnabled()) }
     var autostartMsg by remember { mutableStateOf("") }
     var capturingHotkey by remember { mutableStateOf(false) }
@@ -106,6 +113,41 @@ fun SettingsPane(onModalStateChange: (Boolean) -> Unit = {}) {
     val canAutostart = remember { DesktopApp.launcherPath() != null }
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
+
+    fun performImport(bytes: ByteArray, password: String?) {
+        scope.launch(Dispatchers.Swing) {
+            runCatching {
+                val result = withContext(Dispatchers.IO) {
+                    val safety = DesktopApp.writeSafetyBackup("pre-import")
+                    val res = Backup.importFrom(
+                        bytes,
+                        DesktopApp.db,
+                        DesktopApp.mediaDir,
+                        safety.absolutePath,
+                        password = password,
+                    )
+                    DesktopApp.importStylePrefs(res.settings?.jsonObject)
+                    DesktopApp.ensureUnfiledList()
+                    SchemaMigrations.backfillUuids(DesktopApp.db, System.currentTimeMillis())
+                    DesktopApp.resetReminderRuntimeAfterImport()
+                    res
+                }
+                DesktopApp.bump()
+                backupCount = DesktopApp.listAutoBackups().size
+                message = "已导入 ${result.ideas} 条想法、${result.tasks} 条待办、${result.habits} 个习惯、${result.notes} 条记事\n导入前安全副本：${result.safety}"
+            }.onFailure {
+                if (password != null) {
+                    // 密码错误/文件损坏时重新打开密码框，方便直接重试
+                    pendingImportBytes = bytes
+                    importPassword = ""
+                    importPasswordError = it.message
+                    message = ""
+                } else {
+                    message = "导入失败：${it.message}"
+                }
+            }
+        }
+    }
     val appVersion = remember {
         checkNotNull(DesktopApp::class.java.getResource("/yiqi-version.txt")).readText(Charsets.UTF_8).trim()
     }
@@ -485,26 +527,8 @@ fun SettingsPane(onModalStateChange: (Boolean) -> Unit = {}) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Button(onClick = {
-                                scope.launch(Dispatchers.Swing) {
-                                    val target = WindowsMedia.pickSaveFile(
-                                        title = "导出完整备份 (.zip)",
-                                        defaultFileName = Backup.fileName(System.currentTimeMillis()),
-                                        extension = "zip",
-                                    )
-                                    if (target != null) {
-                                        runCatching {
-                                            withContext(Dispatchers.IO) {
-                                                val stylePrefs = DesktopApp.exportStylePrefs()
-                                                target.outputStream().use { out ->
-                                                    Backup.exportTo(out, DesktopApp.db, stylePrefs) { name ->
-                                                        DesktopApp.mediaDir.resolve(name).takeIf { it.isFile }?.readBytes()
-                                                    }
-                                                }
-                                            }
-                                            message = "已导出备份：${target.absolutePath}"
-                                        }.onFailure { message = "导出失败：${it.message}" }
-                                    }
-                                }
+                                exportPassword = ""
+                                showExportPassword = true
                             }) { Text("导出完整备份 (.zip)") }
                             OutlinedButton(onClick = {
                                 scope.launch(Dispatchers.Swing) {
@@ -514,21 +538,20 @@ fun SettingsPane(onModalStateChange: (Boolean) -> Unit = {}) {
                                         multiSelect = false,
                                     ).firstOrNull()
                                     if (selected != null) {
+                                        message = "正在读取备份…"
                                         runCatching {
-                                            val result = withContext(Dispatchers.IO) {
-                                                val bytes = selected.readBytes()
-                                                val safety = DesktopApp.writeSafetyBackup("pre-import")
-                                                val res = Backup.importFrom(bytes, DesktopApp.db, DesktopApp.mediaDir, safety.absolutePath)
-                                                DesktopApp.importStylePrefs(res.settings?.jsonObject)
-                                                DesktopApp.ensureUnfiledList()
-                                                SchemaMigrations.backfillUuids(DesktopApp.db, System.currentTimeMillis())
-                                                DesktopApp.resetReminderRuntimeAfterImport()
-                                                res
+                                            withContext(Dispatchers.IO) { selected.readBytes() }
+                                        }.onSuccess { bytes ->
+                                            if (Backup.isEncrypted(bytes)) {
+                                                pendingImportBytes = bytes
+                                                importPassword = ""
+                                                importPasswordError = null
+                                            } else {
+                                                performImport(bytes, password = null)
                                             }
-                                            DesktopApp.bump()
-                                            backupCount = DesktopApp.listAutoBackups().size
-                                            message = "已导入 ${result.ideas} 条想法、${result.tasks} 条待办、${result.habits} 个习惯、${result.notes} 条记事\n导入前安全副本：${result.safety}"
-                                        }.onFailure { message = "导入失败：${it.message}" }
+                                        }.onFailure {
+                                            message = "导入失败：${it.message}"
+                                        }
                                     }
                                 }
                             }) { Text("导入备份 (.zip)") }
@@ -645,6 +668,97 @@ fun SettingsPane(onModalStateChange: (Boolean) -> Unit = {}) {
             }
             DesktopVerticalScrollbar(scrollState)
         }
+    }
+
+    if (showExportPassword) {
+        AlertDialog(
+            onDismissRequest = { showExportPassword = false },
+            title = { Text("导出备份") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("可设置密码加密整个备份（含图片、视频、录音）。留空则导出明文 ZIP，与旧版本互通。", fontSize = 13.sp)
+                    OutlinedTextField(
+                        value = exportPassword,
+                        onValueChange = { exportPassword = it },
+                        singleLine = true,
+                        label = { Text("密码（可选）") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val password = exportPassword
+                    showExportPassword = false
+                    scope.launch(Dispatchers.Swing) {
+                        val target = WindowsMedia.pickSaveFile(
+                            title = "导出完整备份 (.zip)",
+                            defaultFileName = Backup.fileName(System.currentTimeMillis()),
+                            extension = "zip",
+                        )
+                        if (target != null) {
+                            runCatching {
+                                withContext(Dispatchers.IO) {
+                                    val stylePrefs = DesktopApp.exportStylePrefs()
+                                    target.outputStream().use { out ->
+                                        Backup.exportTo(out, DesktopApp.db, stylePrefs, password = password.takeIf { it.isNotEmpty() }) { name ->
+                                            DesktopApp.mediaDir.resolve(name).takeIf { it.isFile }?.readBytes()
+                                        }
+                                    }
+                                }
+                                message = if (password.isNotEmpty()) {
+                                    "已导出加密备份：${target.absolutePath}"
+                                } else {
+                                    "已导出备份：${target.absolutePath}"
+                                }
+                            }.onFailure { message = "导出失败：${it.message}" }
+                        }
+                    }
+                }) { Text("选择保存位置") }
+            },
+            dismissButton = { TextButton(onClick = { showExportPassword = false }) { Text("取消") } },
+        )
+    }
+    if (pendingImportBytes != null) {
+        AlertDialog(
+            onDismissRequest = { pendingImportBytes = null },
+            title = { Text("输入备份密码") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("该备份已加密，请输入导出时设置的密码。", fontSize = 13.sp)
+                    OutlinedTextField(
+                        value = importPassword,
+                        onValueChange = {
+                            importPassword = it
+                            importPasswordError = null
+                        },
+                        singleLine = true,
+                        label = { Text("备份密码") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        isError = importPasswordError != null,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    importPasswordError?.let { err ->
+                        Text(err, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val bytes = pendingImportBytes
+                    if (bytes != null) {
+                        if (importPassword.isEmpty()) {
+                            importPasswordError = "请输入备份密码"
+                        } else {
+                            pendingImportBytes = null
+                            performImport(bytes, importPassword)
+                        }
+                    }
+                }) { Text("导入") }
+            },
+            dismissButton = { TextButton(onClick = { pendingImportBytes = null }) { Text("取消") } },
+        )
     }
 }
 

@@ -48,6 +48,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -74,6 +75,7 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -109,6 +111,12 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
     var showAbout by remember { mutableStateOf(false) }
     var importResult by remember { mutableStateOf<String?>(null) }
     var backupBusy by remember { mutableStateOf(false) }
+    var showExportPassword by remember { mutableStateOf(false) }
+    var exportPassword by remember { mutableStateOf("") }
+    var pendingExportPassword by remember { mutableStateOf("") }
+    var pendingImportBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var importPassword by remember { mutableStateOf("") }
+    var importPasswordError by remember { mutableStateOf<String?>(null) }
     val backupScope = rememberCoroutineScope()
     var advancedExpanded by rememberSaveable { mutableStateOf(false) }
     var reminderStyleExpanded by rememberSaveable { mutableStateOf(false) }
@@ -239,23 +247,71 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
         }
     }
 
+    fun performImport(bytes: ByteArray, password: String?) {
+        backupBusy = true
+        importResult = "正在导入备份…"
+        backupScope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val safetyFile = AutoBackup.writeSafetyCopy(
+                        backupDir = app.autoBackupDir,
+                        db = app.db,
+                        nowMillis = System.currentTimeMillis(),
+                        kind = "pre-import",
+                        settings = app.collectStylePrefs(),
+                    ) { name -> app.mediaDir.resolve(name).takeIf { it.isFile }?.readBytes() }
+                    val result = Backup.importFrom(bytes, app.db, app.mediaDir, safetyFile.absolutePath, password = password)
+                    // 清单样式偏好原样写回
+                    result.settings?.jsonObject?.forEach { (k, v) ->
+                        if (k.startsWith("list_color:") || k.startsWith("list_icon:")) {
+                            app.prefs.edit().putInt(k, (v as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0).apply()
+                        }
+                    }
+                    SchemaMigrations.backfillUuids(app.db, System.currentTimeMillis())
+                    app.ensureUnfiledList()
+                    Reminders.rescheduleAll(context)
+                    "已导入 ${result.ideas} 条想法、${result.tasks} 条待办、${result.habits} 个习惯、${result.notes} 条记事\n导入前副本：${result.safety}"
+                }
+            }
+            outcome.onSuccess {
+                onBump()
+                importResult = it
+            }.onFailure {
+                if (password != null) {
+                    // 密码错误/文件损坏时重新打开密码框，方便直接重试
+                    pendingImportBytes = bytes
+                    importPassword = ""
+                    importPasswordError = it.message
+                    importResult = null
+                } else {
+                    importResult = "导入失败：${it.message}"
+                }
+            }
+            backupBusy = false
+        }
+    }
+
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null && !backupBusy) {
             backupBusy = true
             importResult = "正在导出备份…"
             backupScope.launch {
+                val password = pendingExportPassword.takeIf { it.isNotEmpty() }
                 val outcome = withContext(Dispatchers.IO) {
                     runCatching {
                         val stylePrefs = collectStylePrefs()
                         context.contentResolver.openOutputStream(uri)?.use { out ->
-                            Backup.exportTo(out, app.db, stylePrefs) { name -> app.mediaDir.resolve(name).takeIf { it.isFile }?.readBytes() }
+                            Backup.exportTo(out, app.db, stylePrefs, password = password) { name ->
+                                app.mediaDir.resolve(name).takeIf { it.isFile }?.readBytes()
+                            }
                         } ?: error("无法写入所选文件")
                     }
                 }
                 importResult = outcome.fold(
-                    onSuccess = { "已导出备份" },
+                    onSuccess = { if (password != null) "已导出加密备份" else "已导出备份" },
                     onFailure = { "导出失败：${it.message}" },
                 )
+                pendingExportPassword = ""
                 backupBusy = false
             }
         }
@@ -263,39 +319,26 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
     val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && !backupBusy) {
             backupBusy = true
-            importResult = "正在导入备份…"
+            importResult = "正在读取备份…"
             backupScope.launch {
-                val outcome = withContext(Dispatchers.IO) {
+                val read = withContext(Dispatchers.IO) {
                     runCatching {
-                        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                             ?: error("无法读取所选文件")
-                        val safetyFile = AutoBackup.writeSafetyCopy(
-                            backupDir = app.autoBackupDir,
-                            db = app.db,
-                            nowMillis = System.currentTimeMillis(),
-                            kind = "pre-import",
-                            settings = app.collectStylePrefs(),
-                        ) { name -> app.mediaDir.resolve(name).takeIf { it.isFile }?.readBytes() }
-                        val result = Backup.importFrom(bytes, app.db, app.mediaDir, safetyFile.absolutePath)
-                        // 清单样式偏好原样写回
-                        result.settings?.jsonObject?.forEach { (k, v) ->
-                            if (k.startsWith("list_color:") || k.startsWith("list_icon:")) {
-                                app.prefs.edit().putInt(k, (v as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0).apply()
-                            }
-                        }
-                        SchemaMigrations.backfillUuids(app.db, System.currentTimeMillis())
-                        app.ensureUnfiledList()
-                        Reminders.rescheduleAll(context)
-                        "已导入 ${result.ideas} 条想法、${result.tasks} 条待办、${result.habits} 个习惯、${result.notes} 条记事\n导入前副本：${result.safety}"
                     }
                 }
-                outcome.onSuccess {
-                    onBump()
-                    importResult = it
+                backupBusy = false
+                read.onSuccess { bytes ->
+                    if (Backup.isEncrypted(bytes)) {
+                        pendingImportBytes = bytes
+                        importPassword = ""
+                        importPasswordError = null
+                    } else {
+                        performImport(bytes, password = null)
+                    }
                 }.onFailure {
                     importResult = "导入失败：${it.message}"
                 }
-                backupBusy = false
             }
         }
     }
@@ -779,7 +822,10 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                         "导出备份",
                         fontSize = 16.sp,
                         color = if (backupBusy) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.fillMaxWidth().clickable(enabled = !backupBusy) { export.launch(Backup.fileName(System.currentTimeMillis())) }.padding(vertical = 15.dp),
+                        modifier = Modifier.fillMaxWidth().clickable(enabled = !backupBusy) {
+                            exportPassword = ""
+                            showExportPassword = true
+                        }.padding(vertical = 15.dp),
                     )
                     HorizontalDivider(color = divColor)
                     Text(
@@ -978,6 +1024,74 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
             title = { Text("提示") },
             text = { Text(msg) },
             confirmButton = { TextButton(onClick = { importResult = null }) { Text("好") } },
+        )
+    }
+    if (showExportPassword) {
+        AlertDialog(
+            onDismissRequest = { showExportPassword = false },
+            title = { Text("导出备份") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("可设置密码加密整个备份（含图片、视频、录音）。留空则导出明文 ZIP，与旧版本互通。", fontSize = 13.sp)
+                    OutlinedTextField(
+                        value = exportPassword,
+                        onValueChange = { exportPassword = it },
+                        singleLine = true,
+                        label = { Text("密码（可选）") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showExportPassword = false
+                    pendingExportPassword = exportPassword
+                    export.launch(Backup.fileName(System.currentTimeMillis()))
+                }) { Text("选择保存位置") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExportPassword = false }) { Text("取消") }
+            },
+        )
+    }
+    pendingImportBytes?.let { bytes ->
+        AlertDialog(
+            onDismissRequest = { pendingImportBytes = null },
+            title = { Text("输入备份密码") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("该备份已加密，请输入导出时设置的密码。", fontSize = 13.sp)
+                    OutlinedTextField(
+                        value = importPassword,
+                        onValueChange = {
+                            importPassword = it
+                            importPasswordError = null
+                        },
+                        singleLine = true,
+                        label = { Text("备份密码") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        isError = importPasswordError != null,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    importPasswordError?.let { err ->
+                        Text(err, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (importPassword.isEmpty()) {
+                        importPasswordError = "请输入备份密码"
+                        return@TextButton
+                    }
+                    pendingImportBytes = null
+                    performImport(bytes, password = importPassword)
+                }) { Text("导入") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImportBytes = null }) { Text("取消") }
+            },
         )
     }
 }

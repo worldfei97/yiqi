@@ -77,6 +77,12 @@ object Backup {
         val projects: Int = 0,
     )
 
+    /** 导入加密备份但调用方未提供密码时抛出，UI 据此弹出密码输入。 */
+    class PasswordRequiredException : IllegalArgumentException("该备份已加密，请输入密码")
+
+    /** 是否为 AES-GCM 加密备份（明文 ZIP / JSON 返回 false）。 */
+    fun isEncrypted(bytes: ByteArray): Boolean = BackupCrypto.isEncrypted(bytes)
+
     fun fileName(nowMillis: Long): String {
         val t = Instant.fromEpochMilliseconds(nowMillis).toLocalDateTime(TimeZone.currentSystemDefault())
         return "yiqi-backup-" + "%04d%02d%02d-%02d%02d%02d".format(
@@ -84,8 +90,31 @@ object Backup {
         ) + ".zip"
     }
 
-    /** 导出。媒体内容经 mediaLoader 注入（平台层负责把附件名读成字节），读不到的条目跳过。 */
-    fun exportTo(output: OutputStream, db: Db, settings: JsonObject? = null, mediaLoader: (String) -> ByteArray? = { null }) {
+    /**
+     * 导出。媒体内容经 mediaLoader 注入（平台层负责把附件名读成字节），读不到的条目跳过。
+     * [password] 非空时整包 AES-GCM 加密；为空保持原有明文 ZIP，旧客户端与自动备份不受影响。
+     */
+    fun exportTo(
+        output: OutputStream,
+        db: Db,
+        settings: JsonObject? = null,
+        password: String? = null,
+        mediaLoader: (String) -> ByteArray? = { null },
+    ) {
+        val plainZip: (OutputStream) -> Unit = { target -> writeZip(target, db, settings, mediaLoader) }
+        if (password.isNullOrEmpty()) {
+            plainZip(output)
+        } else {
+            BackupCrypto.encryptTo(output, password, plainZip)
+        }
+    }
+
+    private fun writeZip(
+        output: OutputStream,
+        db: Db,
+        settings: JsonObject?,
+        mediaLoader: (String) -> ByteArray?,
+    ) {
         val zip = ZipOutputStream(output, StandardCharsets.UTF_8)
         zip.use {
             zip.putNextEntry(ZipEntry("data.json"))
@@ -104,9 +133,22 @@ object Backup {
         }
     }
 
-    /** 导入。safety 由调用方先导出一份并传入路径（只作回执，不落盘）。 */
-    fun importFrom(bytes: ByteArray, db: Db, mediaDir: File, safety: String? = null): Result {
-        val payload = parse(bytes)
+    /** 导入。safety 由调用方先导出一份并传入路径（只作回执，不落盘）。加密包需提供 [password]。 */
+    fun importFrom(
+        bytes: ByteArray,
+        db: Db,
+        mediaDir: File,
+        safety: String? = null,
+        password: String? = null,
+    ): Result {
+        val payload = parse(
+            if (isEncrypted(bytes)) {
+                val pwd = password?.takeIf { it.isNotEmpty() } ?: throw PasswordRequiredException()
+                BackupCrypto.decrypt(bytes, pwd)
+            } else {
+                bytes
+            },
+        )
         val root = payload.root
         val app = root.str("app")
         val format = root.lng("format")

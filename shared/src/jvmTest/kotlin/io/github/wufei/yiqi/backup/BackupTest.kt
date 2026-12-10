@@ -7,7 +7,9 @@ import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
@@ -60,6 +62,43 @@ class BackupTest {
             kotlin.test.assertTrue(media.contentEquals(File(mediaDir, "photo.png").readBytes()), "媒体文件字节应一致")
         } finally {
             mediaDir.deleteRecursively()
+        }
+    }
+
+    @Test fun `加密备份往返错误密码与篡改检测`() {
+        val db = seed()
+        val media = "PNGDATA-enc".toByteArray()
+        val out = ByteArrayOutputStream()
+        Backup.exportTo(out, db, password = "意栖-密码-123") { name -> if (name == "photo.png") media else null }
+        val bytes = out.toByteArray()
+        assertTrue(Backup.isEncrypted(bytes), "应识别为加密备份")
+        assertFalse(bytes.size >= 2 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte(), "加密包不应暴露 ZIP 头")
+
+        val db2 = memDb()
+        val mediaDir = tmpDir()
+        try {
+            assertFailsWith<Backup.PasswordRequiredException> {
+                Backup.importFrom(bytes, db2, mediaDir)
+            }
+            assertFailsWith<IllegalArgumentException> {
+                Backup.importFrom(bytes, db2, mediaDir, password = "wrong-pass")
+            }
+            val result = Backup.importFrom(bytes, db2, mediaDir, password = "意栖-密码-123")
+            assertEquals(1, result.tasks)
+            assertEquals(1, result.notes)
+            assertTrue(media.contentEquals(File(mediaDir, "photo.png").readBytes()), "加密包媒体字节应一致")
+        } finally {
+            mediaDir.deleteRecursively()
+        }
+
+        val tampered = bytes.copyOf().also { it[it.lastIndex] = (it[it.lastIndex].toInt() xor 0x7F).toByte() }
+        val tamperDir = tmpDir()
+        try {
+            assertFailsWith<IllegalArgumentException> {
+                Backup.importFrom(tampered, memDb(), tamperDir, password = "意栖-密码-123")
+            }
+        } finally {
+            tamperDir.deleteRecursively()
         }
     }
 
