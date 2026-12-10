@@ -1032,7 +1032,7 @@ fun HabitEditorDialog(
 
 /** 习惯详情：Streak、可选月补打日历、近 53 周热力图。 */
 @Composable
-fun HabitDetailDialog(dark: Boolean, habitId: Long, onEdit: () -> Unit, onClose: () -> Unit) {
+fun HabitDetailDialog(dark: Boolean, habitId: Long, onEdit: () -> Unit, onClose: () -> Unit, drawer: Boolean = false) {
     val db = DesktopApp.db
     val habit = remember(habitId) { db.yiqi.habitsQueries.selectHabitById(habitId).executeAsOneOrNull() }
     if (habit == null || habit.deleted != 0L) {
@@ -1057,12 +1057,13 @@ fun HabitDetailDialog(dark: Boolean, habitId: Long, onEdit: () -> Unit, onClose:
         viewMonth = total % 12 + 1
     }
 
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    @Composable
+    fun Panel(surfaceModifier: Modifier) {
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
             border = Pal.softCardBorder(MaterialTheme.colorScheme),
-            modifier = Modifier.widthIn(max = 720.dp).fillMaxHeight(0.92f),
+            modifier = surfaceModifier,
         ) {
             Column(Modifier.fillMaxSize().padding(20.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1206,6 +1207,14 @@ fun HabitDetailDialog(dark: Boolean, habitId: Long, onEdit: () -> Unit, onClose:
                     TextButton(onClick = onClose) { Text("关闭") }
                 }
             }
+        }
+    }
+
+    if (drawer) {
+        Panel(Modifier.fillMaxHeight().width(520.dp).padding(vertical = 10.dp))
+    } else {
+        Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Panel(Modifier.widthIn(max = 720.dp).fillMaxHeight(0.92f))
         }
     }
 }

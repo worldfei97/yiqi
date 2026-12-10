@@ -40,6 +40,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -806,7 +807,7 @@ fun DesktopTrayMenuWindow(
     val session = remember(anchor) { DesktopApp.syncEngine.currentSession() }
     val petEnabled = DesktopPetController.enabled.value
     val menuW = 240
-    val itemCount = if (session != null) 5 else 4
+    val itemCount = if (session != null) 6 else 5
     // 行高 32 + 分隔线 9 + 行间距 2×N + 内外边距 16，另留少量余量防裁切
     val menuH = 16 + itemCount * 32 + 9 + itemCount * 2 + 6
     val pos = remember(anchor) {
@@ -901,6 +902,15 @@ fun DesktopTrayMenuWindow(
                             },
                         )
                         TrayMenuItemRow(
+                            label = "查看今日待办",
+                            icon = IcToday,
+                            dark = dark,
+                            onClick = {
+                                DesktopApp.dismissTrayMenu()
+                                DesktopApp.openTodayTasks()
+                            },
+                        )
+                        TrayMenuItemRow(
                             label = "快速记想法（$hotkeyLabel）",
                             icon = IcIdea,
                             dark = dark,
@@ -912,7 +922,7 @@ fun DesktopTrayMenuWindow(
                         if (session != null) {
                             TrayMenuItemRow(
                                 label = "立即同步",
-                                icon = IcToday,
+                                icon = Icons.Filled.Refresh,
                                 dark = dark,
                                 onClick = {
                                     DesktopApp.dismissTrayMenu()

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -60,6 +61,7 @@ import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -178,6 +180,8 @@ fun EditorDialog(
     focusSubtaskInput: Boolean = false,
     sourceIdeaId: Long? = null,
     allowDropAttachments: Boolean = true,
+    drawer: Boolean = false,
+    onDirtyChange: (Boolean) -> Unit = {},
     onSaved: (() -> Unit)? = null,
     onClose: () -> Unit,
 ) {
@@ -250,6 +254,10 @@ fun EditorDialog(
         subs.map { listOf(it.key, it.parentKey, it.title, it.done, it.priority) } !=
         initialSubs.map { listOf(it.key, it.parentKey, it.title, it.done, it.priority) }
 
+    LaunchedEffect(hasChanges) { onDirtyChange(hasChanges) }
+    DisposableEffect(Unit) {
+        onDispose { onDirtyChange(false) }
+    }
     LaunchedEffect(Unit) {
         delay(50)
         runCatching { titleFocus.requestFocus() }
@@ -342,16 +350,14 @@ fun EditorDialog(
         if (hasChanges) confirmExit = true else onClose()
     }
 
-    Dialog(
-        onDismissRequest = requestClose,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
+    @Composable
+    fun Panel(surfaceModifier: Modifier, columnModifier: Modifier) {
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
             border = Pal.softCardBorder(MaterialTheme.colorScheme),
             tonalElevation = 6.dp,
-            modifier = Modifier.onPreviewKeyEvent { ev ->
+            modifier = surfaceModifier.onPreviewKeyEvent { ev ->
                 if (ev.type == KeyEventType.KeyDown) {
                     when {
                         ev.isCtrlPressed && ev.key == Key.Enter -> {
@@ -371,7 +377,7 @@ fun EditorDialog(
                 } else false
             },
         ) {
-            Column(Modifier.width(520.dp).heightIn(max = 760.dp).padding(22.dp)) {
+            Column(columnModifier) {
                 Text(if (existing == null) "新建待办" else "编辑待办", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(10.dp))
 
@@ -732,6 +738,23 @@ fun EditorDialog(
                     Button(enabled = title.isNotBlank(), onClick = doSave) { Text("保存", maxLines = 1, softWrap = false) }
                 }
             }
+        }
+    }
+
+    if (drawer) {
+        Panel(
+            surfaceModifier = Modifier.fillMaxHeight().width(480.dp).padding(vertical = 10.dp),
+            columnModifier = Modifier.fillMaxSize().padding(22.dp),
+        )
+    } else {
+        Dialog(
+            onDismissRequest = requestClose,
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Panel(
+                surfaceModifier = Modifier,
+                columnModifier = Modifier.width(520.dp).heightIn(max = 760.dp).padding(22.dp),
+            )
         }
     }
 

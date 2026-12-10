@@ -266,12 +266,24 @@ object DesktopApp {
 
     /** 全局快捷键触发时 bump（供打开主窗后跳转场景）。 */
     val quickAddSignal = mutableStateOf(0L)
+    /** 托盘菜单「查看今日待办」信号：自增后由主窗口导航到待办 / 今天。 */
+    val openTodayTasksSignal = mutableStateOf(0L)
     var onHotkey: () -> Unit = {}
 
     fun openQuickCapture() {
         SwingUtilities.invokeLater {
             Snapshot.withMutableSnapshot {
                 quickCaptureSeq.value = quickCaptureSeq.value + 1L
+            }
+        }
+    }
+
+    /** 托盘菜单「查看今日待办」：唤起主窗并让待办页切到「今天」。 */
+    fun openTodayTasks() {
+        SwingUtilities.invokeLater {
+            showWindow()
+            Snapshot.withMutableSnapshot {
+                openTodayTasksSignal.value = openTodayTasksSignal.value + 1L
             }
         }
     }

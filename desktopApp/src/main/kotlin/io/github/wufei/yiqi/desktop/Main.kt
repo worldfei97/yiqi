@@ -453,6 +453,8 @@ fun MainRoot(
     val noteEditorController = remember { NoteEditorController() }
     var paneModalOpen by remember { mutableStateOf(false) }
     var pendingNavigation by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingTaskSwitch by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var taskDrawerDirty by remember { mutableStateOf(false) }
     var pendingExit by remember { mutableStateOf(false) }
     var sidebarCollapsed by remember { mutableStateOf(DesktopApp.prefSidebarCollapsed()) }
     var tasksSecCollapsed by remember { mutableStateOf(DesktopApp.prefSidebarSectionCollapsed("tasks")) }
@@ -460,9 +462,11 @@ fun MainRoot(
     var notesSecCollapsed by remember { mutableStateOf(DesktopApp.prefSidebarSectionCollapsed("notes")) }
     val exitRequested = DesktopApp.exitRequested.value
 
+    // 右栏抽屉（编辑已有待办、习惯详情）不拦截主界面交互，不计入 modal
+    val taskDrawerOpen = editing != null && editing!! > 0
     val modalOpen = pendingNavigation != null || pendingExit || showGlobalSearch ||
-        editing != null || noteEditing != null || showNewList || styleList != null || renameList != null ||
-        deleteList != null || habitEditing != null || habitDetail != null || paneModalOpen
+        (editing != null && !taskDrawerOpen) || noteEditing != null || showNewList || styleList != null || renameList != null ||
+        deleteList != null || habitEditing != null || paneModalOpen
     LaunchedEffect(modalOpen) { onModalStateChange(modalOpen) }
     LaunchedEffect(pane) {
         paneModalOpen = false
@@ -477,6 +481,33 @@ fun MainRoot(
 
     fun guardedNavigate(action: () -> Unit) {
         if (noteEditorController.hasChanges) pendingNavigation = action else action()
+    }
+
+    // 抽屉里改到一半时切到另一条待办，先确认，避免静默丢弃修改
+    fun openTaskEditor(id: Long, prefillDueMs: Long? = null, priority: Long? = null, focusSub: Boolean = false) {
+        val action = {
+            if (habitDetail != null) habitDetail = null
+            editing = id
+            prefillDue = prefillDueMs
+            prefillPriority = priority
+            editingFocusSubtask = focusSub
+        }
+        if (id > 0 && taskDrawerDirty && editing != null && editing != id) {
+            pendingTaskSwitch = action
+        } else {
+            action()
+        }
+    }
+
+    // 托盘「查看今日待办」：切到待办页的今天分组（有未保存记事草稿时先走确认）
+    LaunchedEffect(DesktopApp.openTodayTasksSignal.value) {
+        if (DesktopApp.openTodayTasksSignal.value > 0L) {
+            guardedNavigate {
+                pane = "tasks"
+                listKey = "today"
+                searchQuery = ""
+            }
+        }
     }
 
     // Ctrl+1/2/3/4 高频切域：每次重组后重新登记最新闭包，避免捕获过期状态
@@ -635,7 +666,10 @@ fun MainRoot(
                         filterMode = habitsFilter,
                         onFilterChange = { habitsFilter = it },
                         onEdit = { id -> habitEditing = id ?: -1L },
-                        onOpenDetail = { id -> habitDetail = id },
+                        onOpenDetail = { id ->
+                            if (editing != null && editing!! > 0) editing = null
+                            habitDetail = id
+                        },
                         onModalStateChange = { paneModalOpen = it },
                     )
                     "notes" -> NotesPane(
@@ -651,9 +685,7 @@ fun MainRoot(
                         onModalStateChange = { paneModalOpen = it },
                     )
                     "calendar" -> CalendarPane(dark, version) { id, pre ->
-                        editing = id
-                        prefillDue = pre
-                        prefillPriority = null
+                        openTaskEditor(id, pre, null)
                     }
                     "projects" -> ProjectsPane(
                         dark = dark,
@@ -664,10 +696,7 @@ fun MainRoot(
                         focusedTaskId = focusedProjectTaskId,
                         onFocusTaskChange = { focusedProjectTaskId = it },
                         onEditTask = { id, pre, prio, focusSub ->
-                            editing = id
-                            prefillDue = pre
-                            prefillPriority = prio
-                            editingFocusSubtask = focusSub
+                            openTaskEditor(id, pre, prio, focusSub)
                         },
                         onModalStateChange = { paneModalOpen = it },
                     )
@@ -681,10 +710,7 @@ fun MainRoot(
                         onSearchChange = { searchQuery = it },
                         searchFocus = searchFocus,
                         onEdit = { id, pre, prio ->
-                            editing = id
-                            prefillDue = pre
-                            prefillPriority = prio
-                            editingFocusSubtask = false
+                            openTaskEditor(id, pre, prio)
                         },
                         onOpenCalendar = { guardedNavigate { pane = "calendar" } },
                         onOpenProjectTask = { taskId ->
@@ -699,6 +725,45 @@ fun MainRoot(
                     )
                 }
             }
+
+            // 待办编辑与习惯详情以右栏抽屉呈现，列表保持可见；新建待办仍走对话框
+            if (editing != null) {
+                val sourceIdea = convertingIdea
+                val ideaTitle = sourceIdea?.content?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()?.trimStart('#')?.trim()
+                EditorDialog(
+                    taskId = editing!!.takeIf { it > 0 },
+                    prefillDue = prefillDue,
+                    prefillTitle = ideaTitle,
+                    prefillNote = sourceIdea?.let { it.content },
+                    prefillPriority = prefillPriority,
+                    focusSubtaskInput = editingFocusSubtask,
+                    sourceIdeaId = sourceIdea?._id,
+                    allowDropAttachments = conversionAllowDrop,
+                    drawer = editing!! > 0,
+                    onDirtyChange = { taskDrawerDirty = it },
+                    onClose = {
+                        editing = null
+                        prefillDue = null
+                        prefillPriority = null
+                        editingFocusSubtask = false
+                        convertingIdea = null
+                        conversionAllowDrop = false
+                    },
+                )
+            }
+            if (habitDetail != null) {
+                val id = habitDetail!!
+                HabitDetailDialog(
+                    dark = dark,
+                    habitId = id,
+                    onEdit = {
+                        habitDetail = null
+                        habitEditing = id
+                    },
+                    onClose = { habitDetail = null },
+                    drawer = true,
+                )
+            }
         }
     }
 
@@ -707,9 +772,8 @@ fun MainRoot(
             onOpenTask = { id ->
                 guardedNavigate {
                     pane = "tasks"
-                    editing = id
-                    prefillDue = null
-                    prefillPriority = null
+                    searchQuery = ""
+                    openTaskEditor(id)
                 }
             },
             onOpenHabit = { id ->
@@ -742,25 +806,20 @@ fun MainRoot(
             onClose = onCloseGlobalSearch,
         )
     }
-    if (editing != null) {
-        val sourceIdea = convertingIdea
-        val ideaTitle = sourceIdea?.content?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()?.trimStart('#')?.trim()
-        EditorDialog(
-            taskId = editing!!.takeIf { it > 0 },
-            prefillDue = prefillDue,
-            prefillTitle = ideaTitle,
-            prefillNote = sourceIdea?.let { it.content },
-            prefillPriority = prefillPriority,
-            focusSubtaskInput = editingFocusSubtask,
-            sourceIdeaId = sourceIdea?._id,
-            allowDropAttachments = conversionAllowDrop,
-            onClose = {
-                editing = null
-                prefillDue = null
-                prefillPriority = null
-                editingFocusSubtask = false
-                convertingIdea = null
-                conversionAllowDrop = false
+    pendingTaskSwitch?.let { action ->
+        AlertDialog(
+            onDismissRequest = { pendingTaskSwitch = null },
+            title = { Text("有未保存的修改") },
+            text = { Text("切换待办会丢弃当前修改，是否继续？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingTaskSwitch = null
+                    taskDrawerDirty = false
+                    action()
+                }) { Text("放弃并切换", color = Pal.danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingTaskSwitch = null }) { Text("继续编辑") }
             },
         )
     }
@@ -776,17 +835,6 @@ fun MainRoot(
                 habitEditing = null
                 habitSourceIdea = null
             },
-        )
-    }
-    habitDetail?.let { id ->
-        HabitDetailDialog(
-            dark = dark,
-            habitId = id,
-            onEdit = {
-                habitDetail = null
-                habitEditing = id
-            },
-            onClose = { habitDetail = null },
         )
     }
     if (noteEditing != null) {
