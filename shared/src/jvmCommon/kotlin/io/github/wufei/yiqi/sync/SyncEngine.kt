@@ -200,9 +200,35 @@ class SyncEngine(
      *
      * 首次同步（本地已有数据）会在 [preSyncBackupDir] 生成 `pre-sync-*.zip`，
      * 保证任何云端合并前都有可回滚的本地完整副本。
+     *
+     * 失败时把友好错误与连续失败次数落盘，供自动同步退避与设置页展示；成功则清零。
      */
     @Synchronized
-    fun syncNow(preSyncBackupDir: File? = null, includeMedia: Boolean = true): SyncResult {
+    fun syncNow(preSyncBackupDir: File? = null, includeMedia: Boolean = true): SyncResult =
+        try {
+            syncNowInternal(preSyncBackupDir, includeMedia)
+        } catch (e: Throwable) {
+            recordSyncFailure(e)
+            throw e
+        }
+
+    /** 连续失败后的自动同步退避间隔（毫秒）；无失败时返回基础间隔。 */
+    fun retryDelayMs(): Long = SyncBackoff.delayMs(state.consecutiveFailures)
+
+    @Synchronized
+    private fun recordSyncFailure(error: Throwable) {
+        // 未登录/设备被注销属于会话状态，不是可重试的网络失败；不写入失败历史
+        if (error is SyncException && error.code in NON_RETRYABLE_ERRORS) return
+        val message = SyncErrorText.sync(error)
+        state = state.copy(
+            lastError = message.take(200),
+            lastErrorAt = clock(),
+            consecutiveFailures = (state.consecutiveFailures + 1).coerceAtMost(99),
+        )
+        saveStateFile(state)
+    }
+
+    private fun syncNowInternal(preSyncBackupDir: File?, includeMedia: Boolean): SyncResult {
         val current = ensureFreshToken()
         val now = clock()
         SchemaMigrations.backfillUuids(db, now)
@@ -362,6 +388,9 @@ class SyncEngine(
             lastSyncResult = summary,
             lastConflictAt = if (overwrittenLocal > 0) finishedAt else state.lastConflictAt,
             lastConflictCount = overwrittenLocal,
+            lastError = "",
+            lastErrorAt = 0L,
+            consecutiveFailures = 0,
         )
         saveStateFile(state)
         return SyncResult(
@@ -1465,6 +1494,9 @@ class SyncEngine(
     companion object {
         private const val PUSH_BATCH = 200
 
+        /** 会话类错误（未登录/设备被注销）不进入失败退避，避免无效重试与误报。 */
+        private val NON_RETRYABLE_ERRORS = setOf("not_logged_in", "device_revoked")
+
         private val SYNC_TABLES = listOf(
             "projects", "lists", "ideas", "tasks", "reminders", "subs",
             "habits", "habit_logs", "notes", "attachments",
@@ -1533,6 +1565,11 @@ data class SyncState(
     /** 最近一次同步发生「本地未推送修改被远端较新版本覆盖」的时间与条数（0 表示最近一次同步无覆盖）。 */
     val lastConflictAt: Long = 0L,
     val lastConflictCount: Int = 0,
+    /** 最近一次同步失败的友好原因与时间；成功同步后清空。 */
+    val lastError: String = "",
+    val lastErrorAt: Long = 0L,
+    /** 当前连续失败次数，用于自动同步指数退避。 */
+    val consecutiveFailures: Int = 0,
     /** 每行已同步的服务端修订号：`table:uuid -> updated_at`，用于精确增量推送。 */
     val pushed: Map<String, Long> = emptyMap(),
     val deferred: List<SyncChange> = emptyList(),
@@ -1545,6 +1582,9 @@ data class SyncState(
         put("lastSyncResult", lastSyncResult)
         put("lastConflictAt", lastConflictAt)
         put("lastConflictCount", lastConflictCount)
+        put("lastError", lastError)
+        put("lastErrorAt", lastErrorAt)
+        put("consecutiveFailures", consecutiveFailures)
         put("pushed", buildJsonObject { pushed.forEach { (k, v) -> put(k, v) } })
         put("deferred", buildJsonArray { deferred.forEach { add(it.toJson()) } })
     }
@@ -1558,6 +1598,9 @@ data class SyncState(
             lastSyncResult = o.string("lastSyncResult"),
             lastConflictAt = o.long("lastConflictAt"),
             lastConflictCount = o.long("lastConflictCount").toInt(),
+            lastError = o.string("lastError"),
+            lastErrorAt = o.long("lastErrorAt"),
+            consecutiveFailures = o.long("consecutiveFailures").toInt(),
             pushed = (o["pushed"] as? JsonObject)?.mapNotNull { (k, v) ->
                 (v as? JsonPrimitive)?.contentOrNull?.toLongOrNull()?.let { k to it }
             }?.toMap().orEmpty(),

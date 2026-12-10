@@ -106,3 +106,17 @@ object SyncErrorText {
 
     private fun String.containsCjk(): Boolean = any { it in '\u4e00'..'\u9fa5' }
 }
+
+/**
+ * 自动同步失败退避阶梯：第 1 次失败仍按基础 5 分钟重试，之后 10 / 30 / 60 分钟封顶。
+ * 成功同步会把连续失败次数清零，自动恢复基础间隔。
+ */
+object SyncBackoff {
+    private const val BASE_INTERVAL_MS = 5 * 60_000L
+    private val STEP_MS = longArrayOf(10 * 60_000L, 30 * 60_000L, 60 * 60_000L)
+
+    fun delayMs(consecutiveFailures: Int): Long {
+        if (consecutiveFailures <= 1) return BASE_INTERVAL_MS
+        return STEP_MS[(consecutiveFailures - 2).coerceAtMost(STEP_MS.lastIndex)]
+    }
+}

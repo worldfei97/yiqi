@@ -57,11 +57,13 @@ class App : Application() {
     fun runAutoSyncIfDue(minIntervalMs: Long = 0L): Result<SyncResult>? {
         if (!isAutoSyncEnabled() || syncEngine.currentSession() == null) return null
         val now = System.currentTimeMillis()
-        if (minIntervalMs > 0L && now - lastAutoSyncAttemptMs < minIntervalMs) return null
+        val failures = syncEngine.currentState().consecutiveFailures
+        val effectiveMin = if (failures > 0) maxOf(minIntervalMs, syncEngine.retryDelayMs()) else minIntervalMs
+        if (effectiveMin > 0L && now - lastAutoSyncAttemptMs < effectiveMin) return null
         if (!autoSyncInFlight.compareAndSet(false, true)) return null
         return try {
             val checkNow = System.currentTimeMillis()
-            if (minIntervalMs > 0L && checkNow - lastAutoSyncAttemptMs < minIntervalMs) {
+            if (effectiveMin > 0L && checkNow - lastAutoSyncAttemptMs < effectiveMin) {
                 null
             } else {
                 lastAutoSyncAttemptMs = checkNow

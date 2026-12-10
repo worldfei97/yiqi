@@ -1046,10 +1046,86 @@ class SyncEngineTest {
             assertTrue(SyncErrorText.sync(error).contains("远程注销"), SyncErrorText.sync(error))
             assertNull(b.engine.currentSession(), "被远程注销后应清除本地会话")
             assertEquals(0L, b.engine.currentState().lastPulledSeq, "会话清除后同步游标应重置")
+            assertEquals("", b.engine.currentState().lastError, "会话类错误不应写入失败退避")
+            assertEquals(0, b.engine.currentState().consecutiveFailures)
         } finally {
             runCatching { a.db.driver.close() }
             runCatching { b.db.driver.close() }
             runCatching { server.stop() }
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun syncFailureIsPersistedBacksOffAndClearsAfterSuccess() {
+        assertEquals(5 * 60_000L, SyncBackoff.delayMs(0))
+        assertEquals(5 * 60_000L, SyncBackoff.delayMs(1))
+        assertEquals(10 * 60_000L, SyncBackoff.delayMs(2))
+        assertEquals(30 * 60_000L, SyncBackoff.delayMs(3))
+        assertEquals(60 * 60_000L, SyncBackoff.delayMs(4))
+        assertEquals(60 * 60_000L, SyncBackoff.delayMs(99))
+
+        val root = Files.createTempDirectory("yiqi-sync-backoff-").toFile()
+        val now = 1_765_200_000_000L
+        val device = openDevice(root, "dev", "dev-backoff", now)
+        val pullCounter = AtomicInteger(0)
+        val mockServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        mockServer.createContext("/") { ex ->
+            val path = ex.requestURI.path
+            ex.requestBody.use { it.readBytes() }
+            when (path) {
+                "/api/v1/auth/login" -> respondJson(
+                    ex,
+                    200,
+                    """{"account_id":"acc1","email":"backoff@example.com","access_token":"tok","refresh_token":"ref","expires_at":${now + 3_600_000L}}""",
+                )
+                "/api/v1/sync/pull" -> {
+                    if (pullCounter.incrementAndGet() <= 2) {
+                        respondJson(ex, 500, """{"error":"injected_fail","message":"网络暂时不可用"}""")
+                    } else {
+                        respondJson(ex, 200, """{"latest_seq":0,"has_more":false,"changes":[]}""")
+                    }
+                }
+                "/api/v1/sync/push" -> respondJson(ex, 200, """{"latest_seq":0,"accepted":[],"rejected":[]}""")
+                else -> respondJson(ex, 404, """{"error":"not_found"}""")
+            }
+        }
+        mockServer.start()
+        try {
+            val baseUrl = "http://127.0.0.1:${mockServer.address.port}"
+            device.engine.login(baseUrl, "backoff@example.com", "secret123")
+
+            assertFailsWith<SyncException> { device.engine.syncNow(includeMedia = false) }
+            val firstFailure = device.engine.currentState()
+            assertEquals(1, firstFailure.consecutiveFailures)
+            assertTrue(firstFailure.lastError.isNotBlank())
+            assertTrue(firstFailure.lastErrorAt > 0L)
+            assertEquals(5 * 60_000L, device.engine.retryDelayMs())
+
+            // 模拟进程重启：同一状态目录重新创建引擎，失败历史仍在
+            val restarted = SyncEngine(
+                db = device.db,
+                mediaDir = device.mediaDir,
+                stateDir = File(File(root, "dev"), "sync"),
+                deviceId = "dev-backoff",
+                deviceName = "dev",
+            )
+            assertEquals(1, restarted.currentState().consecutiveFailures)
+            assertEquals(firstFailure.lastError, restarted.currentState().lastError)
+
+            assertFailsWith<SyncException> { restarted.syncNow(includeMedia = false) }
+            assertEquals(2, restarted.currentState().consecutiveFailures)
+            assertEquals(10 * 60_000L, restarted.retryDelayMs())
+
+            restarted.syncNow(includeMedia = false)
+            val recovered = restarted.currentState()
+            assertEquals(0, recovered.consecutiveFailures)
+            assertEquals("", recovered.lastError)
+            assertEquals(0L, recovered.lastErrorAt)
+            assertEquals(5 * 60_000L, restarted.retryDelayMs())
+        } finally {
+            runCatching { device.db.driver.close() }
+            runCatching { mockServer.stop(0) }
             root.deleteRecursively()
         }
     }

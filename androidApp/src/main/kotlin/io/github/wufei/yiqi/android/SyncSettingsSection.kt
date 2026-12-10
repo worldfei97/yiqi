@@ -250,6 +250,13 @@ internal fun SyncSettingsSection(dataVersion: Int, onBump: () -> Unit) {
                     HorizontalDivider(color = divColor)
                     SyncInfoRow("冲突提示", "${syncState.lastConflictCount} 处本地修改已被其他设备的较新版本覆盖")
                 }
+                if (syncState.lastError.isNotBlank()) {
+                    HorizontalDivider(color = divColor)
+                    SyncInfoRow(
+                        "上次失败",
+                        "${Ui.dateHead(syncState.lastErrorAt)} ${Ui.time(syncState.lastErrorAt)} · ${syncState.lastError}",
+                    )
+                }
                 HorizontalDivider(color = divColor)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

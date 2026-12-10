@@ -1078,7 +1078,12 @@ object DesktopApp {
         // 自动增量同步：登录且开启自动同步时每 5 分钟一次；
         // 失败写入 autoSyncError 供侧边栏红点提示，无数据变化时只刷新同步状态而不重组全部数据。
         if (!exiting && prefAutoSyncEnabled() && !isSyncRunning() && syncEngine.currentSession() != null) {
-            val intervalMs = 5 * 60_000L
+            val baseIntervalMs = 5 * 60_000L
+            val intervalMs = if (syncEngine.currentState().consecutiveFailures > 0) {
+                maxOf(baseIntervalMs, syncEngine.retryDelayMs())
+            } else {
+                baseIntervalMs
+            }
             if (now - lastAutoSyncAttemptMs >= intervalMs) {
                 syncNowAsync()
             }

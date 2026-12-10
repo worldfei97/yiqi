@@ -232,6 +232,13 @@ fun SyncSettingsSection(onModalStateChange: (Boolean) -> Unit = {}) {
                     HorizontalDivider(color = divColor)
                     SyncInfoRow("冲突提示", "${syncState.lastConflictCount} 处本地修改已被其他设备的较新版本覆盖")
                 }
+                if (syncState.lastError.isNotBlank()) {
+                    HorizontalDivider(color = divColor)
+                    SyncInfoRow(
+                        "上次失败",
+                        "${dateHead(syncState.lastErrorAt)} ${timeOf(syncState.lastErrorAt)} · ${syncState.lastError}",
+                    )
+                }
                 HorizontalDivider(color = divColor)
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
                     Column(Modifier.weight(1f)) {
