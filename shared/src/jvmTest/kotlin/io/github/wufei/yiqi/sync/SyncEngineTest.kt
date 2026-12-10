@@ -966,6 +966,95 @@ class SyncEngineTest {
     }
 
     @Test
+    fun localEditsOverwrittenByRemoteAreReportedAndPersisted() {
+        val root = Files.createTempDirectory("yiqi-sync-conflict-").toFile()
+        val serverData = File(root, "server").apply { mkdirs() }
+        val server = YiqiServer(
+            ServerConfig(host = "127.0.0.1", port = 0, dataDir = serverData.toPath()),
+        ).start()
+        val baseUrl = "http://127.0.0.1:${server.port}"
+        val now = 1_765_000_000_000L
+        val a = openDevice(root, "a", "dev-conflict-a", now, clock = { now + 30_000L })
+        val b = openDevice(root, "b", "dev-conflict-b", now, clock = { now + 40_000L })
+        try {
+            a.engine.register(baseUrl, "conflict@example.com", "secret123")
+            val ideaIdA = IdeaActions.createIdea(
+                a.db,
+                "初始想法",
+                nowMillis = now,
+                uuid = "idea-conflict",
+            )!!
+            a.engine.syncNow(includeMedia = false)
+
+            b.engine.login(baseUrl, "conflict@example.com", "secret123")
+            b.engine.syncNow(includeMedia = false)
+            val ideaIdB = b.db.yiqi.ideasQueries.selectIdeaIdByUuid("idea-conflict").executeAsOne()
+
+            // 两端离线各改一次，B 的时间戳更晚并先推送；A 再拉取时本地修改被覆盖
+            IdeaActions.updateIdea(a.db, ideaIdA, "A 的离线修改", now + 1_000L)
+            IdeaActions.updateIdea(b.db, ideaIdB, "B 的较新修改", now + 5_000L)
+            b.engine.syncNow(includeMedia = false)
+
+            val conflict = a.engine.syncNow(includeMedia = false)
+            assertEquals(1, conflict.overwrittenLocal)
+            assertTrue(conflict.lastSyncResult.contains("覆盖本地 1 处"), conflict.lastSyncResult)
+            assertEquals("B 的较新修改", a.db.yiqi.ideasQueries.selectIdeaById(ideaIdA).executeAsOne().content)
+
+            val conflictState = a.engine.currentState()
+            assertEquals(1, conflictState.lastConflictCount)
+            assertTrue(conflictState.lastConflictAt > 0L)
+            val conflictAt = conflictState.lastConflictAt
+
+            // 下一轮无冲突同步把条数清零，但保留最近一次冲突时间供设置页提示
+            val clean = a.engine.syncNow(includeMedia = false)
+            assertEquals(0, clean.overwrittenLocal)
+            assertEquals(0, a.engine.currentState().lastConflictCount)
+            assertEquals(conflictAt, a.engine.currentState().lastConflictAt)
+        } finally {
+            runCatching { a.db.driver.close() }
+            runCatching { b.db.driver.close() }
+            runCatching { server.stop() }
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun revokedDeviceClearsSessionAndReportsDeviceRevoked() {
+        val root = Files.createTempDirectory("yiqi-sync-revoke-").toFile()
+        val serverData = File(root, "server").apply { mkdirs() }
+        val server = YiqiServer(
+            ServerConfig(host = "127.0.0.1", port = 0, dataDir = serverData.toPath()),
+        ).start()
+        val baseUrl = "http://127.0.0.1:${server.port}"
+        val now = 1_765_100_000_000L
+        val a = openDevice(root, "a", "dev-revoke-a", now)
+        val b = openDevice(root, "b", "dev-revoke-b", now)
+        try {
+            a.engine.register(baseUrl, "revoke@example.com", "secret123")
+            a.engine.syncNow(includeMedia = false)
+            b.engine.login(baseUrl, "revoke@example.com", "secret123")
+            b.engine.syncNow(includeMedia = false)
+            IdeaActions.createIdea(a.db, "远程注销前的内容", nowMillis = now)
+            a.engine.syncNow(includeMedia = false)
+
+            a.engine.revokeDevice(b.engine.currentSession()!!.deviceId)
+
+            val error = assertFailsWith<SyncException> {
+                b.engine.syncNow(includeMedia = false)
+            }
+            assertEquals("device_revoked", error.code)
+            assertTrue(SyncErrorText.sync(error).contains("远程注销"), SyncErrorText.sync(error))
+            assertNull(b.engine.currentSession(), "被远程注销后应清除本地会话")
+            assertEquals(0L, b.engine.currentState().lastPulledSeq, "会话清除后同步游标应重置")
+        } finally {
+            runCatching { a.db.driver.close() }
+            runCatching { b.db.driver.close() }
+            runCatching { server.stop() }
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun projectsThreeTierSyncAcrossTwoDevicesWithDeferredTaskResolution() {
         val root = Files.createTempDirectory("yiqi-sync-projects-").toFile()
         val serverData = File(root, "server").apply { mkdirs() }

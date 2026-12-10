@@ -246,6 +246,10 @@ internal fun SyncSettingsSection(dataVersion: Int, onBump: () -> Unit) {
                     HorizontalDivider(color = divColor)
                     SyncInfoRow("同步结果", syncState.lastSyncResult)
                 }
+                if (syncState.lastConflictCount > 0) {
+                    HorizontalDivider(color = divColor)
+                    SyncInfoRow("冲突提示", "${syncState.lastConflictCount} 处本地修改已被其他设备的较新版本覆盖")
+                }
                 HorizontalDivider(color = divColor)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

@@ -141,6 +141,11 @@ class SyncEngine(
             },
             authorized = false,
         )
+        if (resp.status == 401 || resp.status == 403) {
+            // refresh_token 失效/设备被远程注销：清掉会话，避免后台每 5 分钟无意义重试
+            logout()
+            throw SyncException(resp.status, "device_revoked", "此设备已被远程注销，请重新登录")
+        }
         val obj = ensureOk(resp)
         val updated = current.copy(
             accessToken = obj.string("access_token", current.accessToken),
@@ -211,6 +216,7 @@ class SyncEngine(
         val appliedKeys = HashSet<String>()
         var pulled = 0
         var rejectedApplied = 0
+        var overwrittenLocal = 0
         val pendingDeferred = state.deferred
 
         // Step 1 · Pull：按 server_seq 翻页拉全，再与上次挂起变更合并后统一落库（父表优先）
@@ -265,9 +271,10 @@ class SyncEngine(
                 mergedIncoming[key] = ch
             }
         }
-        val (applyResult, deferred) = applyAll(mergedIncoming.values.toList(), appliedKeys)
-        pulled = applyResult
-        state = state.copy(lastPulledSeq = since, deferred = deferred)
+        val applied = applyAll(mergedIncoming.values.toList(), appliedKeys)
+        pulled = applied.count
+        overwrittenLocal += applied.overwrittenLocal
+        state = state.copy(lastPulledSeq = since, deferred = applied.deferred)
         saveStateFile(state)
 
         // Step 2 · Push：按「每行已同步修订号」增量推送，避免整库回推与时钟漂移影响
@@ -308,9 +315,13 @@ class SyncEngine(
                     deleted = r.long("deleted", 0L),
                     data = r["data"] as? JsonObject ?: JsonObject(emptyMap()),
                 )
-                if (applyRemote(change) != ApplyOutcome.DEFERRED) {
+                val outcome = applyRemote(change)
+                if (outcome != ApplyOutcome.DEFERRED) {
                     appliedKeys += "${change.table}:${change.uuid}"
                     rejectedApplied++
+                    if (outcome == ApplyOutcome.APPLIED && change.table != "habit_logs") {
+                        overwrittenLocal++
+                    }
                 }
                 val key = "${change.table}:${change.uuid}"
                 updatedPushed[key] = maxOf(updatedPushed[key] ?: Long.MIN_VALUE, change.updatedAt)
@@ -338,13 +349,19 @@ class SyncEngine(
             if (mediaFailed) {
                 append(" · 失败 ↑$failedMediaUploads ↓$failedMediaDownloads")
             }
+            if (overwrittenLocal > 0) {
+                append(" · 覆盖本地 $overwrittenLocal 处")
+            }
         }
+        val finishedAt = clock()
         state = state.copy(
-            lastSyncAt = if (mediaFailed) state.lastSyncAt else clock(),
+            lastSyncAt = if (mediaFailed) state.lastSyncAt else finishedAt,
             // 仅在真正拉到远端新内容（行变更或媒体下载）时推进，
             // 供桌面端「收到手机端的新内容啦」气泡判断，避免每 5 分钟空同步误弹。
-            lastContentAt = if (!mediaFailed && (pulled > 0 || downloaded > 0)) clock() else state.lastContentAt,
+            lastContentAt = if (!mediaFailed && (pulled > 0 || downloaded > 0)) finishedAt else state.lastContentAt,
             lastSyncResult = summary,
+            lastConflictAt = if (overwrittenLocal > 0) finishedAt else state.lastConflictAt,
+            lastConflictCount = overwrittenLocal,
         )
         saveStateFile(state)
         return SyncResult(
@@ -360,6 +377,7 @@ class SyncEngine(
             lastSyncResult = state.lastSyncResult,
             failedMediaUploads = failedMediaUploads,
             failedMediaDownloads = failedMediaDownloads,
+            overwrittenLocal = overwrittenLocal,
         )
     }
 
@@ -371,17 +389,39 @@ class SyncEngine(
         return media.uploaded to media.downloaded
     }
 
-    private fun applyAll(changes: List<SyncChange>, appliedKeys: MutableSet<String>): Pair<Int, List<SyncChange>> {
+    private data class ApplySummary(
+        val count: Int,
+        val deferred: List<SyncChange>,
+        val overwrittenLocal: Int,
+    )
+
+    /**
+     * 判断本轮远端变更是否会覆盖一条「本地已改但尚未推送」的行。
+     * `habit_logs` 走 MAX(count) 合并，不算覆盖；其余表按 LWW 远端较新即覆盖。
+     */
+    private fun unpushedLocalUpdatedAt(table: String, uuid: String): Long? {
+        if (table == "habit_logs") return null
+        val meta = localMeta(table, uuid) ?: return null
+        val pushedRev = state.pushed["$table:$uuid"] ?: Long.MIN_VALUE
+        return meta.first.takeIf { it > pushedRev }
+    }
+
+    private fun applyAll(changes: List<SyncChange>, appliedKeys: MutableSet<String>): ApplySummary {
         var totalApplied = 0
+        var overwrittenLocal = 0
         var pending = changes.sortedWith(compareBy({ TABLE_PRIORITY[it.table] ?: 99 }, { it.serverSeq }))
         while (pending.isNotEmpty()) {
             var passApplied = 0
             val nextDeferred = ArrayList<SyncChange>()
             for (change in pending) {
+                val dirtyLocalRev = unpushedLocalUpdatedAt(change.table, change.uuid)
                 when (applyRemote(change)) {
                     ApplyOutcome.APPLIED -> {
                         passApplied++
                         totalApplied++
+                        if (dirtyLocalRev != null && change.updatedAt >= dirtyLocalRev) {
+                            overwrittenLocal++
+                        }
                         val key = "${change.table}:${change.uuid}"
                         val local = localMeta(change.table, change.uuid)
                         // 远端行已按 LWW 落库时不再回推；若本地合并后时间戳更新（如打卡 MAX 合并），则留给本轮 Push
@@ -398,11 +438,11 @@ class SyncEngine(
                 }
             }
             if (passApplied == 0 || nextDeferred.isEmpty()) {
-                return totalApplied to nextDeferred
+                return ApplySummary(totalApplied, nextDeferred, overwrittenLocal)
             }
             pending = nextDeferred
         }
-        return totalApplied to emptyList()
+        return ApplySummary(totalApplied, emptyList(), overwrittenLocal)
     }
 
     // ---------------------------------------------------------------------
@@ -1285,8 +1325,12 @@ class SyncEngine(
                 val resp = HttpResponse(status, String(bytes, StandardCharsets.UTF_8), bytes)
                 if (status == 401 && authorized && attempt == 0) {
                     attempt++
-                    val refreshed = runCatching { refreshSession() }.getOrNull()
-                    if (refreshed != null) continue
+                    val refreshed = runCatching { refreshSession() }
+                    if (refreshed.isSuccess) continue
+                    val refreshError = refreshed.exceptionOrNull()
+                    if (refreshError is SyncException && refreshError.code == "device_revoked") {
+                        throw refreshError
+                    }
                 }
                 return resp
             } finally {
@@ -1486,6 +1530,9 @@ data class SyncState(
     /** 最近一次真正拉到远端新内容（行变更或媒体下载）的时间；空同步不推进。 */
     val lastContentAt: Long = 0L,
     val lastSyncResult: String = "",
+    /** 最近一次同步发生「本地未推送修改被远端较新版本覆盖」的时间与条数（0 表示最近一次同步无覆盖）。 */
+    val lastConflictAt: Long = 0L,
+    val lastConflictCount: Int = 0,
     /** 每行已同步的服务端修订号：`table:uuid -> updated_at`，用于精确增量推送。 */
     val pushed: Map<String, Long> = emptyMap(),
     val deferred: List<SyncChange> = emptyList(),
@@ -1496,6 +1543,8 @@ data class SyncState(
         put("lastSyncAt", lastSyncAt)
         put("lastContentAt", lastContentAt)
         put("lastSyncResult", lastSyncResult)
+        put("lastConflictAt", lastConflictAt)
+        put("lastConflictCount", lastConflictCount)
         put("pushed", buildJsonObject { pushed.forEach { (k, v) -> put(k, v) } })
         put("deferred", buildJsonArray { deferred.forEach { add(it.toJson()) } })
     }
@@ -1507,6 +1556,8 @@ data class SyncState(
             lastSyncAt = o.long("lastSyncAt"),
             lastContentAt = o.long("lastContentAt"),
             lastSyncResult = o.string("lastSyncResult"),
+            lastConflictAt = o.long("lastConflictAt"),
+            lastConflictCount = o.long("lastConflictCount").toInt(),
             pushed = (o["pushed"] as? JsonObject)?.mapNotNull { (k, v) ->
                 (v as? JsonPrimitive)?.contentOrNull?.toLongOrNull()?.let { k to it }
             }?.toMap().orEmpty(),
@@ -1558,6 +1609,8 @@ data class SyncResult(
     val lastSyncResult: String = "",
     val failedMediaUploads: Int = 0,
     val failedMediaDownloads: Int = 0,
+    /** 本轮被远端较新版本覆盖的本地未推送修改条数。 */
+    val overwrittenLocal: Int = 0,
 )
 
 data class SyncDevice(

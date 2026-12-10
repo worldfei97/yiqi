@@ -75,6 +75,7 @@ object SyncErrorText {
                 serverMessage.ifBlank { "服务器地址无效，请检查后重试" }
             e.code == "email_exists" -> "该邮箱已注册，请直接登录"
             e.code == "not_logged_in" -> "请先登录账号"
+            e.code == "device_revoked" -> "此设备已被远程注销，请重新登录"
             e.code == "unauthorized" && auth -> "邮箱或密码不正确，请检查后重试"
             e.code == "unauthorized" -> "登录状态已失效，请重新登录"
             serverMessage.containsCjk() -> serverMessage
