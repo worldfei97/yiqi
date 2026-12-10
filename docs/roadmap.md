@@ -193,6 +193,11 @@
    - **备份与同步**：Backup v15（`projects` 表 + `tasks.project_id/sort`，旧 `schema <= 14` 备份向下兼容）；SyncEngine 与 `:server` 全量支持 `projects`（`TABLE_PRIORITY` 父表优先、`tasks.project_uuid` 解析不到时 DEFERRED 挂起重放）；服务端对存量 `yiqi-server.db` 用 `PRAGMA table_info` 幂等补列；
    - **双端 UI**：Windows 侧栏「待办」分区新增项目入口与活跃项目快捷列表（右键管理），`ProjectsPane` 提供总览双列卡片与单项目三层树形大纲（快添条、快捷排期菜单、子任务行内编辑、子任务全勾选一键完成主任务提示）；Android 抽屉同名入口 + `ProjectsScreen`（总览/详情/编辑 BottomSheet）；已排期主任务在「今天 / 最近 7 天 / 计划 / 日历」显示可点击彩色项目胶囊，编辑器支持「所属项目」与「暂不排期」；回收站与全局搜索接入项目。
 
+### v1.1 发布收口（2026-12-10）
+- [x] `:shared:jvmTest`、`:server:test` 全绿；`e2e -Mode artifacts -Tier all` 产物验收 12/12 通过。
+- [x] 产出签名 `yiqi-1.1.apk`（versionCode 11）、品牌化 `yiqi-1.1.msi` 与 `yiqi-1.1.0-portable-win-x64.zip`，均附 SHA-256。
+- [x] `e2e/artifacts-e2e.ps1` 版本号改为从 `gradle.properties` 推导，不再写死 1.0，后续版本可直接复用。
+
 ### v1.0 验收与发布收口（2026-11-27）
 - [x] `:shared:jvmTest`、`:server:test`、`:desktopApp:test` 全绿；`e2e -Mode all` 服务端 12/12、产物 12/12。
 - [x] Android 浅色 / 深色 / 蓝橙绿三档强调色巡检，P0/P1 清单逐项打勾（记录见 `docs/android-ui-ux-polish.md`）。
@@ -201,4 +206,4 @@
 - [x] 重新产出签名 `yiqi-1.0.apk` 与品牌化 `yiqi-1.0.msi`。
 - [ ] Docker 镜像构建与 `docker compose up` 实测（本机未安装 Docker，仅完成产物契约检查）。
 
-> **下一步候选（v1.1）**：同步可靠性（后台定时同步、离线队列可观测、冲突提示、设备管理）、桌面端待办/习惯详情右栏抽屉与托盘右键菜单、Android 通知快捷打卡与系统分享入口、备份加密。优先级在阶段 I 启动前确认。
+> **下一步候选（v1.2）**：同步可靠性（后台定时同步、离线队列可观测、冲突提示、设备管理）、备份加密、桌面端待办/习惯详情右栏抽屉与托盘右键菜单、Android 通知快捷打卡与系统分享入口、3D 桌宠 MToon 材质与弹簧骨碰撞体（见 `docs/pet3d.md`）。优先级在开工前确认。

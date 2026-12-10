@@ -47,7 +47,7 @@
 # 双端分层验收（可用 -Mode shared|server|artifacts 分项执行，离线环境可附加 -Offline）
 powershell -ExecutionPolicy Bypass -File e2e\run-e2e.ps1 -Mode all
 
-# Android 调试包 / 正式包（配置 keystore.properties 后自动签名产出 yiqi-1.0.apk）
+# Android 调试包 / 正式包（配置 keystore.properties 后自动签名产出 yiqi-1.1.apk）
 .\gradlew.bat :androidApp:assembleDebug
 .\gradlew.bat :androidApp:assembleRelease
 

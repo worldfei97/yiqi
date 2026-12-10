@@ -15,6 +15,14 @@
 
 - `gdx-gltf` 收进 `desktopApp/libs`，移除 JitPack 仓库，恢复 `--offline` 可构建。
 - 新增 `docs/pet3d.md`，记录 3D 渲染架构、踩坑与性能数据。
+- `e2e/artifacts-e2e.ps1` 改为从 `gradle.properties` 读取版本号，不再写死 1.0。
+
+### 发布产物
+
+- `yiqi-1.1.apk`（签名，versionCode 11）
+- `yiqi-1.1.msi`（品牌化中文安装包）
+- `yiqi-1.1.0-portable-win-x64.zip`（免安装便携版，含 JRE）
+- 以上均附 SHA-256；产物 E2E 验收 12/12 通过。本版功能变更只在 Windows 桌面端，Android 1.1.0 与 1.0 功能一致，仅版本号对齐。
 
 ### 已知限制
 

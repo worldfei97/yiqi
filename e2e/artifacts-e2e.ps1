@@ -67,6 +67,12 @@ function Read-GradleProperties {
     return $map
 }
 
+$script:ReleaseProps = Read-GradleProperties -PropsPath (Join-Path $RepoRoot 'gradle.properties')
+$script:ClientVersion = $script:ReleaseProps['yiqi.version']
+$script:PackageVersion = $script:ReleaseProps['yiqi.packageVersion']
+# MSI naming mirrors desktopApp/build.gradle.kts: packageVersion minus trailing ".0" (1.1.0 -> 1.1)
+$script:MsiVersion = $script:PackageVersion -replace '\.0$', ''
+
 function Resolve-AndroidSdkRoot {
     param([string]$Root)
     foreach ($cand in @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT)) {
@@ -161,16 +167,17 @@ $runTier4 = ($Tier -eq '4' -or $Tier -eq 'all')
 Write-Host "Running Group 8 Artifact & Packaging E2E checks against $RepoRoot (Tier=$Tier)"
 
 if ($runTier1) {
-    Invoke-ArtifactCheck -Id 'T1-8.1' -Title 'gradle.properties v1.0 Version Alignment' -Action {
-        $props = Read-GradleProperties -PropsPath (Join-Path $RepoRoot 'gradle.properties')
-        Assert-Equal '1.0' $props['yiqi.version'] 'yiqi.version'
-        Assert-Equal '1.0.0' $props['yiqi.packageVersion'] 'yiqi.packageVersion'
+    Invoke-ArtifactCheck -Id 'T1-8.1' -Title 'gradle.properties Version Alignment' -Action {
+        $props = $script:ReleaseProps
+        Assert-True (-not [string]::IsNullOrWhiteSpace($props['yiqi.version'])) 'yiqi.version missing'
+        Assert-True (-not [string]::IsNullOrWhiteSpace($props['yiqi.packageVersion'])) 'yiqi.packageVersion missing'
+        Assert-True ($props['yiqi.packageVersion'].StartsWith("$($props['yiqi.version'])")) "yiqi.packageVersion '$($props['yiqi.packageVersion'])' does not start with yiqi.version '$($props['yiqi.version'])'"
         $vc = 0
         Assert-True ([int]::TryParse($props['yiqi.versionCode'], [ref]$vc) -and $vc -ge 2) "invalid yiqi.versionCode: $($props['yiqi.versionCode'])"
     }
 
-    Invoke-ArtifactCheck -Id 'T1-8.2' -Title 'Signed Android Release APK (yiqi-1.0.apk) & apksigner verify' -Action {
-        $apk = Join-Path $RepoRoot 'androidApp\build\outputs\apk\release\yiqi-1.0.apk'
+    Invoke-ArtifactCheck -Id 'T1-8.2' -Title "Signed Android Release APK (yiqi-$($script:ClientVersion).apk) & apksigner verify" -Action {
+        $apk = Join-Path $RepoRoot "androidApp\build\outputs\apk\release\yiqi-$($script:ClientVersion).apk"
         Assert-True (Test-Path $apk) "Missing signed APK: $apk"
         Assert-True ((Get-Item $apk).Length -gt 1048576) 'APK unexpectedly small (< 1MB)'
         $apksigner = Find-ApkSigner
@@ -181,8 +188,8 @@ if ($runTier1) {
         }
     }
 
-    Invoke-ArtifactCheck -Id 'T1-8.3' -Title 'Windows Branded MSI (yiqi-1.0.msi) & UpgradeCode Check' -Action {
-        $msi = Join-Path $RepoRoot 'desktopApp\build\compose\binaries\main\msi\yiqi-1.0.msi'
+    Invoke-ArtifactCheck -Id 'T1-8.3' -Title "Windows Branded MSI (yiqi-$($script:MsiVersion).msi) & UpgradeCode Check" -Action {
+        $msi = Join-Path $RepoRoot "desktopApp\build\compose\binaries\main\msi\yiqi-$($script:MsiVersion).msi"
         Assert-True (Test-Path $msi) "Missing MSI installer: $msi"
         Assert-True ((Get-Item $msi).Length -gt 1048576) 'MSI unexpectedly small (< 1MB)'
         $wxs = Join-Path $RepoRoot 'desktopApp\installer\yiqi.wxs'
@@ -265,7 +272,7 @@ if ($runTier2) {
             return
         }
 
-        $apk = Join-Path $RepoRoot 'androidApp\build\outputs\apk\release\yiqi-1.0.apk'
+        $apk = Join-Path $RepoRoot "androidApp\build\outputs\apk\release\yiqi-$($script:ClientVersion).apk"
         Assert-True (Test-Path $apk) "Missing signed APK for cert check: $apk"
         $apksigner = Find-ApkSigner
         Assert-True ($null -ne $apksigner) 'apksigner.bat not found'
@@ -323,12 +330,10 @@ if ($runTier2) {
 }
 
 if ($runTier3) {
-    Invoke-ArtifactCheck -Id 'T3-ART-01' -Title 'Cross-Artifact v1.0 Version Consistency' -Action {
-        $props = Read-GradleProperties -PropsPath (Join-Path $RepoRoot 'gradle.properties')
-        $ver = $props['yiqi.version']
-        Assert-Equal '1.0' $ver 'gradle.properties yiqi.version'
+    Invoke-ArtifactCheck -Id 'T3-ART-01' -Title "Cross-Artifact v$($script:ClientVersion) Version Consistency" -Action {
+        $ver = $script:ClientVersion
         $apk = Join-Path $RepoRoot "androidApp\build\outputs\apk\release\yiqi-$ver.apk"
-        $msi = Join-Path $RepoRoot "desktopApp\build\compose\binaries\main\msi\yiqi-$ver.msi"
+        $msi = Join-Path $RepoRoot "desktopApp\build\compose\binaries\main\msi\yiqi-$($script:MsiVersion).msi"
         Assert-True (Test-Path $apk) "Missing version-matched APK: $apk"
         Assert-True (Test-Path $msi) "Missing version-matched MSI: $msi"
         $verTxt = Join-Path $RepoRoot 'desktopApp\build\resources\main\yiqi-version.txt'
@@ -340,9 +345,9 @@ if ($runTier3) {
 }
 
 if ($runTier4) {
-    Invoke-ArtifactCheck -Id 'T4-ART-01' -Title 'v1.0 Dual-Client + Self-Hosted Server Release Gate' -Action {
-        $apk = Join-Path $RepoRoot 'androidApp\build\outputs\apk\release\yiqi-1.0.apk'
-        $msi = Join-Path $RepoRoot 'desktopApp\build\compose\binaries\main\msi\yiqi-1.0.msi'
+    Invoke-ArtifactCheck -Id 'T4-ART-01' -Title "v$($script:ClientVersion) Dual-Client + Self-Hosted Server Release Gate" -Action {
+        $apk = Join-Path $RepoRoot "androidApp\build\outputs\apk\release\yiqi-$($script:ClientVersion).apk"
+        $msi = Join-Path $RepoRoot "desktopApp\build\compose\binaries\main\msi\yiqi-$($script:MsiVersion).msi"
         $runtimeJava = Join-Path $RepoRoot 'desktopApp\build\compose\binaries\main\app\yiqi\runtime\bin\java.exe'
         $serverDistCandidates = @(
             (Join-Path $RepoRoot 'server\build\install\yiqi-sync\bin\yiqi-sync.bat'),
