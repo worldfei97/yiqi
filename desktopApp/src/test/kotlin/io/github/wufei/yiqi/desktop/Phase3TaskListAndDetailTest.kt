@@ -250,4 +250,26 @@ class Phase3TaskListAndDetailTest {
             assertTrue(matched.size <= 5)
         }
     }
+
+    @Test
+    fun relatedNotesDoNotMatchOnSingleCjkBigramAcrossStopChar() {
+        withDb { db ->
+            listOf(
+                "Windows 客户端重构设计方案" to "三栏布局与导航说明",
+                "2026 年度阅读清单" to "非虚构与一本技术书籍",
+            ).forEachIndexed { idx, (title, body) ->
+                db.yiqi.notesQueries.insertNote(
+                    null, title, body, null, now + idx, now + idx, "note-o1-$idx", now + idx,
+                )
+            }
+            val notes = db.yiqi.notesQueries.selectAllNotes().executeAsList()
+            val matched = matchRelatedNotes(
+                notes,
+                "完成 Phase 3 三栏自适应界面重构与全分辨率对比度深度走查验证任务",
+                "Windows 客户端重构",
+            )
+            assertTrue(matched.any { it.title == "Windows 客户端重构设计方案" })
+            assertFalse(matched.any { it.title == "2026 年度阅读清单" })
+        }
+    }
 }

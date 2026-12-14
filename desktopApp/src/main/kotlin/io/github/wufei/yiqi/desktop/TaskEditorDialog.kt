@@ -14,6 +14,7 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -255,32 +256,46 @@ internal fun outdentDraftSub(subs: List<SubDraft>, key: String): List<SubDraft> 
 internal fun matchRelatedNotes(notes: List<Notes>, taskTitle: String, projectTitle: String?): List<Notes> {
     val delimiters = Regex("[\\s,，。.;；:：!！?？、/\\\\|\\-—()（）\\[\\]【】#]+")
     val cjkRun = Regex("[\\u4e00-\\u9fff]+")
-    fun tokensOf(text: String?): List<String> {
+    val stopChars = "与和的及在对中为了于之把被将从向给按".toSet()
+    fun strongTokensOf(text: String?): List<String> {
         val raw = text?.trim().orEmpty()
         if (raw.isEmpty()) return emptyList()
         val out = ArrayList<String>()
         if (raw.length >= 2) out += raw
-        val parts = raw.split(delimiters).map { it.trim() }.filter { it.length >= 2 }
-        out += parts
-        // 中文按连续汉字段落补充 2-gram，兼顾「提交客户预算」与「装修预算清单」这类无空格标题
+        out += raw.split(delimiters).map { it.trim() }.filter { it.length >= 2 }
+        return out
+    }
+    fun cjkGramsOf(text: String?): List<String> {
+        val raw = text?.trim().orEmpty()
+        if (raw.isEmpty()) return emptyList()
+        val out = ArrayList<String>()
         raw.split(delimiters).forEach { part ->
             cjkRun.findAll(part).forEach { match ->
-                val run = match.value
-                if (run.length >= 2) {
-                    for (i in 0 until run.length - 1) out += run.substring(i, i + 2)
+                // 虚词/连接字作为边界切开，避免跨停用字组成无意义 2-gram
+                val chunks = match.value.split(Regex("[$stopChars]+"))
+                chunks.forEach { chunk ->
+                    if (chunk.length >= 2) {
+                        for (i in 0 until chunk.length - 1) out += chunk.substring(i, i + 2)
+                    }
                 }
             }
         }
         return out
     }
-    val tokens = (tokensOf(taskTitle) + tokensOf(projectTitle)).distinct()
-    if (tokens.isEmpty()) return emptyList()
+    val strongTokens = (strongTokensOf(taskTitle) + strongTokensOf(projectTitle)).distinct()
+    val cjkGrams = (cjkGramsOf(taskTitle) + cjkGramsOf(projectTitle)).distinct()
+    if (strongTokens.isEmpty() && cjkGrams.isEmpty()) return emptyList()
     return notes.asSequence()
         .filter { it.deleted == 0L }
         .mapNotNull { note ->
-            val titleHits = tokens.count { note.title.contains(it, ignoreCase = true) }
-            val bodyHits = tokens.count { note.body.contains(it, ignoreCase = true) }
-            if (titleHits == 0 && bodyHits == 0) null else note to (titleHits * 2 + bodyHits)
+            val strongTitle = strongTokens.count { note.title.contains(it, ignoreCase = true) }
+            val strongBody = strongTokens.count { note.body.contains(it, ignoreCase = true) }
+            val gramTitleHits = cjkGrams.count { note.title.contains(it) }
+            val gramBodyHits = cjkGrams.count { note.body.contains(it) }
+            val distinctGramHits = cjkGrams.count { note.title.contains(it) || note.body.contains(it) }
+            if ((strongTitle + strongBody) < 1 && distinctGramHits < 2) return@mapNotNull null
+            val score = strongTitle * 4 + strongBody * 2 + gramTitleHits * 2 + gramBodyHits
+            note to score
         }
         .sortedWith(compareByDescending<Pair<Notes, Int>> { it.second }.thenByDescending { it.first.updated })
         .map { it.first }
@@ -994,19 +1009,21 @@ fun EditorDialog(
                                                         },
                                                 )
                                             } else {
-                                                DesktopTooltip("点击就地编辑子任务") {
-                                                    Text(
-                                                        sub.title,
-                                                        fontSize = DesignTokens.body,
-                                                        lineHeight = 18.sp,
-                                                        textDecoration = if (sub.done) TextDecoration.LineThrough else null,
-                                                        color = if (sub.done) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
-                                                        maxLines = 2,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        modifier = Modifier.weight(1f).padding(horizontal = 4.dp)
-                                                            .clip(RoundedCornerShape(DesignTokens.chip))
-                                                            .clickable { startEditingSub(sub) },
-                                                    )
+                                                Box(Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                                                    DesktopTooltip("点击就地编辑子任务") {
+                                                        Text(
+                                                            sub.title,
+                                                            fontSize = DesignTokens.body,
+                                                            lineHeight = 18.sp,
+                                                            textDecoration = if (sub.done) TextDecoration.LineThrough else null,
+                                                            color = if (sub.done) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.fillMaxWidth()
+                                                                .clip(RoundedCornerShape(DesignTokens.chip))
+                                                                .clickable { startEditingSub(sub) },
+                                                        )
+                                                    }
                                                 }
                                             }
                                             Box(
@@ -1259,33 +1276,83 @@ fun EditorDialog(
                     Modifier.padding(vertical = 8.dp),
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
                 )
+                val compactFooter = drawer && drawerWidth < 400.dp
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (compactFooter) 4.dp else 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (existing != null) {
-                        TextButton(onClick = { confirmDelete = true }) {
-                            Icon(Icons.Filled.Delete, null, tint = Pal.dangerColor(dark), modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("删除", color = Pal.dangerColor(dark), maxLines = 1, softWrap = false)
-                        }
-                        if (existing.done == 0L) {
-                            TextButton(onClick = {
-                                val now = System.currentTimeMillis()
-                                IdeaActions.returnTaskToIdea(db, existing._id, now)
-                                DesktopApp.bump()
-                                onClose()
-                            }) {
-                                Icon(IcIdea, null, modifier = Modifier.size(16.dp))
+                        if (compactFooter) {
+                            DesktopTooltip("删除") {
+                                IconButton(
+                                    onClick = { confirmDelete = true },
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Delete,
+                                        "删除",
+                                        tint = Pal.dangerColor(dark),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                            if (existing.done == 0L) {
+                                DesktopTooltip("退回想法") {
+                                    IconButton(
+                                        onClick = {
+                                            val now = System.currentTimeMillis()
+                                            IdeaActions.returnTaskToIdea(db, existing._id, now)
+                                            DesktopApp.bump()
+                                            onClose()
+                                        },
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Icon(
+                                            IcIdea,
+                                            "退回想法",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            TextButton(
+                                onClick = { confirmDelete = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Icon(Icons.Filled.Delete, null, tint = Pal.dangerColor(dark), modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("退回想法", maxLines = 1, softWrap = false)
+                                Text("删除", color = Pal.dangerColor(dark), maxLines = 1, softWrap = false)
+                            }
+                            if (existing.done == 0L) {
+                                TextButton(
+                                    onClick = {
+                                        val now = System.currentTimeMillis()
+                                        IdeaActions.returnTaskToIdea(db, existing._id, now)
+                                        DesktopApp.bump()
+                                        onClose()
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                ) {
+                                    Icon(IcIdea, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("退回想法", maxLines = 1, softWrap = false)
+                                }
                             }
                         }
                     }
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick = requestClose) { Text("取消", maxLines = 1, softWrap = false) }
-                    Button(enabled = title.isNotBlank(), onClick = doSave) { Text("保存", maxLines = 1, softWrap = false) }
+                    TextButton(
+                        onClick = requestClose,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    ) { Text("取消", maxLines = 1, softWrap = false) }
+                    Button(
+                        enabled = title.isNotBlank(),
+                        onClick = doSave,
+                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
+                    ) { Text("保存", maxLines = 1, softWrap = false) }
                 }
             }
         }

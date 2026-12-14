@@ -573,8 +573,8 @@ fun TasksPane(
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text(title, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                 if (listKey == "plan") {
-                    Spacer(Modifier.width(if (compactBar) 8.dp else 12.dp))
-                    SingleChoiceSegmentedButtonRow(Modifier.width(if (compactBar) 112.dp else 148.dp)) {
+                    Spacer(Modifier.width(if (compactBar) 6.dp else 12.dp))
+                    SingleChoiceSegmentedButtonRow(Modifier.width(if (compactBar) 140.dp else 148.dp)) {
                         listOf(true to "三象限", false to "列表").forEachIndexed { idx, (board, label) ->
                             SegmentedButton(
                                 selected = planBoardMode == board,
@@ -1442,18 +1442,20 @@ private fun TaskRow(
                 ) {
                     RowCheckCircle(dark, t, done, selectingMode, selected, onToggleSelect, onToggleDone)
                     Spacer(Modifier.width(8.dp))
-                    DesktopTooltip(t.title) {
-                        Text(
-                            t.title,
-                            fontSize = DesignTokens.taskTitle,
-                            lineHeight = 19.sp,
-                            fontWeight = FontWeight.Medium,
-                            textDecoration = if (done) TextDecoration.LineThrough else null,
-                            color = if (done) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
+                    Box(Modifier.weight(1f)) {
+                        DesktopTooltip(t.title) {
+                            Text(
+                                t.title,
+                                fontSize = DesignTokens.taskTitle,
+                                lineHeight = 19.sp,
+                                fontWeight = FontWeight.Medium,
+                                textDecoration = if (done) TextDecoration.LineThrough else null,
+                                color = if (done) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                     if (project != null) {
                         Spacer(Modifier.width(6.dp))
