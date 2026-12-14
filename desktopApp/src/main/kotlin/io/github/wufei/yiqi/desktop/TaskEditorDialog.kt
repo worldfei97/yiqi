@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -96,6 +97,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import io.github.wufei.yiqi.core.ProjectActions
+import io.github.wufei.yiqi.core.ProjectMath
 import io.github.wufei.yiqi.core.QuickAdd
 import io.github.wufei.yiqi.core.Reminds
 import io.github.wufei.yiqi.core.TaskGrouper
@@ -184,6 +187,7 @@ fun EditorDialog(
     onDirtyChange: (Boolean) -> Unit = {},
     onSaved: (() -> Unit)? = null,
     onCancel: (() -> Unit)? = null,
+    onSubtaskPromoted: (ProjectActions.PromotedSubtaskSnapshot, String) -> Unit = { _, _ -> },
     onClose: () -> Unit,
 ) {
     val db = DesktopApp.db
@@ -219,6 +223,7 @@ fun EditorDialog(
     var title by remember(existing, prefillTitle) { mutableStateOf(initialTitle) }
     var note by remember(existing, prefillNote) { mutableStateOf(initialNote) }
     var subs by remember(existing) { mutableStateOf(initialSubs) }
+    var baselineSubs by remember(existing) { mutableStateOf(initialSubs) }
     var newSubText by remember(existing) { mutableStateOf(TextFieldValue("")) }
     var addingChildParentKey by remember(existing) { mutableStateOf<String?>(null) }
     var childSubText by remember(existing) { mutableStateOf(TextFieldValue("")) }
@@ -234,6 +239,15 @@ fun EditorDialog(
             .filter { it.deleted == 0L && it.default_kind != 2L }
     }
     var showListMenu by remember { mutableStateOf(false) }
+    var showProjectMenu by remember { mutableStateOf(false) }
+    var showNewProjectDialog by remember { mutableStateOf(false) }
+    var orphanDateWarning by remember { mutableStateOf(false) }
+    var highlightDateRow by remember { mutableStateOf(false) }
+    var projectOptions by remember(existing) {
+        mutableStateOf(db.yiqi.projectsQueries.selectAliveProjects().executeAsList())
+    }
+    var promotingSub by remember { mutableStateOf<io.github.wufei.yiqi.db.Subs?>(null) }
+    var promoteNotice by remember { mutableStateOf<String?>(null) }
     var datePick by remember { mutableStateOf(false) }
     var timePick by remember { mutableStateOf(false) }
     var endPick by remember { mutableStateOf(false) }
@@ -257,7 +271,7 @@ fun EditorDialog(
         reminders != originalReminders ||
         newSubText.text.isNotBlank() ||
         subs.map { listOf(it.key, it.parentKey, it.title, it.done, it.priority) } !=
-        initialSubs.map { listOf(it.key, it.parentKey, it.title, it.done, it.priority) }
+        baselineSubs.map { listOf(it.key, it.parentKey, it.title, it.done, it.priority) }
 
     LaunchedEffect(hasChanges) { onDirtyChange(hasChanges) }
     DisposableEffect(Unit) {
@@ -293,6 +307,18 @@ fun EditorDialog(
             }
             end = null
         }
+        orphanDateWarning = false
+        highlightDateRow = false
+    }
+
+    fun promoteDraftSub(sub: SubDraft) {
+        if (hasChanges) {
+            promoteNotice = "请先保存当前修改后再提升子任务"
+            return
+        }
+        val sid = sub.existingId ?: return
+        val row = db.yiqi.subsQueries.selectSubById(sid).executeAsOneOrNull() ?: return
+        promotingSub = row
     }
 
     fun appendNewSub() {
@@ -444,6 +470,86 @@ fun EditorDialog(
                             maxLines = 5,
                         )
 
+                        // 所属项目选择（2.4）：支持无项目 / 各存活项目 / 新建项目并关联
+                        Spacer(Modifier.height(6.dp))
+                        val currentProject = projectOptions.firstOrNull { it._id == projectId }
+                        Box {
+                            EditorRow(
+                                label = "所属项目",
+                                value = currentProject?.title ?: "无所属项目（普通待办）",
+                            ) { showProjectMenu = true }
+                            DropdownMenu(
+                                expanded = showProjectMenu,
+                                onDismissRequest = { showProjectMenu = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("无所属项目（普通待办）") },
+                                    onClick = {
+                                        showProjectMenu = false
+                                        projectId = null
+                                        if (due == null) {
+                                            due = TaskTime.defaultTodayDueMillis(System.currentTimeMillis(), desktopZone)
+                                            orphanDateWarning = true
+                                            highlightDateRow = true
+                                        }
+                                    },
+                                )
+                                projectOptions.sortedWith(
+                                    compareByDescending<io.github.wufei.yiqi.db.Projects> { it.pin }
+                                        .thenBy { it.sort },
+                                ).forEach { p ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Box(Modifier.size(9.dp).clip(CircleShape).background(projectTint(p, false)))
+                                                Spacer(Modifier.width(7.dp))
+                                                Text(p.title, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                if (p.status != ProjectMath.ProjectStatus.ACTIVE) {
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text(
+                                                        if (p.status == ProjectMath.ProjectStatus.ARCHIVED) "已归档" else "已完成",
+                                                        fontSize = 11.sp,
+                                                        color = MaterialTheme.colorScheme.outline,
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        onClick = {
+                                            showProjectMenu = false
+                                            projectId = p._id
+                                            orphanDateWarning = false
+                                            highlightDateRow = false
+                                        },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("+ 新建项目并关联", color = MaterialTheme.colorScheme.primary) },
+                                    onClick = {
+                                        showProjectMenu = false
+                                        showNewProjectDialog = true
+                                    },
+                                )
+                            }
+                        }
+                        if (orphanDateWarning) {
+                            Spacer(Modifier.height(4.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Pal.priorityMid.copy(alpha = 0.14f))
+                                    .border(1.dp, Pal.priorityMid.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                            ) {
+                                Text(
+                                    "普通待办必须设置日期，请确认或修改执行日期",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Pal.priorityMid,
+                                )
+                            }
+                        }
+
                         // 子任务管理（subs）
                         Spacer(Modifier.height(12.dp))
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -458,7 +564,7 @@ fun EditorDialog(
                             }
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                "添加子任务后自动归入「项目」",
+                                "子任务独立于项目，不会自动创建项目",
                                 fontSize = 11.sp,
                                 color = if (focusSubtaskInput) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.8f),
                             )
@@ -510,6 +616,16 @@ fun EditorDialog(
                                                 .padding(horizontal = 6.dp, vertical = 2.dp),
                                         ) {
                                             Text(Pal.priorityLabel(sub.priority), fontSize = 10.5.sp, fontWeight = FontWeight.Medium, color = subAccent)
+                                        }
+                                    }
+                                    if (existing != null && sub.existingId != null) {
+                                        DesktopTooltip("提升为独立待办") {
+                                            IconButton(
+                                                onClick = { promoteDraftSub(sub) },
+                                                modifier = Modifier.size(24.dp),
+                                            ) {
+                                                Icon(Icons.Filled.Share, "提升为独立待办", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                                            }
                                         }
                                     }
                                     DesktopTooltip("添加下级子任务") {
@@ -632,14 +748,23 @@ fun EditorDialog(
                             }
                         }
                         Spacer(Modifier.height(8.dp))
-                        EditorRow(
-                            label = "日期",
-                            value = due?.let { dateHead(it) } ?: "暂不排期（项目内）",
+                        Box(
+                            Modifier.fillMaxWidth().then(
+                                if (highlightDateRow) {
+                                    Modifier.clip(RoundedCornerShape(9.dp))
+                                        .border(1.5.dp, Pal.priorityMid, RoundedCornerShape(9.dp))
+                                } else Modifier,
+                            ),
                         ) {
-                            if (due == null) {
-                                due = TaskTime.defaultTodayDueMillis(System.currentTimeMillis(), desktopZone)
-                            } else {
-                                datePick = true
+                            EditorRow(
+                                label = "日期",
+                                value = due?.let { dateHead(it) } ?: "暂不排期（项目内）",
+                            ) {
+                                if (due == null) {
+                                    due = TaskTime.defaultTodayDueMillis(System.currentTimeMillis(), desktopZone)
+                                } else {
+                                    datePick = true
+                                }
                             }
                         }
                         val currentDue = due
@@ -817,6 +942,8 @@ fun EditorDialog(
                         val pair = TaskTime.shiftToDate(due, end, d, desktopZone)
                         due = pair.due
                         end = pair.end
+                        orphanDateWarning = false
+                        highlightDateRow = false
                     }
                     datePick = false
                 }) { Text("确定") }
@@ -958,6 +1085,44 @@ fun EditorDialog(
                     reminders = originalReminders
                     showReminders = false
                 }) { Text("重置") }
+            },
+        )
+    }
+    if (showNewProjectDialog) {
+        ProjectEditorDialog(
+            projectId = null,
+            onSaved = { newId ->
+                projectOptions = db.yiqi.projectsQueries.selectAliveProjects().executeAsList()
+                projectId = newId
+                orphanDateWarning = false
+                highlightDateRow = false
+                showNewProjectDialog = false
+            },
+            onClose = { showNewProjectDialog = false },
+        )
+    }
+    promoteNotice?.let { notice ->
+        AlertDialog(
+            onDismissRequest = { promoteNotice = null },
+            title = { Text("暂时无法提升子任务") },
+            text = { Text(notice) },
+            confirmButton = { TextButton(onClick = { promoteNotice = null }) { Text("知道了") } },
+        )
+    }
+    promotingSub?.let { sub ->
+        PromoteSubtaskDialog(
+            sub = sub,
+            parentTask = existing,
+            onClose = { promotingSub = null },
+            onPromoted = { snapshot ->
+                val key = "sub-${sub._id}"
+                val removedKeys = collectDraftSubtreeKeys(subs, key)
+                val nextSubs = subs.filterNot { it.key in removedKeys }
+                subs = nextSubs
+                baselineSubs = baselineSubs.filterNot { it.key in removedKeys }
+                promotingSub = null
+                onSubtaskPromoted(snapshot, sub.title)
+                DesktopApp.bump()
             },
         )
     }

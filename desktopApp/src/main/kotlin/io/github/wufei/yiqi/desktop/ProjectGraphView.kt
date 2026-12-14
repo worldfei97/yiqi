@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -76,12 +77,14 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.wufei.yiqi.core.TaskTime
 import io.github.wufei.yiqi.db.Subs
+import io.github.wufei.yiqi.db.Tasks
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.time.ExperimentalTime
 
-enum class GraphNodeKind { ROOT, PROJECT, SUBTASK, ADD_SUBTASK }
+enum class GraphNodeKind { ROOT, PROJECT, SUBTASK, ADD_SUBTASK, PROJECT_GROUP, TASK }
 
 data class GraphNode(
     val id: String,
@@ -93,6 +96,9 @@ data class GraphNode(
     val projectTaskId: Long? = null,
     val subId: Long? = null,
     val parentSubId: Long? = null,
+    val projectId: Long? = null,
+    val taskId: Long? = null,
+    val accentColor: Long? = null,
 )
 
 data class GraphEdge(
@@ -131,6 +137,7 @@ object ProjectGraphLayout {
     const val PROJECT_H = 86f
     const val SUB_W = 248f
     const val SUB_H = 54f
+    const val TASK_H = 64f
     const val ADD_W = 180f
     const val ADD_H = 36f
     const val H_GAP = 76f
@@ -344,6 +351,221 @@ object ProjectGraphLayout {
             cursorY += branchH + BRANCH_V_GAP
         }
 
+        val canvasWidth = maxRight + PAD
+        return GraphLayoutResult(nodes = nodes, edges = edges, canvasWidth = canvasWidth, canvasHeight = canvasHeight)
+    }
+
+    private data class HierarchyNode(
+        val id: String,
+        val kind: GraphNodeKind,
+        val width: Float,
+        val height: Float,
+        val projectTaskId: Long? = null,
+        val subId: Long? = null,
+        val parentSubId: Long? = null,
+        val projectId: Long? = null,
+        val taskId: Long? = null,
+        val accentColor: Long? = null,
+        val priority: Long = 0L,
+        val completed: Boolean = false,
+        val children: MutableList<HierarchyNode> = ArrayList(),
+    )
+
+    /**
+     * 显式多项目真实 4 层连接图布局：`项目(PROJECT_GROUP) → 待办(TASK) → 子任务(SUBTASK) → 下级子任务`。
+     * - [focusedProjectId] != null：单项目详情，以该项目为起点卡片展开名下全部主任务（已排期 + 待规划）；
+     * - [focusedProjectId] == null：总览，`ROOT(全部项目) → PROJECT_GROUP → TASK → SUBTASK`；
+     * - 保证所有坐标非负、节点零重叠、连线精确贴合父节点右边中点与子节点左边中点。
+     */
+    fun computeForProjects(
+        projects: List<DesktopProjectSummary>,
+        collapsedNodeIds: Set<String>,
+        focusedProjectId: Long?,
+        addingUnderNodeId: String? = null,
+    ): GraphLayoutResult {
+        if (projects.isEmpty()) return GraphLayoutResult(emptyList(), emptyList(), 0f, 0f)
+        val focused = focusedProjectId?.let { id -> projects.firstOrNull { it.summary.project._id == id } }
+        if (focusedProjectId != null && focused == null) {
+            return GraphLayoutResult(emptyList(), emptyList(), 0f, 0f)
+        }
+        val visibleProjects = if (focused != null) listOf(focused) else projects
+        val roots = ArrayList<HierarchyNode>()
+
+        val rootNode = if (focused == null) {
+            HierarchyNode(id = "root", kind = GraphNodeKind.ROOT, width = ROOT_W, height = ROOT_H)
+        } else null
+
+        fun buildSubNodes(taskId: Long, subs: List<Subs>): List<HierarchyNode> {
+            fun convert(node: SubtaskNode): HierarchyNode {
+                val subId = node.sub._id
+                val id = "s-$subId"
+                val hNode = HierarchyNode(
+                    id = id,
+                    kind = GraphNodeKind.SUBTASK,
+                    width = SUB_W,
+                    height = SUB_H,
+                    projectTaskId = taskId,
+                    subId = subId,
+                    parentSubId = node.sub.parent_id,
+                    taskId = taskId,
+                    accentColor = null,
+                    priority = node.sub.priority,
+                    completed = node.sub.done != 0L,
+                )
+                if (id !in collapsedNodeIds) {
+                    node.children.forEach { hNode.children += convert(it) }
+                    if (addingUnderNodeId == id) {
+                        hNode.children += HierarchyNode(
+                            id = "add-$id",
+                            kind = GraphNodeKind.ADD_SUBTASK,
+                            width = ADD_W,
+                            height = ADD_H,
+                            projectTaskId = taskId,
+                            parentSubId = subId,
+                            taskId = taskId,
+                            priority = node.sub.priority,
+                            completed = node.sub.done != 0L,
+                        )
+                    }
+                }
+                return hNode
+            }
+            return ProjectTaskModel.buildSubTree(subs).map { convert(it) }
+        }
+
+        visibleProjects.forEach { p ->
+            val project = p.summary.project
+            val pNodeId = "proj-${project._id}"
+            val projectNode = HierarchyNode(
+                id = pNodeId,
+                kind = GraphNodeKind.PROJECT_GROUP,
+                width = PROJECT_W,
+                height = PROJECT_H,
+                projectId = project._id,
+                accentColor = project.color,
+                priority = 0L,
+                completed = project.status == 1L,
+            )
+            val projectExpanded = focused != null || pNodeId !in collapsedNodeIds
+            if (projectExpanded) {
+                p.allTasks.forEach { ms ->
+                    val t = ms.task
+                    val taskId = t._id
+                    val taskNodeId = "task-$taskId"
+                    val taskNode = HierarchyNode(
+                        id = taskNodeId,
+                        kind = GraphNodeKind.TASK,
+                        width = SUB_W,
+                        height = TASK_H,
+                        projectTaskId = taskId,
+                        projectId = project._id,
+                        taskId = taskId,
+                        accentColor = project.color,
+                        priority = t.priority,
+                        completed = t.done != 0L,
+                    )
+                    if (taskNodeId !in collapsedNodeIds) {
+                        taskNode.children += buildSubNodes(taskId, p.subsByTask[taskId].orEmpty())
+                        taskNode.children += HierarchyNode(
+                            id = "add-$taskNodeId",
+                            kind = GraphNodeKind.ADD_SUBTASK,
+                            width = ADD_W,
+                            height = ADD_H,
+                            projectTaskId = taskId,
+                            parentSubId = null,
+                            projectId = project._id,
+                            taskId = taskId,
+                            priority = t.priority,
+                            completed = t.done != 0L,
+                        )
+                    }
+                    projectNode.children += taskNode
+                }
+            }
+            if (rootNode != null) rootNode.children += projectNode else roots += projectNode
+        }
+        if (rootNode != null) roots += rootNode
+
+        val maxWidthByDepth = HashMap<Int, Float>()
+        fun collectWidths(node: HierarchyNode, depth: Int) {
+            maxWidthByDepth[depth] = max(maxWidthByDepth[depth] ?: 0f, node.width)
+            node.children.forEach { collectWidths(it, depth + 1) }
+        }
+        roots.forEach { collectWidths(it, 0) }
+        val maxDepth = maxWidthByDepth.keys.maxOrNull() ?: 0
+        val columnX = FloatArray(maxDepth + 1)
+        columnX[0] = PAD
+        for (d in 1..maxDepth) {
+            columnX[d] = columnX[d - 1] + (maxWidthByDepth[d - 1] ?: 0f) + H_GAP
+        }
+
+        val subtreeHeights = HashMap<String, Float>()
+        fun measure(node: HierarchyNode): Float {
+            val childHeights = node.children.map { measure(it) }
+            val childrenSpan = if (childHeights.isEmpty()) 0f else {
+                childHeights.sum() + (childHeights.size - 1) * SUB_V_GAP
+            }
+            val h = max(node.height, childrenSpan)
+            subtreeHeights[node.id] = h
+            return h
+        }
+        val forestHeights = roots.map { measure(it) }
+        val totalH = if (forestHeights.isEmpty()) 0f else {
+            forestHeights.sum() + (forestHeights.size - 1) * BRANCH_V_GAP
+        }
+
+        val nodes = ArrayList<GraphNode>()
+        val edges = ArrayList<GraphEdge>()
+        var maxRight = 0f
+
+        fun place(node: HierarchyNode, parent: GraphNode?, depth: Int, boxTop: Float) {
+            val boxH = subtreeHeights[node.id] ?: node.height
+            val x = columnX[depth]
+            val y = boxTop + (boxH - node.height) / 2f
+            val gNode = GraphNode(
+                id = node.id,
+                kind = node.kind,
+                x = x,
+                y = y,
+                width = node.width,
+                height = node.height,
+                projectTaskId = node.projectTaskId,
+                subId = node.subId,
+                parentSubId = node.parentSubId,
+                projectId = node.projectId,
+                taskId = node.taskId,
+                accentColor = node.accentColor,
+            )
+            nodes += gNode
+            maxRight = max(maxRight, gNode.x + gNode.width)
+            if (parent != null) {
+                edges += makeEdge(
+                    from = parent,
+                    to = gNode,
+                    projectTaskId = node.projectTaskId ?: 0L,
+                    priority = node.priority,
+                    completed = node.completed,
+                )
+            }
+            if (node.children.isNotEmpty()) {
+                val childHeights = node.children.map { subtreeHeights[it.id] ?: it.height }
+                val childrenSpan = childHeights.sum() + (childHeights.size - 1) * SUB_V_GAP
+                var childTop = boxTop + (boxH - childrenSpan) / 2f
+                node.children.forEachIndexed { idx, child ->
+                    val ch = childHeights[idx]
+                    place(child, gNode, depth + 1, childTop)
+                    childTop += ch + SUB_V_GAP
+                }
+            }
+        }
+
+        var cursorY = PAD
+        roots.forEachIndexed { idx, root ->
+            val h = forestHeights[idx]
+            place(root, null, 0, cursorY)
+            cursorY += h + BRANCH_V_GAP
+        }
+        val canvasHeight = max(totalH + PAD * 2f, (nodes.maxOfOrNull { it.y + it.height } ?: 0f) + PAD)
         val canvasWidth = maxRight + PAD
         return GraphLayoutResult(nodes = nodes, edges = edges, canvasWidth = canvasWidth, canvasHeight = canvasHeight)
     }
@@ -641,6 +863,7 @@ fun ProjectGraphCanvas(
                                     modifier = offsetModifier,
                                 )
                             }
+                            else -> Unit
                         }
                     }
                 }
@@ -877,6 +1100,7 @@ private fun GraphSubtaskCard(
     onStartAddChild: () -> Unit,
     onChangePriority: (Long) -> Unit,
     onDelete: () -> Unit,
+    onPromote: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val sub = subNode.sub
@@ -988,6 +1212,9 @@ private fun GraphSubtaskCard(
         DesktopContextMenu(expanded = menuOpen, offset = menuOffset, onDismissRequest = { menuOpen = false }) {
             DesktopMenuItem(if (done) "标记为未完成" else "标记为已完成", Icons.Filled.Check) { menuOpen = false; onToggle() }
             DesktopMenuItem("添加下级子任务", Icons.Filled.Add) { menuOpen = false; onStartAddChild() }
+            if (onPromote != null) {
+                DesktopMenuItem("提升为独立待办", Icons.Filled.Share) { menuOpen = false; onPromote() }
+            }
             DesktopMenuDivider()
             DesktopMenuItem("高优先级", color = Pal.priorityHigh) { menuOpen = false; onChangePriority(3L) }
             DesktopMenuItem("中优先级", color = Pal.priorityMid) { menuOpen = false; onChangePriority(2L) }
@@ -1056,6 +1283,524 @@ private fun GraphAddSubtaskCard(
                 Spacer(Modifier.width(4.dp))
                 Text(label, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.primary)
             }
+        }
+    }
+}
+
+@Composable
+fun ProjectHierarchyGraphCanvas(
+    dark: Boolean,
+    projects: List<DesktopProjectSummary>,
+    collapsedNodeIds: Set<String>,
+    focusedProjectId: Long?,
+    onSelectProject: (Long?) -> Unit,
+    onToggleNodeCollapse: (String) -> Unit,
+    onExpandAll: () -> Unit,
+    onCollapseAll: () -> Unit,
+    onToggleTaskDone: (Tasks) -> Unit,
+    onEditTask: (Long) -> Unit,
+    onChangeTaskPriority: (Tasks, Long) -> Unit,
+    onDeleteTask: (Tasks) -> Unit,
+    onToggleSubDone: (Subs) -> Unit,
+    onChangeSubPriority: (Subs, Long) -> Unit,
+    onAddSubtask: (taskId: Long, parentSubId: Long?, title: String) -> Unit,
+    onDeleteSubtask: (Subs) -> Unit,
+    onPromoteSubtask: (Subs, Tasks) -> Unit = { _, _ -> },
+    onAddMainTask: (Long) -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    var addingUnderNodeId by remember { mutableStateOf<String?>(null) }
+    var addingText by remember { mutableStateOf("") }
+    val layout = remember(projects, collapsedNodeIds, focusedProjectId, addingUnderNodeId) {
+        ProjectGraphLayout.computeForProjects(projects, collapsedNodeIds, focusedProjectId, addingUnderNodeId)
+    }
+    val taskById = remember(projects) {
+        val map = HashMap<Long, Tasks>()
+        projects.forEach { p -> p.allTasks.forEach { map[it.task._id] = it.task } }
+        map
+    }
+    val subNodeById = remember(projects) {
+        val map = HashMap<Long, SubtaskNode>()
+        fun collect(nodes: List<SubtaskNode>) {
+            for (n in nodes) {
+                map[n.sub._id] = n
+                collect(n.children)
+            }
+        }
+        projects.forEach { p ->
+            p.allTasks.forEach { ms ->
+                collect(ProjectTaskModel.buildSubTree(p.subsByTask[ms.task._id].orEmpty()))
+            }
+        }
+        map
+    }
+    val projectById = remember(projects) { projects.associateBy { it.summary.project._id } }
+
+    var scale by remember { mutableFloatStateOf(1f) }
+    var panX by remember { mutableFloatStateOf(0f) }
+    var panY by remember { mutableFloatStateOf(0f) }
+    var hoveredTaskId by remember { mutableStateOf<Long?>(null) }
+
+    val dotColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (dark) 0.35f else 0.55f)
+    val highColor = Pal.priorityHigh
+    val midColor = Pal.priorityMid
+    val lowColor = if (dark) Pal.priorityLowDark else Pal.priorityLow
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(18.dp),
+        color = if (dark) Color(0xFF171410) else Color(0xFFFDFBF7),
+        border = Pal.softCardBorder(MaterialTheme.colorScheme),
+    ) {
+        BoxWithConstraints(Modifier.fillMaxSize().clip(RoundedCornerShape(18.dp))) {
+            val viewW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+            val viewH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+            val cwPx = with(density) { layout.canvasWidth.dp.toPx() }
+            val chPx = with(density) { layout.canvasHeight.dp.toPx() }
+
+            fun fitToView() {
+                if (cwPx <= 0f || chPx <= 0f) {
+                    scale = 1f; panX = 0f; panY = 0f; return
+                }
+                val fit = minOf((viewW - 48f) / cwPx, (viewH - 48f) / chPx).coerceIn(0.45f, 1.08f)
+                scale = fit
+                panX = (viewW - cwPx * fit) / 2f
+                panY = (viewH - chPx * fit) / 2f
+            }
+            LaunchedEffect(focusedProjectId, projects.isEmpty()) { fitToView() }
+
+            Box(
+                Modifier.fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            panX += dragAmount.x
+                            panY += dragAmount.y
+                        }
+                    }
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                if (ev.type == PointerEventType.Scroll) {
+                                    val delta = ev.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                                    if (delta != 0f) {
+                                        val factor = if (delta < 0f) 1.09f else 0.91f
+                                        val nextScale = (scale * factor).coerceIn(0.45f, 1.45f)
+                                        val cursor = ev.changes.firstOrNull()?.position ?: Offset(viewW / 2f, viewH / 2f)
+                                        val ratio = nextScale / scale
+                                        panX = cursor.x - (cursor.x - panX) * ratio
+                                        panY = cursor.y - (cursor.y - panY) * ratio
+                                        scale = nextScale
+                                    }
+                                }
+                            }
+                        }
+                    },
+            ) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val step = (24.dp.toPx() * scale).coerceAtLeast(10f)
+                    val startX = ((panX % step) + step) % step
+                    val startY = ((panY % step) + step) % step
+                    var x = startX
+                    while (x < size.width) {
+                        var y = startY
+                        while (y < size.height) {
+                            drawCircle(color = dotColor, radius = 1.3f, center = Offset(x, y))
+                            y += step
+                        }
+                        x += step
+                    }
+                }
+                Box(
+                    Modifier
+                        .size(layout.canvasWidth.dp, layout.canvasHeight.dp)
+                        .graphicsLayer {
+                            transformOrigin = TransformOrigin(0f, 0f)
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = panX
+                            translationY = panY
+                        },
+                ) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        layout.edges.forEach { edge ->
+                            val baseColor = when (edge.priority) {
+                                3L -> highColor
+                                2L -> midColor
+                                else -> lowColor
+                            }
+                            val highlighted = hoveredTaskId != null && hoveredTaskId == edge.projectTaskId
+                            val strokeColor = baseColor.copy(
+                                alpha = when {
+                                    highlighted -> 0.95f
+                                    edge.completed -> 0.35f
+                                    else -> 0.65f
+                                },
+                            )
+                            val path = Path().apply {
+                                moveTo(edge.x1.dp.toPx(), edge.y1.dp.toPx())
+                                cubicTo(
+                                    edge.cx1.dp.toPx(), edge.cy1.dp.toPx(),
+                                    edge.cx2.dp.toPx(), edge.cy2.dp.toPx(),
+                                    edge.x2.dp.toPx(), edge.y2.dp.toPx(),
+                                )
+                            }
+                            val dashed = edge.toId.startsWith("add-")
+                            drawPath(
+                                path = path,
+                                color = strokeColor,
+                                style = Stroke(
+                                    width = (if (highlighted) 2.8f else 2f).dp.toPx(),
+                                    cap = StrokeCap.Round,
+                                    pathEffect = if (dashed) PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f) else null,
+                                ),
+                            )
+                        }
+                    }
+
+                    layout.nodes.forEach { node ->
+                        val offsetModifier = Modifier
+                            .offset { IntOffset(node.x.dp.roundToPx(), node.y.dp.roundToPx()) }
+                            .size(node.width.dp, node.height.dp)
+                        when (node.kind) {
+                            GraphNodeKind.ROOT -> {
+                                val totalSubs = projects.sumOf { it.summary.totalSubs }
+                                val doneSubs = projects.sumOf { it.summary.doneSubs }
+                                val activeCount = projects.count { it.summary.project.status == 0L }
+                                GraphRootCard(
+                                    dark = dark,
+                                    activeCount = activeCount,
+                                    totalCount = projects.size,
+                                    doneSubs = doneSubs,
+                                    totalSubs = totalSubs,
+                                    modifier = offsetModifier,
+                                )
+                            }
+                            GraphNodeKind.PROJECT_GROUP -> {
+                                val p = node.projectId?.let { projectById[it] } ?: return@forEach
+                                val expanded = focusedProjectId != null || node.id !in collapsedNodeIds
+                                HierarchyProjectCard(
+                                    dark = dark,
+                                    isFocused = focusedProjectId == p.summary.project._id,
+                                    project = p,
+                                    expanded = expanded,
+                                    onHoverChange = { inside -> hoveredTaskId = if (inside) null else hoveredTaskId },
+                                    onToggleExpand = { onToggleNodeCollapse(node.id) },
+                                    onOpenProject = {
+                                        if (focusedProjectId == null) onSelectProject(p.summary.project._id)
+                                    },
+                                    onAddMainTask = { onAddMainTask(p.summary.project._id) },
+                                    modifier = offsetModifier,
+                                )
+                            }
+                            GraphNodeKind.TASK -> {
+                                val task = node.taskId?.let { taskById[it] } ?: return@forEach
+                                val expanded = node.id !in collapsedNodeIds
+                                HierarchyTaskCard(
+                                    dark = dark,
+                                    task = task,
+                                    expanded = expanded,
+                                    accentColorLong = node.accentColor,
+                                    onHoverChange = { inside ->
+                                        hoveredTaskId = if (inside) task._id else if (hoveredTaskId == task._id) null else hoveredTaskId
+                                    },
+                                    onToggleDone = { onToggleTaskDone(task) },
+                                    onEdit = { onEditTask(task._id) },
+                                    onToggleExpand = { onToggleNodeCollapse(node.id) },
+                                    onChangePriority = { p -> onChangeTaskPriority(task, p) },
+                                    onDelete = { onDeleteTask(task) },
+                                    modifier = offsetModifier,
+                                )
+                            }
+                            GraphNodeKind.SUBTASK -> {
+                                val sNode = node.subId?.let { subNodeById[it] } ?: return@forEach
+                                val sub = sNode.sub
+                                val ownerTask = node.taskId?.let { taskById[it] }
+                                GraphSubtaskCard(
+                                    dark = dark,
+                                    subNode = sNode,
+                                    collapsed = node.id in collapsedNodeIds,
+                                    onHoverChange = { inside ->
+                                        val tid = node.projectTaskId
+                                        if (tid != null) {
+                                            hoveredTaskId = if (inside) tid else if (hoveredTaskId == tid) null else hoveredTaskId
+                                        }
+                                    },
+                                    onToggle = { onToggleSubDone(sub) },
+                                    onToggleCollapse = { onToggleNodeCollapse(node.id) },
+                                    onStartAddChild = {
+                                        if (node.id in collapsedNodeIds) onToggleNodeCollapse(node.id)
+                                        addingUnderNodeId = node.id
+                                        addingText = ""
+                                    },
+                                    onChangePriority = { p -> onChangeSubPriority(sub, p) },
+                                    onDelete = { onDeleteSubtask(sub) },
+                                    onPromote = ownerTask?.let { t -> { onPromoteSubtask(sub, t) } },
+                                    modifier = offsetModifier,
+                                )
+                            }
+                            GraphNodeKind.ADD_SUBTASK -> {
+                                val pid = node.taskId ?: node.projectTaskId ?: return@forEach
+                                val parentSubId = node.parentSubId
+                                val targetOwnerNodeId = if (parentSubId != null) "s-$parentSubId" else "task-$pid"
+                                val isEditing = addingUnderNodeId == targetOwnerNodeId
+                                GraphAddSubtaskCard(
+                                    editing = isEditing,
+                                    text = if (isEditing) addingText else "",
+                                    label = if (parentSubId != null) "添加下级" else "添加子任务",
+                                    onStart = {
+                                        addingUnderNodeId = targetOwnerNodeId
+                                        addingText = ""
+                                    },
+                                    onTextChange = { addingText = it },
+                                    onSubmit = {
+                                        val clean = addingText.trim()
+                                        if (clean.isNotEmpty()) onAddSubtask(pid, parentSubId, clean)
+                                        addingUnderNodeId = null
+                                        addingText = ""
+                                    },
+                                    onCancel = {
+                                        addingUnderNodeId = null
+                                        addingText = ""
+                                    },
+                                    modifier = offsetModifier,
+                                )
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
+
+                if (focusedProjectId != null) {
+                    Surface(
+                        shape = RoundedCornerShape(Pal.radiusCapsule),
+                        color = Pal.cardColor(dark).copy(alpha = 0.96f),
+                        border = Pal.softCardBorder(MaterialTheme.colorScheme),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.align(Alignment.TopStart).padding(14.dp),
+                    ) {
+                        TextButton(onClick = { onSelectProject(null) }) {
+                            Icon(Icons.Filled.KeyboardArrowLeft, null, Modifier.size(16.dp))
+                            Text("返回全部项目", fontSize = 12.5.sp)
+                        }
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(Pal.radiusCapsule),
+                    color = Pal.cardColor(dark).copy(alpha = 0.96f),
+                    border = Pal.softCardBorder(MaterialTheme.colorScheme),
+                    shadowElevation = 2.dp,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(14.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        TextButton(onClick = { scale = (scale - 0.12f).coerceIn(0.45f, 1.45f) }) { Text("－", fontSize = 14.sp) }
+                        TextButton(onClick = { scale = 1f }) { Text("${(scale * 100).roundToInt()}%", fontSize = 12.sp) }
+                        TextButton(onClick = { scale = (scale + 0.12f).coerceIn(0.45f, 1.45f) }) { Text("＋", fontSize = 14.sp) }
+                        TextButton(onClick = { fitToView() }) { Text("适应画面", fontSize = 12.sp) }
+                        TextButton(onClick = onExpandAll) { Text("全部展开", fontSize = 12.sp) }
+                        TextButton(onClick = onCollapseAll) { Text("全部收起", fontSize = 12.sp) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HierarchyProjectCard(
+    dark: Boolean,
+    isFocused: Boolean,
+    project: DesktopProjectSummary,
+    expanded: Boolean,
+    onHoverChange: (Boolean) -> Unit,
+    onToggleExpand: () -> Unit,
+    onOpenProject: () -> Unit,
+    onAddMainTask: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = project.summary.project
+    val tint = Pal.paint(Color(p.color.toInt()), dark)
+    val interaction = remember(p._id) { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    var menuOpen by remember { mutableStateOf(false) }
+    var menuOffset by remember { mutableStateOf(DpOffset.Zero) }
+    val density = LocalDensity.current
+    LaunchedEffect(hovered) { onHoverChange(hovered) }
+    Box(modifier) {
+        Surface(
+            modifier = Modifier.fillMaxSize().hoverable(interaction)
+                .pointerInput(p._id) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            if (ev.type == PointerEventType.Press && ev.buttons.isSecondaryPressed) {
+                                val pos = ev.changes.firstOrNull()?.position
+                                if (pos != null) menuOffset = with(density) { DpOffset(pos.x.toDp(), pos.y.toDp() - size.height.toDp()) }
+                                menuOpen = true
+                            }
+                        }
+                    }
+                },
+            shape = RoundedCornerShape(14.dp),
+            color = if (hovered) MaterialTheme.colorScheme.surfaceContainerLow else Pal.cardColor(dark),
+            border = BorderStroke(if (hovered) 1.5.dp else 1.dp, if (hovered) tint else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.9f)),
+            shadowElevation = if (hovered) 4.dp else 1.dp,
+        ) {
+            Row(Modifier.fillMaxSize()) {
+                Box(Modifier.width(4.dp).height(86.dp).background(tint))
+                Column(Modifier.weight(1f).fillMaxSize().padding(horizontal = 10.dp, vertical = 9.dp), verticalArrangement = Arrangement.SpaceBetween) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Box(Modifier.size(18.dp).clip(RoundedCornerShape(6.dp)).background(tint.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
+                            Icon(listIcon(p.icon), null, Modifier.size(13.dp), tint = tint)
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            p.title,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).clickable { onOpenProject() },
+                        )
+                        if (p.pin != 0L) Icon(IcPushPin, "置顶", Modifier.size(13.dp), tint = tint)
+                        if (!isFocused) {
+                            Spacer(Modifier.width(4.dp))
+                            Box(
+                                Modifier.size(20.dp).clip(CircleShape).background(tint.copy(alpha = if (dark) 0.25f else 0.14f)).clickable { onToggleExpand() },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(if (expanded) "－" else "＋", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = tint)
+                            }
+                        }
+                    }
+                    Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(Pal.radiusCapsule)).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+                        Box(Modifier.fillMaxWidth(project.summary.progress.coerceIn(0f, 1f)).height(5.dp).clip(RoundedCornerShape(Pal.radiusCapsule)).background(tint))
+                    }
+                    Text(
+                        "主任务 ${project.summary.doneTasks}/${project.summary.totalTasks} · 待规划 ${project.summary.unscheduledCount}",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.outline,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        DesktopContextMenu(expanded = menuOpen, offset = menuOffset, onDismissRequest = { menuOpen = false }) {
+            DesktopMenuItem("打开项目详情", Icons.Filled.Edit) { menuOpen = false; onOpenProject() }
+            DesktopMenuItem("添加待办", Icons.Filled.Add) { menuOpen = false; onAddMainTask() }
+        }
+    }
+}
+
+@Composable
+private fun HierarchyTaskCard(
+    dark: Boolean,
+    task: Tasks,
+    expanded: Boolean,
+    accentColorLong: Long?,
+    onHoverChange: (Boolean) -> Unit,
+    onToggleDone: () -> Unit,
+    onEdit: () -> Unit,
+    onToggleExpand: () -> Unit,
+    onChangePriority: (Long) -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val done = task.done != 0L
+    val accent = Pal.priorityRing(task.priority, dark)
+    val tint = accentColorLong?.let { Pal.paint(Color(it.toInt()), dark) } ?: accent
+    val interaction = remember(task._id) { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    var menuOpen by remember { mutableStateOf(false) }
+    var menuOffset by remember { mutableStateOf(DpOffset.Zero) }
+    val density = LocalDensity.current
+    LaunchedEffect(hovered) { onHoverChange(hovered) }
+    val nowMs = System.currentTimeMillis()
+    val todayDate = remember(nowMs / 60_000L) { local(nowMs).date }
+    val timeStatus = TaskTime.classify(done, task.due, task.end, desktopZone, nowMs)
+    val badge = formatTaskTimeBadge(timeStatus, task.due, task.end, todayDate, desktopZone)
+    Box(modifier) {
+        Surface(
+            modifier = Modifier.fillMaxSize().hoverable(interaction)
+                .pointerInput(task._id) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            if (ev.type == PointerEventType.Press && ev.buttons.isSecondaryPressed) {
+                                val pos = ev.changes.firstOrNull()?.position
+                                if (pos != null) menuOffset = with(density) { DpOffset(pos.x.toDp(), pos.y.toDp() - size.height.toDp()) }
+                                menuOpen = true
+                            }
+                        }
+                    }
+                },
+            shape = RoundedCornerShape(12.dp),
+            color = if (hovered) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, if (hovered) tint.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)),
+        ) {
+            Row(Modifier.fillMaxSize()) {
+                Box(Modifier.width(3.dp).height(64.dp).background(tint.copy(alpha = if (done) 0.35f else 0.85f)))
+                Column(Modifier.weight(1f).fillMaxSize().padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.SpaceBetween) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Box(
+                            Modifier.size(17.dp).background(if (done) Pal.accent else Color.Transparent, CircleShape)
+                                .border(1.8.dp, if (done) Pal.accent else accent, CircleShape).clickable { onToggleDone() },
+                            contentAlignment = Alignment.Center,
+                        ) { if (done) Icon(Icons.Filled.Check, null, Modifier.size(11.dp), tint = Color.White) }
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            task.title,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            textDecoration = if (done) TextDecoration.LineThrough else null,
+                            color = if (done) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).clickable { onEdit() },
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Box(Modifier.size(19.dp).clip(CircleShape).background(tint.copy(alpha = if (dark) 0.25f else 0.14f)).clickable { onToggleExpand() }, contentAlignment = Alignment.Center) {
+                            Text(if (expanded) "－" else "＋", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = tint)
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Box(Modifier.clip(RoundedCornerShape(4.dp)).background(accent.copy(alpha = if (dark) 0.2f else 0.12f)).padding(horizontal = 4.dp)) {
+                            Text(Pal.priorityLabel(task.priority), fontSize = 9.5.sp, fontWeight = FontWeight.Medium, color = accent)
+                        }
+                        Text(
+                            if (task.due == null) "待规划" else badge.text,
+                            fontSize = 10.5.sp,
+                            color = when {
+                                task.due == null -> MaterialTheme.colorScheme.outline
+                                badge.tone == TaskTimeBadgeTone.DANGER -> Pal.danger
+                                badge.tone == TaskTimeBadgeTone.WARNING -> Pal.priorityMid
+                                badge.tone == TaskTimeBadgeTone.ACCENT -> Pal.accent
+                                else -> MaterialTheme.colorScheme.outline
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+        DesktopContextMenu(expanded = menuOpen, offset = menuOffset, onDismissRequest = { menuOpen = false }) {
+            DesktopMenuItem(if (done) "标记为未完成" else "标记为已完成", Icons.Filled.Check) { menuOpen = false; onToggleDone() }
+            DesktopMenuItem("编辑待办", Icons.Filled.Edit) { menuOpen = false; onEdit() }
+            DesktopMenuDivider()
+            DesktopMenuItem("高优先级", color = Pal.priorityHigh) { menuOpen = false; onChangePriority(3L) }
+            DesktopMenuItem("中优先级", color = Pal.priorityMid) { menuOpen = false; onChangePriority(2L) }
+            DesktopMenuItem("低优先级", color = Pal.priorityLow) { menuOpen = false; onChangePriority(0L) }
+            DesktopMenuDivider()
+            DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.danger) { menuOpen = false; onDelete() }
         }
     }
 }

@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
@@ -101,11 +102,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import io.github.wufei.yiqi.core.ProjectActions
+import io.github.wufei.yiqi.core.ProjectMath
 import io.github.wufei.yiqi.core.QuickAdd
 import io.github.wufei.yiqi.core.Reminds
 import io.github.wufei.yiqi.core.TaskGrouper
 import io.github.wufei.yiqi.core.TaskReschedule
 import io.github.wufei.yiqi.core.TaskTime
+import io.github.wufei.yiqi.db.Projects
+import io.github.wufei.yiqi.db.Subs
 import io.github.wufei.yiqi.db.Tasks
 import io.github.wufei.yiqi.notes.IdeaActions
 import kotlinx.coroutines.delay
@@ -130,6 +135,7 @@ data class QuickAddDraft(
     val due: Long?,
     val end: Long?,
     val priority: Int,
+    val projectId: Long? = null,
 )
 
 fun extractQuickAddDraft(raw: String, nowMillis: Long, zone: TimeZone): QuickAddDraft {
@@ -207,6 +213,7 @@ fun TasksPane(
     },
     onOpenCalendar: () -> Unit = {},
     onOpenProjectTask: (Long) -> Unit = {},
+    onOpenProject: (Long) -> Unit = {},
     onModalStateChange: (Boolean) -> Unit = {},
 ) {
     val db = DesktopApp.db
@@ -217,9 +224,20 @@ fun TasksPane(
     val lists = remember(version) {
         db.yiqi.listsQueries.selectAllLists().executeAsList().filter { it.deleted == 0L }
     }
+    val allSubs = remember(version) {
+        db.yiqi.subsQueries.selectAllSubs().executeAsList().filter { it.deleted == 0L }
+    }
+    val aliveProjects = remember(version) {
+        db.yiqi.projectsQueries.selectAliveProjects().executeAsList()
+    }
+    val aliveProjectIds = remember(aliveProjects) { aliveProjects.mapTo(HashSet()) { it._id } }
+    val projectsById = remember(aliveProjects) { aliveProjects.associateBy { it._id } }
+    val subtaskTaskIds = remember(allSubs) { ExplicitProjectModel.tasksWithSubtasksIds(allSubs) }
+    val legacyCandidates = remember(all, allSubs, aliveProjectIds) {
+        ExplicitProjectModel.findLegacySubtaskTasks(all, allSubs, aliveProjectIds)
+    }
     val subCountsByTask = remember(version) {
-        db.yiqi.subsQueries.selectAllSubs().executeAsList()
-            .filter { it.deleted == 0L }
+        allSubs
             .groupBy { it.task }
             .mapValues { (_, list) -> list.count { it.done != 0L } to list.size }
     }
@@ -236,11 +254,19 @@ fun TasksPane(
     var statusNotice by remember { mutableStateOf("") }
     var quickText by remember { mutableStateOf(TextFieldValue("")) }
     var quickDayMode by remember { mutableIntStateOf(0) } // 0 今天 1 明天 2 选日期
+    var quickProjectId by remember { mutableStateOf<Long?>(null) }
+    var quickProjectMenuOpen by remember { mutableStateOf(false) }
+    var showNewQuickProject by remember { mutableStateOf(false) }
+    var includeSubtasks by remember { mutableStateOf(false) }
+    var moveTaskIds by remember { mutableStateOf<List<Long>?>(null) }
+    var legacyConvertInitial by remember { mutableStateOf<Long?>(null) }
+    var undoBanner by remember { mutableStateOf<DesktopUndoBanner?>(null) }
     val quickSubmitThrottle = remember { SubmitThrottle() }
     val listState = rememberLazyListState()
 
     val localModalOpen = showReschedule || showBatchPriority || showBatchDatePicker ||
-        deletingTask != null || confirmBatchDelete
+        deletingTask != null || confirmBatchDelete || moveTaskIds != null ||
+        legacyConvertInitial != null || showNewQuickProject
     LaunchedEffect(localModalOpen) { onModalStateChange(localModalOpen) }
     DisposableEffect(Unit) { onDispose { onModalStateChange(false) } }
 
@@ -257,10 +283,11 @@ fun TasksPane(
         quickDayMode = 2
         // 选日期路径：先不清空输入，保存成功后再清空并恢复默认胶囊；取消则完整保留原输入。
         onQuickAddDateEdit(
-            draft,
+            draft.copy(projectId = quickProjectId),
             {
                 quickText = TextFieldValue("")
                 quickDayMode = 0
+                quickProjectId = null
             },
             {
                 quickDayMode = 0
@@ -284,24 +311,42 @@ fun TasksPane(
         val listId = listKey.removePrefix("list:").toLongOrNull()
             ?.takeIf { id -> lists.any { it._id == id } }
         val uuid = UUID.randomUUID().toString()
+        val targetProjectId = quickProjectId?.takeIf { it in aliveProjectIds }
         db.yiqi.transaction {
-            db.yiqi.tasksQueries.insertOneOff(
-                title,
-                "",
-                parsed.priority.toLong(),
-                0L,
-                now,
-                due,
-                end,
-                listId,
-                uuid,
-                now,
-            )
+            if (targetProjectId != null) {
+                val sort = (db.yiqi.tasksQueries.selectMaxSortInProject(targetProjectId).executeAsOneOrNull()?.MAX ?: 0L) + 1L
+                db.yiqi.tasksQueries.insertProjectTask(
+                    title,
+                    "",
+                    parsed.priority.toLong(),
+                    now,
+                    due,
+                    end,
+                    targetProjectId,
+                    sort,
+                    uuid,
+                    now,
+                )
+            } else {
+                db.yiqi.tasksQueries.insertOneOff(
+                    title,
+                    "",
+                    parsed.priority.toLong(),
+                    0L,
+                    now,
+                    due,
+                    end,
+                    listId,
+                    uuid,
+                    now,
+                )
+            }
             val id = db.yiqi.tasksQueries.selectTaskIdByUuid(uuid).executeAsOne()
             Reminds.replace(db, id, listOf(0))
         }
         quickText = TextFieldValue("")
-        statusNotice = "已加入「${dateHead(due)} ${timeOf(due)}」"
+        val projectName = targetProjectId?.let { projectsById[it]?.title }
+        statusNotice = if (projectName != null) "已加入「$projectName」· ${dateHead(due)} ${timeOf(due)}" else "已加入「${dateHead(due)} ${timeOf(due)}」"
         DesktopApp.bump()
     }
 
@@ -325,10 +370,13 @@ fun TasksPane(
         else -> lists.firstOrNull { it._id == listKey.removePrefix("list:").toLongOrNull() }?.name ?: "待办"
     }
 
-    val filteredTasks = remember(all, searchQuery) {
+    val searchFiltered = remember(all, searchQuery) {
         val q = searchQuery.trim()
         if (q.isEmpty()) all
         else all.filter { it.title.contains(q, ignoreCase = true) || it.note.contains(q, ignoreCase = true) }
+    }
+    val filteredTasks = remember(searchFiltered, includeSubtasks, subtaskTaskIds) {
+        if (includeSubtasks) searchFiltered.filter { it._id in subtaskTaskIds } else searchFiltered
     }
 
     val groups = remember(filteredTasks, listKey, version, searchQuery) {
@@ -607,6 +655,42 @@ fun TasksPane(
                         Spacer(Modifier.width(4.dp))
                     }
                 }
+                Spacer(Modifier.width(4.dp))
+                Box {
+                    QuickDatePill(
+                        label = quickProjectId?.let { projectsById[it]?.title } ?: "无项目",
+                        selected = quickProjectId != null,
+                        dark = dark,
+                        onClick = { quickProjectMenuOpen = true },
+                    )
+                    DropdownMenu(expanded = quickProjectMenuOpen, onDismissRequest = { quickProjectMenuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text("无项目") },
+                            onClick = { quickProjectMenuOpen = false; quickProjectId = null },
+                        )
+                        aliveProjects.sortedWith(compareByDescending<Projects> { it.pin }.thenBy { it.sort }).forEach { p ->
+                            DropdownMenuItem(
+                                text = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Box(Modifier.size(9.dp).clip(CircleShape).background(projectTint(p, false)))
+                                        Spacer(Modifier.width(7.dp))
+                                        Text(p.title, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (p.status != ProjectMath.ProjectStatus.ACTIVE) {
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(if (p.status == ProjectMath.ProjectStatus.ARCHIVED) "已归档" else "已完成", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                                        }
+                                    }
+                                },
+                                onClick = { quickProjectMenuOpen = false; quickProjectId = p._id },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("+ 新建项目并关联", color = MaterialTheme.colorScheme.primary) },
+                            onClick = { quickProjectMenuOpen = false; showNewQuickProject = true },
+                        )
+                    }
+                }
+                Spacer(Modifier.width(4.dp))
                 Box(
                     Modifier.size(32.dp).clip(CircleShape).background(Candy.main(DomainKind.TASK))
                         .clickable { submitQuickTask() },
@@ -615,6 +699,32 @@ fun TasksPane(
                     Icon(Icons.Filled.Check, "添加待办", Modifier.size(17.dp), tint = Color(0xFF083344))
                 }
             }
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                QuickDatePill(
+                    label = "包含子任务 (${searchFiltered.count { it._id in subtaskTaskIds }})",
+                    selected = includeSubtasks,
+                    dark = dark,
+                    onClick = { includeSubtasks = !includeSubtasks },
+                )
+                if (includeSubtasks) {
+                    Text("仅显示拥有至少 1 条未删子任务的待办", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.outline)
+                }
+                if (legacyCandidates.isNotEmpty()) {
+                    Spacer(Modifier.weight(1f))
+                    QuickDatePill(
+                        label = "旧版待办转项目 (${legacyCandidates.size})",
+                        selected = false,
+                        dark = dark,
+                        onClick = { legacyConvertInitial = legacyCandidates.first()._id },
+                    )
+                }
+            }
+            }
+
+            undoBanner?.let { banner ->
+                Spacer(Modifier.height(8.dp))
+                UndoNoticeBanner(banner = banner, dark = dark, onDismiss = { undoBanner = null })
             }
 
             if (selectingMode) {
@@ -716,6 +826,9 @@ fun TasksPane(
                             })
                         }
                     }
+                    TextButton(enabled = selectedIds.isNotEmpty(), onClick = { moveTaskIds = selectedIds.toList() }) {
+                        Text("移至项目")
+                    }
                     TextButton(enabled = selectedIds.isNotEmpty(), onClick = { confirmBatchDelete = true }) {
                         Text("删除", color = Pal.danger)
                     }
@@ -776,6 +889,10 @@ fun TasksPane(
                     },
                     onDelete = { task -> deletingTask = task },
                     onOpenProjectTask = onOpenProjectTask,
+                    projectsById = projectsById,
+                    onOpenProject = onOpenProject,
+                    onMoveTaskToProject = { task -> moveTaskIds = listOf(task._id) },
+                    onConvertLegacyTask = { task -> legacyConvertInitial = task._id },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             } else {
@@ -812,11 +929,13 @@ fun TasksPane(
                             items(rows.size, key = { "t-${rows[it]._id}" }) { i ->
                                 val task = rows[i]
                                 val dKey = "task-${task._id}"
+                                val realProject = task.project_id?.let { projectsById[it] }
                                 TaskRow(
                                     modifier = Modifier.dissolveTarget(dKey),
                                     dark = dark,
                                     t = task,
                                     subProgress = subCountsByTask[task._id],
+                                    project = realProject,
                                     selectingMode = selectingMode,
                                     selected = task._id in selectedIds,
                                     onToggleSelect = {
@@ -826,6 +945,9 @@ fun TasksPane(
                                     onReturnedToIdea = { statusNotice = "已退回「想法」" },
                                     onEdit = { id, pre -> onEdit(id, pre, null) },
                                     onOpenProjectTask = onOpenProjectTask,
+                                    onOpenProject = onOpenProject,
+                                    onMoveToProject = { moveTaskIds = listOf(task._id) },
+                                    onConvertLegacy = { legacyConvertInitial = task._id },
                                 )
                             }
                         }
@@ -914,6 +1036,73 @@ fun TasksPane(
             dismissButton = { TextButton(onClick = { confirmBatchDelete = false }) { Text("取消") } },
         )
     }
+
+    if (showNewQuickProject) {
+        ProjectEditorDialog(
+            projectId = null,
+            dark = dark,
+            onSaved = { id ->
+                quickProjectId = id
+                showNewQuickProject = false
+            },
+            onClose = { showNewQuickProject = false },
+        )
+    }
+
+    moveTaskIds?.let { ids ->
+        MoveTasksToProjectDialog(
+            taskIds = ids,
+            onClose = { moveTaskIds = null },
+            onApplied = { snapshot ->
+                val targetName = snapshot.targetProjectId?.let { pid ->
+                    db.yiqi.projectsQueries.selectProjectById(pid).executeAsOneOrNull()?.title
+                }
+                val movedCount = snapshot.entries.size
+                val skipped = snapshot.skippedUnscheduledTaskIds
+                val message = when {
+                    movedCount > 0 && targetName != null -> "已将 $movedCount 条待办移至项目「$targetName」"
+                    movedCount > 0 -> "已将 $movedCount 条待办移出项目，转为普通待办"
+                    else -> "未移动任何待办"
+                }
+                undoBanner = DesktopUndoBanner(
+                    message = message,
+                    warning = if (skipped.isNotEmpty()) {
+                        "有 ${skipped.size} 条待规划待办尚未设置日期，已跳过移出；请先设日期后再移出项目"
+                    } else null,
+                    onUndo = if (snapshot.entries.isNotEmpty()) {
+                        {
+                            ProjectActions.undoMoveTasksToProject(db, snapshot, System.currentTimeMillis())
+                            DesktopApp.bump()
+                        }
+                    } else null,
+                )
+                selectedIds = emptySet()
+                selectingMode = false
+            },
+        )
+    }
+
+    legacyConvertInitial?.let { initialId ->
+        val candidateIds = remember(initialId, legacyCandidates) {
+            buildList {
+                val all = legacyCandidates.map { it._id }
+                if (initialId in all) add(initialId)
+                addAll(all.filter { it != initialId })
+            }
+        }
+        LegacyConvertToProjectDialog(
+            candidateTaskIds = candidateIds,
+            preselectedIds = setOf(initialId),
+            onClose = { legacyConvertInitial = null },
+            onConverted = { result ->
+                undoBanner = DesktopUndoBanner(
+                    message = "旧版待办转换完成：新建 ${result.createdProjectIds.size} 个项目，转换 ${result.convertedTaskIds.size} 条待办，跳过 ${result.skippedTaskIds.size} 条",
+                    warning = null,
+                    onUndo = null,
+                )
+            },
+        )
+    }
 }
 
 @Composable
@@ -922,6 +1111,7 @@ private fun TaskRow(
     dark: Boolean,
     t: Tasks,
     subProgress: Pair<Int, Int>?,
+    project: Projects? = null,
     selectingMode: Boolean,
     selected: Boolean,
     onToggleSelect: () -> Unit,
@@ -929,6 +1119,9 @@ private fun TaskRow(
     onReturnedToIdea: () -> Unit = {},
     onEdit: (Long, Long?) -> Unit,
     onOpenProjectTask: (Long) -> Unit = {},
+    onOpenProject: (Long) -> Unit = {},
+    onMoveToProject: () -> Unit = {},
+    onConvertLegacy: () -> Unit = {},
 ) {
     val db = DesktopApp.db
     val density = LocalDensity.current
@@ -1050,23 +1243,43 @@ private fun TaskRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.height(22.dp),
                 ) {
-                    // 有子任务即项目：可点击胶囊直达「项目」视图
+                    // 真实项目归属胶囊（仅当关联存活项目）+ 独立子任务进度胶囊
+                    if (project != null) {
+                        val tint = projectTint(project, dark)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(Pal.radiusCapsule))
+                                .background(tint.copy(alpha = if (dark) 0.22f else 0.13f))
+                                .clickable { onOpenProject(project._id) }
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Box(Modifier.size(6.dp).clip(CircleShape).background(tint))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                project.title,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = tint,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
                     if (subProgress != null && subProgress.second > 0) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(Pal.radiusCapsule))
-                                .background(Candy.soft(DomainKind.TASK, dark))
-                                .clickable { onOpenProjectTask(t._id) }
+                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), RoundedCornerShape(Pal.radiusCapsule))
+                                .clickable { onEdit(t._id, null) }
                                 .padding(horizontal = 8.dp, vertical = 2.dp),
                         ) {
-                            Box(Modifier.size(6.dp).clip(CircleShape).background(Candy.main(DomainKind.TASK)))
-                            Spacer(Modifier.width(4.dp))
                             Text(
-                                "项目 · ${subProgress.first}/${subProgress.second}",
+                                "子任务 ${subProgress.first}/${subProgress.second}",
                                 fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Candy.ink(DomainKind.TASK, dark),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 softWrap = false,
                             )
@@ -1126,6 +1339,10 @@ private fun TaskRow(
         DesktopContextMenu(expanded = menuOpen, offset = menuOffset, onDismissRequest = { menuOpen = false }) {
             DesktopMenuItem(if (done) "标记为未完成" else "标记为已完成", Icons.Filled.Check) { menuOpen = false; toggleDone() }
             DesktopMenuItem("编辑待办", Icons.Filled.Edit) { menuOpen = false; onEdit(t._id, null) }
+            DesktopMenuItem("移至项目…", Icons.Filled.Build) { menuOpen = false; onMoveToProject() }
+            if (project == null && subProgress != null && subProgress.second > 0) {
+                DesktopMenuItem("转换为项目…", Icons.Filled.Add) { menuOpen = false; onConvertLegacy() }
+            }
             DesktopMenuDivider()
             DesktopMenuItem("改期到今天", Icons.Filled.DateRange) { menuOpen = false; setDueDaysFromToday(0) }
             DesktopMenuItem("改期到明天", Icons.Filled.DateRange) { menuOpen = false; setDueDaysFromToday(1) }

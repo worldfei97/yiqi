@@ -2,8 +2,10 @@
 
 package io.github.wufei.yiqi.desktop
 
+import io.github.wufei.yiqi.core.ProjectMath
 import io.github.wufei.yiqi.core.TaskGrouper
 import io.github.wufei.yiqi.core.TaskTime
+import io.github.wufei.yiqi.db.Projects
 import io.github.wufei.yiqi.db.Subs
 import io.github.wufei.yiqi.db.Tasks
 import kotlinx.datetime.TimeZone
@@ -288,6 +290,106 @@ object ProjectTaskModel {
             .map { it.task }
             .toHashSet()
         return tasks.count { it.deleted == 0L && it.done == 0L && it._id in taskIdsWithSubs }
+    }
+}
+
+/** 正式项目列表状态筛选（2.1–2.2）。 */
+enum class ProjectListStatusFilter { ACTIVE, COMPLETED, ARCHIVED, ALL }
+
+/**
+ * 单项目完整摘要：正式 projects 表 + 名下主任务按排期状态拆分，
+ * `subsByTask` 保留未删子任务供搜索、连接图与多级子树复用。
+ */
+data class DesktopProjectSummary(
+    val summary: ProjectMath.ProjectSummary,
+    val unscheduledTasks: List<ProjectMath.MainTaskSummary>,
+    val scheduledTasks: List<ProjectMath.MainTaskSummary>,
+    val doneTasks: List<ProjectMath.MainTaskSummary>,
+    val allTasks: List<ProjectMath.MainTaskSummary>,
+    val subsByTask: Map<Long, List<Subs>> = emptyMap(),
+)
+
+/**
+ * 桌面端显式多项目纯计算模型（Phase 2）：
+ * - 项目只来自正式 `projects` 表（`deleted == 0`），不再由「有子任务」推断；
+ * - 待规划（`due == null && done == 0`）与普通无项目待办完全隔离，不计入今天/逾期/提醒；
+ * - 提供旧版「有子任务即项目」候选识别，供用户手动确认转换（绝不自动批量迁移）。
+ */
+object ExplicitProjectModel {
+
+    fun summarizeProjects(
+        projects: List<Projects>,
+        tasks: List<Tasks>,
+        subs: List<Subs>,
+        zone: TimeZone,
+        nowMillis: Long,
+    ): List<DesktopProjectSummary> {
+        val aliveSubsByTask = subs.asSequence()
+            .filter { it.deleted == 0L }
+            .groupBy { it.task }
+            .mapValues { (_, list) -> list.sortedWith(compareBy<Subs> { it.sort }.thenBy { it._id }) }
+        val aliveTasksByProject = tasks.asSequence()
+            .filter { it.deleted == 0L && it.project_id != null }
+            .groupBy { it.project_id!! }
+        return ProjectMath.sortProjects(projects.filter { it.deleted == 0L }).map { project ->
+            val projectTasks = aliveTasksByProject[project._id].orEmpty()
+            val subsByTask = projectTasks.associate { t -> t._id to aliveSubsByTask[t._id].orEmpty() }
+            val summary = ProjectMath.summarizeProject(project, projectTasks, subsByTask, zone, nowMillis)
+            val all = summary.tasks
+            DesktopProjectSummary(
+                summary = summary,
+                unscheduledTasks = all.filter { it.task.done == 0L && it.task.due == null },
+                scheduledTasks = all.filter { it.task.done == 0L && it.task.due != null },
+                doneTasks = all.filter { it.task.done != 0L },
+                allTasks = all,
+                subsByTask = subsByTask,
+            )
+        }
+    }
+
+    fun filterProjects(
+        items: List<DesktopProjectSummary>,
+        statusFilter: ProjectListStatusFilter,
+        query: String,
+    ): List<DesktopProjectSummary> {
+        val q = query.trim()
+        return items.filter { item ->
+            val p = item.summary.project
+            val statusOk = when (statusFilter) {
+                ProjectListStatusFilter.ACTIVE -> p.status == ProjectMath.ProjectStatus.ACTIVE
+                ProjectListStatusFilter.COMPLETED -> p.status == ProjectMath.ProjectStatus.COMPLETED
+                ProjectListStatusFilter.ARCHIVED -> p.status == ProjectMath.ProjectStatus.ARCHIVED
+                ProjectListStatusFilter.ALL -> true
+            }
+            if (!statusOk) return@filter false
+            if (q.isEmpty()) return@filter true
+            p.title.contains(q, ignoreCase = true) ||
+                p.description.contains(q, ignoreCase = true) ||
+                item.allTasks.any { ms ->
+                    ms.task.title.contains(q, ignoreCase = true) ||
+                        ms.task.note.contains(q, ignoreCase = true) ||
+                        item.subsByTask[ms.task._id].orEmpty().any { it.title.contains(q, ignoreCase = true) }
+                }
+        }
+    }
+
+    fun countActiveProjects(projects: List<Projects>): Int =
+        projects.count { it.deleted == 0L && it.status == ProjectMath.ProjectStatus.ACTIVE }
+
+    fun tasksWithSubtasksIds(subs: List<Subs>): Set<Long> =
+        subs.asSequence().filter { it.deleted == 0L }.map { it.task }.toHashSet()
+
+    fun findLegacySubtaskTasks(
+        tasks: List<Tasks>,
+        subs: List<Subs>,
+        aliveProjectIds: Set<Long>,
+    ): List<Tasks> {
+        val tasksWithSubs = tasksWithSubtasksIds(subs)
+        return tasks.filter { t ->
+            t.deleted == 0L &&
+                t._id in tasksWithSubs &&
+                (t.project_id == null || t.project_id !in aliveProjectIds)
+        }
     }
 }
 

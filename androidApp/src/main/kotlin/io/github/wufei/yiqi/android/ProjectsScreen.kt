@@ -59,6 +59,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
@@ -157,6 +158,7 @@ fun ProjectsOverviewScreen(
     var editorFor by remember { mutableStateOf<Long?>(null) }
     var menuFor by remember { mutableStateOf<Projects?>(null) }
     var deleteFor by remember { mutableStateOf<Projects?>(null) }
+    var archiveFor by remember { mutableStateOf<Projects?>(null) }
 
     val projects = remember(dataVersion) { app.db.yiqi.projectsQueries.selectAliveProjects().executeAsList() }
     val tasksByProject = remember(dataVersion) {
@@ -293,8 +295,15 @@ fun ProjectsOverviewScreen(
                 onBump()
             },
             onArchive = {
-                ProjectActions.setProjectStatus(app.db, p._id, ProjectMath.ProjectStatus.ARCHIVED, System.currentTimeMillis())
-                onBump()
+                menuFor = null
+                val impact = ProjectActions.inspectArchiveProjectImpact(app.db, p._id)
+                if (impact.incompleteTaskCount > 0) {
+                    archiveFor = p
+                } else {
+                    ProjectActions.archiveProject(app.db, p._id, false, System.currentTimeMillis())
+                    Reminders.rescheduleAll(app)
+                    onBump()
+                }
             },
             onReopen = {
                 ProjectActions.setProjectStatus(app.db, p._id, ProjectMath.ProjectStatus.ACTIVE, System.currentTimeMillis())
@@ -305,6 +314,13 @@ fun ProjectsOverviewScreen(
     }
     deleteFor?.let { p ->
         DeleteProjectDialog(project = p, onBump = onBump, onDeleted = {}, onDismiss = { deleteFor = null })
+    }
+    archiveFor?.let { p ->
+        ArchiveProjectDialog(
+            project = p,
+            onBump = onBump,
+            onDismiss = { archiveFor = null },
+        )
     }
     editorFor?.let { id ->
         ProjectEditorSheet(
@@ -477,6 +493,7 @@ fun ProjectDetailScreen(
     var editorOpen by remember(projectId) { mutableStateOf(false) }
     var deleteTaskFor by remember(projectId) { mutableStateOf<Tasks?>(null) }
     var deleteProjectFor by remember(projectId) { mutableStateOf<Projects?>(null) }
+    var archiveProjectFor by remember(projectId) { mutableStateOf<Projects?>(null) }
     var scheduleFor by remember(projectId) { mutableStateOf<Tasks?>(null) }
     var scheduleDateFor by remember(projectId) { mutableStateOf<Tasks?>(null) }
     var quickAddText by remember(projectId) { mutableStateOf("") }
@@ -584,8 +601,14 @@ fun ProjectDetailScreen(
                                     text = { Text("归档项目") },
                                     onClick = {
                                         menuOpen = false
-                                        ProjectActions.setProjectStatus(app.db, proj._id, ProjectMath.ProjectStatus.ARCHIVED, System.currentTimeMillis())
-                                        onBump()
+                                        val impact = ProjectActions.inspectArchiveProjectImpact(app.db, proj._id)
+                                        if (impact.incompleteTaskCount > 0) {
+                                            archiveProjectFor = proj
+                                        } else {
+                                            ProjectActions.archiveProject(app.db, proj._id, false, System.currentTimeMillis())
+                                            Reminders.rescheduleAll(app)
+                                            onBump()
+                                        }
                                     },
                                 )
                             } else {
@@ -866,6 +889,13 @@ fun ProjectDetailScreen(
             onBump = onBump,
             onDeleted = { onOpenList("projects") },
             onDismiss = { deleteProjectFor = null },
+        )
+    }
+    archiveProjectFor?.let { p ->
+        ArchiveProjectDialog(
+            project = p,
+            onBump = onBump,
+            onDismiss = { archiveProjectFor = null },
         )
     }
     deleteTaskFor?.let { t ->
@@ -1590,7 +1620,7 @@ fun ProjectMenuDialog(
     )
 }
 
-/** 删除项目双策略弹窗：连同主任务移入回收站 / 仅删项目保留任务。 */
+/** 删除项目双策略弹窗：默认 A 仅删项目保留任务，B 删除项目及其全部待办。 */
 @Composable
 fun DeleteProjectDialog(
     project: Projects,
@@ -1599,32 +1629,123 @@ fun DeleteProjectDialog(
     onDismiss: () -> Unit,
 ) {
     val app = LocalContext.current.app
-    fun delete(deleteTasks: Boolean) {
-        val now = System.currentTimeMillis()
-        ProjectActions.deleteProject(app.db, project._id, deleteTasks, now)
-        Reminders.rescheduleAll(app)
-        onDismiss()
-        onBump()
-        onDeleted()
-    }
+    var deleteTasks by remember(project._id) { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("删除项目") },
         text = {
-            Column {
-                Text("「${project.title}」将移入回收站，可在回收站恢复。")
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "· 连同主任务移入回收站：名下主任务一并软删，恢复时可联动还原；\n· 仅删项目保留任务：已排期主任务转为普通待办，待排期主任务将退回「想法」。",
-                    fontSize = 12.5.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("「${project.title}」将被删除，请选择名下待办的处理方式：")
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                        .clickable { deleteTasks = false }.padding(vertical = 4.dp),
+                ) {
+                    RadioButton(selected = !deleteTasks, onClick = { deleteTasks = false })
+                    Spacer(Modifier.width(4.dp))
+                    Column {
+                        Text("A.（默认）仅删除项目，保留其待办", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            "已排期任务将转为普通待办；待规划未完成任务将退回「想法」以保留入口，不会丢失。",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                        .clickable { deleteTasks = true }.padding(vertical = 4.dp),
+                ) {
+                    RadioButton(selected = deleteTasks, onClick = { deleteTasks = true })
+                    Spacer(Modifier.width(4.dp))
+                    Column {
+                        Text("B. 删除项目及其全部待办", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            "项目与名下主任务将同批移入回收站，可在回收站联动恢复。",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
-            Column(horizontalAlignment = Alignment.End) {
-                TextButton(onClick = { delete(true) }) { Text("连同主任务移入回收站", color = MaterialTheme.colorScheme.error) }
-                TextButton(onClick = { delete(false) }) { Text("仅删项目保留任务", color = MaterialTheme.colorScheme.error) }
+            TextButton(onClick = {
+                val now = System.currentTimeMillis()
+                ProjectActions.deleteProject(app.db, project._id, deleteTasks, now)
+                Reminders.rescheduleAll(app)
+                onDismiss()
+                onBump()
+                onDeleted()
+            }) {
+                Text(if (deleteTasks) "删除项目及全部待办" else "仅删除项目", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+/** 归档项目弹窗：存在未完成主任务时明确告知并要求选择是否保留提醒（默认保留）。 */
+@Composable
+fun ArchiveProjectDialog(
+    project: Projects,
+    onBump: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val app = LocalContext.current.app
+    val impact = remember(project._id) {
+        ProjectActions.inspectArchiveProjectImpact(app.db, project._id)
+    }
+    var disableReminders by remember(project._id) { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("归档项目") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("「${project.title}」还有 ${impact.incompleteTaskCount} 条未完成主任务，其中 ${impact.activeReminderTaskCount} 条带有效提醒，待规划 ${impact.unscheduledTaskCount} 条。请选择归档后如何处理提醒：")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                        .clickable { disableReminders = false }.padding(vertical = 4.dp),
+                ) {
+                    RadioButton(selected = !disableReminders, onClick = { disableReminders = false })
+                    Spacer(Modifier.width(4.dp))
+                    Column {
+                        Text("仅归档项目，保留未完成任务提醒", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text("默认选项：已有提醒与排期保持不变", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                if (impact.activeReminderTaskCount > 0) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                            .clickable { disableReminders = true }.padding(vertical = 4.dp),
+                    ) {
+                        RadioButton(selected = disableReminders, onClick = { disableReminders = true })
+                        Spacer(Modifier.width(4.dp))
+                        Column {
+                            Text("归档并关闭未完成任务提醒", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Text("将关闭 ${impact.activeReminderTaskCount} 条未完成任务的提醒", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val now = System.currentTimeMillis()
+                ProjectActions.archiveProject(
+                    db = app.db,
+                    projectId = project._id,
+                    disableIncompleteTaskReminders = disableReminders && impact.activeReminderTaskCount > 0,
+                    nowMillis = now,
+                )
+                Reminders.rescheduleAll(app)
+                onDismiss()
+                onBump()
+            }) {
+                Text(if (disableReminders && impact.activeReminderTaskCount > 0) "归档并关闭提醒" else "归档并保留提醒", color = MaterialTheme.colorScheme.error)
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },

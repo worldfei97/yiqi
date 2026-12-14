@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.wufei.yiqi.core.TaskGrouper
 import io.github.wufei.yiqi.core.TaskTime
+import io.github.wufei.yiqi.db.Projects
 import io.github.wufei.yiqi.db.Tasks
 import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.atTime
@@ -133,6 +134,10 @@ fun PlanQuadrantsBoard(
     onReturnToIdea: (Tasks) -> Unit,
     onDelete: (Tasks) -> Unit,
     onOpenProjectTask: (Long) -> Unit = {},
+    projectsById: Map<Long, Projects> = emptyMap(),
+    onOpenProject: (Long) -> Unit = {},
+    onMoveTaskToProject: (Tasks) -> Unit = {},
+    onConvertLegacyTask: (Tasks) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     BoxWithConstraints(modifier) {
@@ -158,6 +163,10 @@ fun PlanQuadrantsBoard(
                         onReturnToIdea = onReturnToIdea,
                         onDelete = onDelete,
                         onOpenProjectTask = onOpenProjectTask,
+                        projectsById = projectsById,
+                        onOpenProject = onOpenProject,
+                        onMoveTaskToProject = onMoveTaskToProject,
+                        onConvertLegacyTask = onConvertLegacyTask,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
                 }
@@ -185,6 +194,10 @@ fun PlanQuadrantsBoard(
                             onReturnToIdea = onReturnToIdea,
                             onDelete = onDelete,
                             onOpenProjectTask = onOpenProjectTask,
+                            projectsById = projectsById,
+                            onOpenProject = onOpenProject,
+                            onMoveTaskToProject = onMoveTaskToProject,
+                            onConvertLegacyTask = onConvertLegacyTask,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 210.dp, max = 340.dp),
                         )
                     }
@@ -211,6 +224,10 @@ private fun PlanQuadrantWindow(
     onReturnToIdea: (Tasks) -> Unit,
     onDelete: (Tasks) -> Unit,
     onOpenProjectTask: (Long) -> Unit,
+    projectsById: Map<Long, Projects> = emptyMap(),
+    onOpenProject: (Long) -> Unit = {},
+    onMoveTaskToProject: (Tasks) -> Unit = {},
+    onConvertLegacyTask: (Tasks) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val quadrant = bucket.quadrant
@@ -388,6 +405,10 @@ private fun PlanQuadrantWindow(
                                 onReturnToIdea = { onReturnToIdea(task) },
                                 onDelete = { onDelete(task) },
                                 onOpenProjectTask = onOpenProjectTask,
+                                project = task.project_id?.let { projectsById[it] },
+                                onOpenProject = onOpenProject,
+                                onMoveTaskToProject = { onMoveTaskToProject(task) },
+                                onConvertLegacyTask = { onConvertLegacyTask(task) },
                             )
                         }
                     }
@@ -415,6 +436,10 @@ private fun PlanQuadrantTaskCard(
     onReturnToIdea: () -> Unit,
     onDelete: () -> Unit,
     onOpenProjectTask: (Long) -> Unit,
+    project: Projects? = null,
+    onOpenProject: (Long) -> Unit = {},
+    onMoveTaskToProject: () -> Unit = {},
+    onConvertLegacyTask: () -> Unit = {},
 ) {
     val done = task.done != 0L
     val density = LocalDensity.current
@@ -527,6 +552,10 @@ private fun PlanQuadrantTaskCard(
                                 }
                                 DesktopMenuDivider()
                                 DesktopMenuItem("编辑待办", Icons.Filled.Edit) { moveMenuOpen = false; onEdit() }
+                                DesktopMenuItem("移至项目…", Icons.Filled.Add) { moveMenuOpen = false; onMoveTaskToProject() }
+                                if (project == null && subProgress != null && subProgress.second > 0) {
+                                    DesktopMenuItem("转换为项目…", Icons.Filled.Add) { moveMenuOpen = false; onConvertLegacyTask() }
+                                }
                                 DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.danger) { moveMenuOpen = false; onDelete() }
                             }
                         }
@@ -538,22 +567,42 @@ private fun PlanQuadrantTaskCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(start = 26.dp),
                 ) {
+                    if (project != null) {
+                        val tint = projectTint(project, dark)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(Pal.radiusCapsule))
+                                .background(tint.copy(alpha = if (dark) 0.22f else 0.13f))
+                                .clickable { onOpenProject(project._id) }
+                                .padding(horizontal = 7.dp, vertical = 1.dp),
+                        ) {
+                            Box(Modifier.size(6.dp).clip(CircleShape).background(tint))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                project.title,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = tint,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                     if (subProgress != null && subProgress.second > 0) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(Pal.radiusCapsule))
-                                .background(Candy.soft(DomainKind.TASK, dark))
+                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), RoundedCornerShape(Pal.radiusCapsule))
                                 .clickable { onOpenProjectTask(task._id) }
                                 .padding(horizontal = 7.dp, vertical = 1.dp),
                         ) {
-                            Box(Modifier.size(6.dp).clip(CircleShape).background(Candy.main(DomainKind.TASK)))
-                            Spacer(Modifier.width(4.dp))
                             Text(
-                                "项目 · ${subProgress.first}/${subProgress.second}",
+                                "子任务 ${subProgress.first}/${subProgress.second}",
                                 fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Candy.ink(DomainKind.TASK, dark),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                             )
                         }
@@ -596,6 +645,10 @@ private fun PlanQuadrantTaskCard(
             DesktopMenuDivider()
             DesktopMenuItem(if (done) "标记为未完成" else "标记为已完成", Icons.Filled.Check) { contextMenuOpen = false; onToggleDone() }
             DesktopMenuItem("编辑待办", Icons.Filled.Edit) { contextMenuOpen = false; onEdit() }
+            DesktopMenuItem("移至项目…", Icons.Filled.Add) { contextMenuOpen = false; onMoveTaskToProject() }
+            if (project == null && subProgress != null && subProgress.second > 0) {
+                DesktopMenuItem("转换为项目…", Icons.Filled.Add) { contextMenuOpen = false; onConvertLegacyTask() }
+            }
             DesktopMenuItem("改期到明天", Icons.Filled.DateRange) { contextMenuOpen = false; onRescheduleTomorrow() }
             DesktopMenuItem("退回想法", IcIdea) { contextMenuOpen = false; onReturnToIdea() }
             DesktopMenuDivider()

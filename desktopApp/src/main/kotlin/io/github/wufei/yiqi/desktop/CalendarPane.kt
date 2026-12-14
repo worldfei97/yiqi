@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -56,7 +57,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -65,12 +68,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import io.github.wufei.yiqi.core.TaskReschedule
 import io.github.wufei.yiqi.core.TaskTime
 import io.github.wufei.yiqi.core.TimelineDragMath
+import io.github.wufei.yiqi.db.Projects
 import io.github.wufei.yiqi.db.Tasks
 import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.LocalDate
@@ -93,6 +98,10 @@ fun CalendarPane(dark: Boolean, version: Long, onEdit: (Long, Long?) -> Unit) {
     val tasks = remember(version) {
         db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L }
     }
+    val projectsById = remember(version) {
+        db.yiqi.projectsQueries.selectAliveProjects().executeAsList().associateBy { it._id }
+    }
+    var moveTaskIds by remember { mutableStateOf<List<Long>?>(null) }
     // 月/周/日视图统一保留已完成任务（月视图右侧列表带删除线，与周/日时间轴一致）
     val allTasks = remember(tasks) { tasks.filter { it.due != null } }
 
@@ -207,7 +216,7 @@ fun CalendarPane(dark: Boolean, version: Long, onEdit: (Long, Long?) -> Unit) {
                 }) {
                     Icon(Icons.Filled.Add, null, Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("新建", maxLines = 1, softWrap = false)
+                    Text("+ 新建待办", maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -219,31 +228,40 @@ fun CalendarPane(dark: Boolean, version: Long, onEdit: (Long, Long?) -> Unit) {
                 today = today,
                 selected = selected,
                 tasks = allTasks,
+                projectsById = projectsById,
                 onSelect = { selected = it },
                 onEdit = onEdit,
+                onMoveTaskToProject = { moveTaskIds = listOf(it._id) },
             )
             1 -> WeekTimelineView(
                 weekStart = weekStart,
                 selected = selected,
                 today = today,
                 tasks = allTasks,
+                projectsById = projectsById,
                 onSelectDay = { selected = it; mode = 2 },
                 onEdit = { onEdit(it, null) },
                 onReschedule = ::commitTimelineReschedule,
                 onCreateAt = { day, minute ->
                     onEdit(-1L, day.atTime(minute / 60, minute % 60).toInstant(desktopZone).toEpochMilliseconds())
                 },
+                onMoveTaskToProject = { moveTaskIds = listOf(it._id) },
             )
             else -> DayTimelineView(
                 day = selected,
                 tasks = allTasks,
+                projectsById = projectsById,
                 onEdit = { onEdit(it, null) },
                 onReschedule = ::commitTimelineReschedule,
                 onCreateAt = { day, minute ->
                     onEdit(-1L, day.atTime(minute / 60, minute % 60).toInstant(desktopZone).toEpochMilliseconds())
                 },
+                onMoveTaskToProject = { moveTaskIds = listOf(it._id) },
             )
         }
+    }
+    moveTaskIds?.let { ids ->
+        MoveTasksToProjectDialog(taskIds = ids, onClose = { moveTaskIds = null })
     }
 }
 
@@ -253,8 +271,10 @@ private fun MonthSplitView(
     today: LocalDate,
     selected: LocalDate,
     tasks: List<Tasks>,
+    projectsById: Map<Long, Projects>,
     onSelect: (LocalDate) -> Unit,
     onEdit: (Long, Long?) -> Unit,
+    onMoveTaskToProject: (Tasks) -> Unit,
 ) {
     val db = DesktopApp.db
     val year = selected.year
@@ -336,11 +356,21 @@ private fun MonthSplitView(
             border = Pal.softCardBorder(MaterialTheme.colorScheme),
         ) {
             Column(Modifier.fillMaxSize().padding(16.dp)) {
-                Text(
-                    dateHead(selected.atStartOfDayIn(desktopZone).toEpochMilliseconds()),
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        dateHead(selected.atStartOfDayIn(desktopZone).toEpochMilliseconds()),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = {
+                        onEdit(-1L, TaskTime.defaultDateDueMillis(selected, desktopZone))
+                    }) {
+                        Icon(Icons.Filled.Add, null, Modifier.size(15.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text("+ 添加这一天的待办", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                    }
+                }
                 HorizontalDivider(Modifier.padding(vertical = 10.dp))
                 val dayList = remember(selected, tasks) { tasksOverlapping(tasks, selected) }
                     .sortedWith(compareByDescending<Tasks> { it.priority }.thenBy { it.due!! })
@@ -354,58 +384,83 @@ private fun MonthSplitView(
                         items(dayList.size, key = { "c-${dayList[it]._id}" }) { i ->
                             val t = dayList[i]
                             val done = t.done != 0L
-                            Row(
-                                verticalAlignment = Alignment.Top,
-                                modifier = Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                    .clickable { onEdit(t._id, null) }
-                                    .padding(vertical = 10.dp, horizontal = 10.dp),
-                            ) {
-                                Checkbox(
-                                    checked = done,
-                                    onCheckedChange = { checked ->
-                                        val now = System.currentTimeMillis()
-                                        if (checked) {
-                                            db.yiqi.tasksQueries.markCompleted(now, now, t._id)
-                                        } else {
-                                            db.yiqi.tasksQueries.unmarkTask(now, t._id)
+                            var rowMenuOpen by remember(t._id) { mutableStateOf(false) }
+                            val rowProject = t.project_id?.let { projectsById[it] }
+                            Box {
+                                Row(
+                                    verticalAlignment = Alignment.Top,
+                                    modifier = Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                        .pointerInput(t._id) {
+                                            awaitPointerEventScope {
+                                                while (true) {
+                                                    val ev = awaitPointerEvent()
+                                                    if (ev.type == PointerEventType.Press && ev.buttons.isSecondaryPressed) rowMenuOpen = true
+                                                }
+                                            }
                                         }
-                                        DesktopApp.bump()
-                                    },
-                                    modifier = Modifier.size(18.dp).padding(top = 1.dp),
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Text(
-                                    t.title,
-                                    fontSize = 14.sp,
-                                    lineHeight = 20.sp,
-                                    textDecoration = if (done) TextDecoration.LineThrough else null,
-                                    color = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                val nowMs = System.currentTimeMillis()
-                                val todayDate = remember(nowMs / 60_000L) { local(nowMs).date }
-                                val badge = formatTaskTimeBadge(
-                                    TaskTime.classify(done, t.due, t.end, desktopZone, nowMs),
-                                    t.due,
-                                    t.end,
-                                    todayDate,
-                                    desktopZone,
-                                )
-                                Text(
-                                    badge.text,
-                                    fontSize = 12.sp,
-                                    color = when (badge.tone) {
-                                        TaskTimeBadgeTone.DANGER -> Pal.danger
-                                        TaskTimeBadgeTone.WARNING -> Pal.priorityMid
-                                        TaskTimeBadgeTone.ACCENT -> Pal.accent
-                                        TaskTimeBadgeTone.NORMAL, TaskTimeBadgeTone.MUTED -> MaterialTheme.colorScheme.outline
-                                    },
-                                    maxLines = 1,
-                                    modifier = Modifier.padding(top = 2.dp),
-                                )
+                                        .clickable { onEdit(t._id, null) }
+                                        .padding(vertical = 10.dp, horizontal = 10.dp),
+                                ) {
+                                    Checkbox(
+                                        checked = done,
+                                        onCheckedChange = { checked ->
+                                            val now = System.currentTimeMillis()
+                                            if (checked) {
+                                                db.yiqi.tasksQueries.markCompleted(now, now, t._id)
+                                            } else {
+                                                db.yiqi.tasksQueries.unmarkTask(now, t._id)
+                                            }
+                                            DesktopApp.bump()
+                                        },
+                                        modifier = Modifier.size(18.dp).padding(top = 1.dp),
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            t.title,
+                                            fontSize = 14.sp,
+                                            lineHeight = 20.sp,
+                                            textDecoration = if (done) TextDecoration.LineThrough else null,
+                                            color = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        if (rowProject != null) {
+                                            val tint = projectTint(rowProject, false)
+                                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
+                                                Box(Modifier.size(7.dp).clip(CircleShape).background(tint))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(rowProject.title, fontSize = 11.sp, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    val nowMs = System.currentTimeMillis()
+                                    val todayDate = remember(nowMs / 60_000L) { local(nowMs).date }
+                                    val badge = formatTaskTimeBadge(
+                                        TaskTime.classify(done, t.due, t.end, desktopZone, nowMs),
+                                        t.due,
+                                        t.end,
+                                        todayDate,
+                                        desktopZone,
+                                    )
+                                    Text(
+                                        badge.text,
+                                        fontSize = 12.sp,
+                                        color = when (badge.tone) {
+                                            TaskTimeBadgeTone.DANGER -> Pal.danger
+                                            TaskTimeBadgeTone.WARNING -> Pal.priorityMid
+                                            TaskTimeBadgeTone.ACCENT -> Pal.accent
+                                            TaskTimeBadgeTone.NORMAL, TaskTimeBadgeTone.MUTED -> MaterialTheme.colorScheme.outline
+                                        },
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(top = 2.dp),
+                                    )
+                                }
+                                DesktopContextMenu(expanded = rowMenuOpen, offset = DpOffset(80.dp, 0.dp), onDismissRequest = { rowMenuOpen = false }) {
+                                    DesktopMenuItem("编辑待办", Icons.Filled.Edit) { rowMenuOpen = false; onEdit(t._id, null) }
+                                    DesktopMenuItem("移至项目…", Icons.Filled.Add) { rowMenuOpen = false; onMoveTaskToProject(t) }
+                                }
                             }
                         }
                         if (dayList.isEmpty()) {
@@ -560,10 +615,12 @@ private fun WeekTimelineView(
     selected: LocalDate,
     today: LocalDate,
     tasks: List<Tasks>,
+    projectsById: Map<Long, Projects>,
     onSelectDay: (LocalDate) -> Unit,
     onEdit: (Long) -> Unit,
     onReschedule: (Tasks, LocalDate, Int, Int?, Boolean) -> Unit,
     onCreateAt: (LocalDate, Int) -> Unit,
+    onMoveTaskToProject: (Tasks) -> Unit,
 ) {
     val days = remember(weekStart) { (0..6).map { weekStart.plus(DatePeriod(days = it)) } }
     Surface(
@@ -612,6 +669,8 @@ private fun WeekTimelineView(
                 onEdit = onEdit,
                 onReschedule = onReschedule,
                 onCreateAt = onCreateAt,
+                projectsById = projectsById,
+                onMoveTaskToProject = onMoveTaskToProject,
             )
         }
     }
@@ -621,9 +680,11 @@ private fun WeekTimelineView(
 private fun DayTimelineView(
     day: LocalDate,
     tasks: List<Tasks>,
+    projectsById: Map<Long, Projects>,
     onEdit: (Long) -> Unit,
     onReschedule: (Tasks, LocalDate, Int, Int?, Boolean) -> Unit,
     onCreateAt: (LocalDate, Int) -> Unit,
+    onMoveTaskToProject: (Tasks) -> Unit,
 ) {
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -646,6 +707,8 @@ private fun DayTimelineView(
                 onEdit = onEdit,
                 onReschedule = onReschedule,
                 onCreateAt = onCreateAt,
+                projectsById = projectsById,
+                onMoveTaskToProject = onMoveTaskToProject,
             )
         }
     }
@@ -661,6 +724,8 @@ private fun TimelineGrid(
     onEdit: (Long) -> Unit,
     onReschedule: (Tasks, LocalDate, Int, Int?, Boolean) -> Unit,
     onCreateAt: (LocalDate, Int) -> Unit,
+    projectsById: Map<Long, Projects> = emptyMap(),
+    onMoveTaskToProject: (Tasks) -> Unit = {},
 ) {
     val scroll = rememberScrollState()
     val pxPerMin = with(LocalDensity.current) { timelineHourHeight.toPx() } / 60f
@@ -747,6 +812,8 @@ private fun TimelineGrid(
                                 onOpenGroup = { onOpenGroup(day) },
                                 onEdit = onEdit,
                                 onReschedule = onReschedule,
+                                project = task_projectOf(block.task, projectsById),
+                                onMoveTaskToProject = { onMoveTaskToProject(block.task) },
                             )
                         }
                     }
@@ -758,6 +825,10 @@ private fun TimelineGrid(
 }
 
 @Composable
+private fun task_projectOf(task: Tasks, projectsById: Map<Long, Projects>): Projects? =
+    task.project_id?.let { projectsById[it] }
+
+@Composable
 private fun TimelineCard(
     block: DesktopTBlock,
     day: LocalDate,
@@ -767,8 +838,11 @@ private fun TimelineCard(
     onOpenGroup: () -> Unit = {},
     onEdit: (Long) -> Unit,
     onReschedule: (Tasks, LocalDate, Int, Int?, Boolean) -> Unit,
+    project: Projects? = null,
+    onMoveTaskToProject: () -> Unit = {},
 ) {
     val task = block.task
+    var cardMenuOpen by remember(task._id) { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
     val priorityColor = Pal.priority(task.priority)
     val shape = RoundedCornerShape(8.dp)
@@ -853,6 +927,14 @@ private fun TimelineCard(
                     }
                 } else Modifier
             )
+            .pointerInput(task._id) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        if (ev.type == PointerEventType.Press && ev.buttons.isSecondaryPressed) cardMenuOpen = true
+                    }
+                }
+            }
             .clickable {
                 if (!isDragging) {
                     if (block.groupCount > 1) onOpenGroup() else onEdit(task._id)
@@ -888,6 +970,14 @@ private fun TimelineCard(
                 maxLines = if (large || isDragging) 1 else 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (project != null && block.groupCount <= 1) {
+                val tint = projectTint(project, false)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(5.dp).clip(CircleShape).background(tint))
+                    Spacer(Modifier.width(3.dp))
+                    Text(project.title, fontSize = 9.5.sp, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
             val statusTag = when (timeStatus) {
                 TaskTime.TaskTimeStatus.OVERDUE_PAST_DAY -> "逾期"
                 TaskTime.TaskTimeStatus.TODAY_PAST -> "已过"
@@ -983,6 +1073,10 @@ private fun TimelineCard(
                         ),
                 )
             }
+        }
+        DesktopContextMenu(expanded = cardMenuOpen, offset = DpOffset(12.dp, 12.dp), onDismissRequest = { cardMenuOpen = false }) {
+            DesktopMenuItem("编辑待办", Icons.Filled.Edit) { cardMenuOpen = false; onEdit(task._id) }
+            DesktopMenuItem("移至项目…", Icons.Filled.Add) { cardMenuOpen = false; onMoveTaskToProject() }
         }
     }
 }

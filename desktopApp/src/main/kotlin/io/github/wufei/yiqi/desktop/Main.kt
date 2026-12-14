@@ -107,10 +107,13 @@ import com.sun.jna.ptr.IntByReference
 import com.sun.jna.platform.win32.WinDef
 import com.sun.jna.platform.win32.WinUser
 import io.github.wufei.yiqi.core.HabitMath
+import io.github.wufei.yiqi.core.ProjectActions
+import io.github.wufei.yiqi.core.ProjectMath
 import io.github.wufei.yiqi.core.TaskGrouper
 import io.github.wufei.yiqi.db.Ideas
 import io.github.wufei.yiqi.db.Lists
 import io.github.wufei.yiqi.db.Notes
+import io.github.wufei.yiqi.db.Projects
 import io.github.wufei.yiqi.notes.IdeaActions
 import kotlinx.coroutines.delay
 import kotlinx.datetime.TimeZone
@@ -506,6 +509,14 @@ fun MainRoot(
     var pendingIdeaOpen by remember { mutableStateOf<Long?>(null) }
     var editingFocusSubtask by remember { mutableStateOf(false) }
     var focusedProjectTaskId by remember { mutableStateOf<Long?>(null) }
+    var selectedProjectId by remember { mutableStateOf<Long?>(null) }
+    var prefillProjectId by remember { mutableStateOf<Long?>(null) }
+    var showNewProjectDialog by remember { mutableStateOf(false) }
+    var editingProjectTarget by remember { mutableStateOf<Long?>(null) }
+    var archivingProjectTarget by remember { mutableStateOf<Pair<Projects, ProjectActions.ArchiveProjectImpact>?>(null) }
+    var deletingProjectTarget by remember { mutableStateOf<Projects?>(null) }
+    var globalUndoBanner by remember { mutableStateOf<DesktopUndoBanner?>(null) }
+    var projectsSecCollapsed by remember { mutableStateOf(DesktopApp.prefSidebarSectionCollapsed("projects")) }
     val noteEditorController = remember { NoteEditorController() }
     var paneModalOpen by remember { mutableStateOf(false) }
     var pendingNavigation by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -522,7 +533,8 @@ fun MainRoot(
     val taskDrawerOpen = editing != null && editing!! > 0
     val modalOpen = pendingNavigation != null || pendingExit || showGlobalSearch ||
         (editing != null && !taskDrawerOpen) || noteEditing != null || showNewList || styleList != null || renameList != null ||
-        deleteList != null || habitEditing != null || paneModalOpen
+        deleteList != null || habitEditing != null || paneModalOpen ||
+        showNewProjectDialog || editingProjectTarget != null || archivingProjectTarget != null || deletingProjectTarget != null
     LaunchedEffect(modalOpen) { onModalStateChange(modalOpen) }
     LaunchedEffect(pane) {
         paneModalOpen = false
@@ -549,6 +561,7 @@ fun MainRoot(
         endMillis: Long? = null,
         onSaved: (() -> Unit)? = null,
         onCancel: (() -> Unit)? = null,
+        projectId: Long? = null,
     ) {
         val action = {
             if (habitDetail != null) habitDetail = null
@@ -557,6 +570,7 @@ fun MainRoot(
             prefillPriority = priority
             prefillTitle = title
             prefillEnd = endMillis
+            prefillProjectId = projectId
             editorOnSaved = onSaved
             editorOnCancel = onCancel
             editingFocusSubtask = focusSub
@@ -608,6 +622,7 @@ fun MainRoot(
             key == "projects" -> {
                 targetPane = "projects"
                 targetList = "projects"
+                selectedProjectId = null
             }
             key == "habits" -> {
                 targetPane = "habits"
@@ -704,6 +719,34 @@ fun MainRoot(
                 onDeleteList = { deleteList = it },
                 onTrash = { guardedNavigate { pane = "trash" } },
                 onSettings = { guardedNavigate { pane = "settings" } },
+                selectedProjectId = selectedProjectId,
+                projectsCollapsed = projectsSecCollapsed,
+                onToggleProjectsCollapsed = {
+                    val next = !projectsSecCollapsed
+                    projectsSecCollapsed = next
+                    DesktopApp.setSidebarSectionCollapsed("projects", next)
+                },
+                onSelectProject = { id ->
+                    guardedNavigate {
+                        pane = "projects"
+                        listKey = "projects"
+                        selectedProjectId = id
+                        focusedProjectTaskId = null
+                        searchQuery = ""
+                    }
+                },
+                onCreateProject = { showNewProjectDialog = true },
+                onEditProject = { p -> editingProjectTarget = p._id },
+                onArchiveProject = { p ->
+                    val impact = ProjectActions.inspectArchiveProjectImpact(DesktopApp.db, p._id)
+                    if (impact.incompleteTaskCount > 0) {
+                        archivingProjectTarget = p to impact
+                    } else {
+                        ProjectActions.archiveProject(DesktopApp.db, p._id, false, System.currentTimeMillis())
+                        DesktopApp.bump()
+                    }
+                },
+                onDeleteProject = { p -> deletingProjectTarget = p },
             )
             Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)))
             Box(
@@ -731,6 +774,7 @@ fun MainRoot(
                             prefillEnd = null
                             editorOnSaved = null
                             editorOnCancel = null
+                            prefillProjectId = null
                         },
                         onConvertToHabit = { idea ->
                             habitSourceIdea = idea
@@ -784,6 +828,14 @@ fun MainRoot(
                             openTaskEditor(id, pre, prio, focusSub)
                         },
                         onModalStateChange = { paneModalOpen = it },
+                        selectedProjectId = selectedProjectId,
+                        onSelectProject = { selectedProjectId = it },
+                        onCreateProjectTask = { pid, due, prio, focusSub ->
+                            openTaskEditor(-1L, due, prio, focusSub, projectId = pid)
+                        },
+                        onCreateProjectTaskDetailed = { pid, due, prio, title, onSaved ->
+                            openTaskEditor(-1L, due, prio, false, title = title, onSaved = onSaved, projectId = pid)
+                        },
                     )
                     "settings" -> SettingsPane(onModalStateChange = { paneModalOpen = it })
                     "trash" -> TrashPane(version, onModalStateChange = { paneModalOpen = it })
@@ -806,6 +858,7 @@ fun MainRoot(
                                 endMillis = draft.end,
                                 onSaved = onSaved,
                                 onCancel = onCancel,
+                                projectId = draft.projectId,
                             )
                         },
                         onOpenCalendar = { guardedNavigate { pane = "calendar" } },
@@ -814,6 +867,16 @@ fun MainRoot(
                                 pane = "projects"
                                 listKey = "projects"
                                 focusedProjectTaskId = taskId
+                                selectedProjectId = null
+                                searchQuery = ""
+                            }
+                        },
+                        onOpenProject = { projectId ->
+                            guardedNavigate {
+                                pane = "projects"
+                                listKey = "projects"
+                                selectedProjectId = projectId
+                                focusedProjectTaskId = null
                                 searchQuery = ""
                             }
                         },
@@ -853,6 +916,7 @@ fun MainRoot(
                     prefillNote = sourceIdea?.let { it.content },
                     prefillPriority = prefillPriority,
                     prefillEnd = prefillEnd,
+                    prefillProjectId = prefillProjectId,
                     focusSubtaskInput = editingFocusSubtask,
                     sourceIdeaId = sourceIdea?._id,
                     allowDropAttachments = conversionAllowDrop,
@@ -863,18 +927,36 @@ fun MainRoot(
                     onDirtyChange = { taskDrawerDirty = it },
                     onSaved = editorOnSaved,
                     onCancel = editorOnCancel,
+                    onSubtaskPromoted = { snapshot, title ->
+                        globalUndoBanner = DesktopUndoBanner(
+                            message = "已将子任务「$title」提升为独立待办",
+                            onUndo = {
+                                ProjectActions.undoPromoteSubtask(DesktopApp.db, snapshot, System.currentTimeMillis())
+                                DesktopApp.bump()
+                            },
+                        )
+                    },
                     onClose = {
                         editing = null
                         prefillDue = null
                         prefillPriority = null
                         prefillTitle = null
                         prefillEnd = null
+                        prefillProjectId = null
                         editorOnSaved = null
                         editorOnCancel = null
                         editingFocusSubtask = false
                         convertingIdea = null
                         conversionAllowDrop = false
                     },
+                )
+            }
+            globalUndoBanner?.let { banner ->
+                UndoNoticeBanner(
+                    banner = banner,
+                    dark = dark,
+                    onDismiss = { globalUndoBanner = null },
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp).widthIn(max = 560.dp),
                 )
             }
             if (habitDetail != null) {
@@ -928,7 +1010,8 @@ fun MainRoot(
                 guardedNavigate {
                     pane = "projects"
                     listKey = "projects"
-                    focusedProjectTaskId = id
+                    selectedProjectId = id
+                    focusedProjectTaskId = null
                     searchQuery = ""
                 }
             },
@@ -972,6 +1055,42 @@ fun MainRoot(
             DesktopApp.bump()
             noteEditing = null
         }
+    }
+    if (showNewProjectDialog) {
+        ProjectEditorDialog(
+            projectId = null,
+            dark = dark,
+            onSaved = { id ->
+                pane = "projects"
+                listKey = "projects"
+                selectedProjectId = id
+                focusedProjectTaskId = null
+                searchQuery = ""
+            },
+            onClose = { showNewProjectDialog = false },
+        )
+    }
+    editingProjectTarget?.let { id ->
+        ProjectEditorDialog(
+            projectId = id,
+            dark = dark,
+            onSaved = {},
+            onClose = { editingProjectTarget = null },
+        )
+    }
+    archivingProjectTarget?.let { (p, impact) ->
+        ArchiveProjectDialog(
+            project = p,
+            impact = impact,
+            onClose = { archivingProjectTarget = null },
+        )
+    }
+    deletingProjectTarget?.let { p ->
+        DeleteProjectDialog(
+            project = p,
+            onClose = { deletingProjectTarget = null },
+            onDeleted = { id -> if (selectedProjectId == id) selectedProjectId = null },
+        )
     }
     if (showNewList) NewListDialog(
         onCreated = { id ->
@@ -1091,6 +1210,14 @@ private fun Sidebar(
     onDeleteList: (Lists) -> Unit,
     onTrash: () -> Unit,
     onSettings: () -> Unit,
+    selectedProjectId: Long? = null,
+    projectsCollapsed: Boolean = false,
+    onToggleProjectsCollapsed: () -> Unit = {},
+    onSelectProject: (Long) -> Unit = {},
+    onCreateProject: () -> Unit = {},
+    onEditProject: (Projects) -> Unit = {},
+    onArchiveProject: (Projects) -> Unit = {},
+    onDeleteProject: (Projects) -> Unit = {},
 ) {
     val db = DesktopApp.db
     val density = LocalDensity.current
@@ -1100,9 +1227,6 @@ private fun Sidebar(
     val allTasks = remember(version) {
         db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L }
     }
-    val allSubs = remember(version) {
-        db.yiqi.subsQueries.selectAllSubs().executeAsList().filter { it.deleted == 0L }
-    }
     val smartCounts = remember(version, allTasks) {
         TaskGrouper.counts(
             allTasks,
@@ -1110,8 +1234,19 @@ private fun Sidebar(
             System.currentTimeMillis(),
         )
     }
-    val activeProjectTaskCount = remember(version, allTasks, allSubs) {
-        ProjectTaskModel.countActive(allTasks, allSubs)
+    val aliveProjects = remember(version) {
+        db.yiqi.projectsQueries.selectAliveProjects().executeAsList()
+    }
+    val activeProjectCount = remember(aliveProjects) {
+        ExplicitProjectModel.countActiveProjects(aliveProjects)
+    }
+    val activeProjectsSorted = remember(aliveProjects) {
+        ProjectMath.sortProjects(aliveProjects.filter { it.status == ProjectMath.ProjectStatus.ACTIVE })
+    }
+    val openTaskCountByProject = remember(version, allTasks) {
+        allTasks.filter { it.project_id != null && it.done == 0L }
+            .groupingBy { it.project_id!! }
+            .eachCount()
     }
     val ideaCount = remember(version) {
         IdeaActions.countIdeas(db)
@@ -1234,7 +1369,7 @@ private fun Sidebar(
                 SidebarRailItem(
                     label = "项目",
                     icon = Icons.Filled.Build,
-                    count = activeProjectTaskCount,
+                    count = activeProjectCount,
                     active = pane == "projects",
                     kind = DomainKind.TASK,
                     onClick = { onSelect("projects") },
@@ -1413,11 +1548,147 @@ private fun Sidebar(
                     SidebarItem(
                         label = "项目",
                         icon = Icons.Filled.Build,
-                        count = activeProjectTaskCount,
-                        active = pane == "projects",
+                        count = activeProjectCount,
+                        active = pane == "projects" && selectedProjectId == null,
                         kind = DomainKind.TASK,
                         onClick = { onSelect("projects") },
                     )
+                    // 「我的项目」子列表（仍属于待办域，不新增第五业务域）
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onToggleProjectsCollapsed() }
+                            .padding(start = 12.dp, end = 4.dp, top = 5.dp, bottom = 3.dp),
+                    ) {
+                        Text(if (projectsCollapsed) "▸" else "▾", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                        Spacer(Modifier.width(5.dp))
+                        Text("我的项目", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                        DesktopTooltip("新建项目") {
+                            IconButton(onClick = onCreateProject, modifier = Modifier.size(24.dp)) {
+                                Icon(Icons.Filled.Add, "新建项目", Modifier.size(14.dp), tint = Candy.main(DomainKind.TASK))
+                            }
+                        }
+                    }
+                    AnimatedVisibility(
+                        visible = !projectsCollapsed,
+                        enter = expandVertically(tween(sectionAnimDuration)) + fadeIn(tween(sectionAnimDuration)),
+                        exit = shrinkVertically(tween(sectionAnimDuration)) + fadeOut(tween(sectionAnimDuration)),
+                    ) {
+                        Column {
+                            activeProjectsSorted.take(8).forEach { p ->
+                                val active = pane == "projects" && selectedProjectId == p._id
+                                val pInteraction = remember(p._id) { MutableInteractionSource() }
+                                val pHovered by pInteraction.collectIsHoveredAsState()
+                                var pMenuOpen by remember(p._id) { mutableStateOf(false) }
+                                var pMenuOffset by remember(p._id) { mutableStateOf(DpOffset(120.dp, 0.dp)) }
+                                val tint = projectTint(p, false)
+                                Box(Modifier.fillMaxWidth()) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(
+                                                when {
+                                                    active -> Candy.soft(DomainKind.TASK, dark)
+                                                    pHovered -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+                                                    else -> Color.Transparent
+                                                }
+                                            )
+                                            .hoverable(pInteraction)
+                                            .pointerInput(p._id) {
+                                                awaitPointerEventScope {
+                                                    while (true) {
+                                                        val ev = awaitPointerEvent()
+                                                        if (ev.type == PointerEventType.Press && ev.buttons.isSecondaryPressed) {
+                                                            val pos = ev.changes.firstOrNull()?.position
+                                                            if (pos != null) pMenuOffset = with(density) { DpOffset(pos.x.toDp(), pos.y.toDp() - 32.dp) }
+                                                            pMenuOpen = true
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            .clickable { onSelectProject(p._id) }
+                                            .padding(start = 22.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                    ) {
+                                        Box(Modifier.size(7.dp).clip(CircleShape).background(projectTint(p, dark)))
+                                        Spacer(Modifier.width(7.dp))
+                                        Text(
+                                            p.title,
+                                            fontSize = 13.sp,
+                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (active) Candy.ink(DomainKind.TASK, dark) else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (p.pin != 0L) {
+                                            Icon(IcPushPin, "置顶", Modifier.size(12.dp), tint = MaterialTheme.colorScheme.outline)
+                                            Spacer(Modifier.width(3.dp))
+                                        }
+                                        Text(
+                                            "${openTaskCountByProject[p._id] ?: 0}",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.outline,
+                                        )
+                                        if (pHovered || pMenuOpen) {
+                                            IconButton(onClick = { pMenuOffset = DpOffset(160.dp, 0.dp); pMenuOpen = true }, modifier = Modifier.size(20.dp)) {
+                                                Icon(Icons.Filled.MoreVert, "项目菜单", Modifier.size(13.dp), tint = MaterialTheme.colorScheme.outline)
+                                            }
+                                        }
+                                    }
+                                    DesktopContextMenu(expanded = pMenuOpen, offset = pMenuOffset, onDismissRequest = { pMenuOpen = false }) {
+                                        DesktopMenuItem(
+                                            label = if (p.pin == 0L) "置顶" else "取消置顶",
+                                            icon = IcPushPin,
+                                            onClick = {
+                                                pMenuOpen = false
+                                                ProjectActions.setProjectPin(db, p._id, if (p.pin == 0L) 1L else 0L, System.currentTimeMillis())
+                                                DesktopApp.bump()
+                                            },
+                                        )
+                                        DesktopMenuItem("上移", Icons.Filled.KeyboardArrowUp, onClick = {
+                                            pMenuOpen = false
+                                            ProjectActions.moveProject(db, p._id, true, System.currentTimeMillis())
+                                            DesktopApp.bump()
+                                        })
+                                        DesktopMenuItem("下移", Icons.Filled.KeyboardArrowDown, onClick = {
+                                            pMenuOpen = false
+                                            ProjectActions.moveProject(db, p._id, false, System.currentTimeMillis())
+                                            DesktopApp.bump()
+                                        })
+                                        DesktopMenuItem("编辑项目", Icons.Filled.Edit, onClick = { pMenuOpen = false; onEditProject(p) })
+                                        DesktopMenuItem("归档项目", IcDone, onClick = { pMenuOpen = false; onArchiveProject(p) })
+                                        DesktopMenuDivider()
+                                        DesktopMenuItem("删除项目", Icons.Filled.Delete, color = Pal.danger, onClick = { pMenuOpen = false; onDeleteProject(p) })
+                                    }
+                                }
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onSelect("projects") }
+                                    .padding(start = 22.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
+                            ) {
+                                Text(
+                                    if (activeProjectsSorted.size > 8) "查看全部项目 (${activeProjectsSorted.size})" else "查看全部项目",
+                                    fontSize = 11.5.sp, color = Candy.ink(DomainKind.TASK, dark).copy(alpha = 0.85f),
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onCreateProject() }
+                                    .padding(start = 22.dp, end = 8.dp, top = 4.dp, bottom = 5.dp),
+                            ) {
+                                Icon(Icons.Filled.Add, null, Modifier.size(12.dp), tint = Candy.main(DomainKind.TASK))
+                                Spacer(Modifier.width(5.dp))
+                                Text("+ 新建项目", fontSize = 11.5.sp, color = Candy.ink(DomainKind.TASK, dark).copy(alpha = 0.85f))
+                            }
+                        }
+                    }
                 }
             }
 
