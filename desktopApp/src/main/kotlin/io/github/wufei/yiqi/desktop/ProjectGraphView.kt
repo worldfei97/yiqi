@@ -646,17 +646,17 @@ fun ProjectGraphCanvas(
     var hoveredProjectId by remember { mutableStateOf<Long?>(null) }
 
     val dotColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (dark) 0.35f else 0.55f)
-    val highColor = Pal.priorityHigh
-    val midColor = Pal.priorityMid
-    val lowColor = if (dark) Pal.priorityLowDark else Pal.priorityLow
+    val highColor = Pal.priorityColor(3L, dark)
+    val midColor = Pal.priorityColor(2L, dark)
+    val lowColor = Pal.priorityColor(0L, dark)
 
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(18.dp),
-        color = if (dark) Color(0xFF171410) else Color(0xFFFDFBF7),
+        shape = RoundedCornerShape(DesignTokens.panel),
+        color = Pal.graphCanvasColor(dark),
         border = Pal.softCardBorder(MaterialTheme.colorScheme),
     ) {
-        BoxWithConstraints(Modifier.fillMaxSize().clip(RoundedCornerShape(18.dp))) {
+        BoxWithConstraints(Modifier.fillMaxSize().clip(RoundedCornerShape(DesignTokens.panel))) {
             val viewW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
             val viewH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
             val cwPx = with(density) { layout.canvasWidth.dp.toPx() }
@@ -743,13 +743,16 @@ fun ProjectGraphCanvas(
                                 else -> lowColor
                             }
                             val highlighted = hoveredProjectId == edge.projectTaskId
-                            val strokeColor = baseColor.copy(
-                                alpha = when {
-                                    highlighted -> 0.95f
-                                    edge.completed -> 0.35f
-                                    else -> 0.65f
-                                },
-                            )
+                            val strokeColor = if (edge.completed) {
+                                Pal.successColor(dark).copy(alpha = if (highlighted) 0.95f else 0.55f)
+                            } else {
+                                baseColor.copy(
+                                    alpha = when {
+                                        highlighted -> 0.95f
+                                        else -> 0.65f
+                                    },
+                                )
+                            }
                             val path = Path().apply {
                                 moveTo(edge.x1.dp.toPx(), edge.y1.dp.toPx())
                                 cubicTo(
@@ -932,7 +935,7 @@ private fun GraphRootCard(
             Spacer(Modifier.height(4.dp))
             Text(
                 "进行中 $activeCount / 共 $totalCount · 子任务 $doneSubs/$totalSubs",
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 color = Candy.ink(DomainKind.TASK, dark).copy(alpha = 0.85f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -986,7 +989,7 @@ private fun GraphProjectCard(
                         }
                     }
                 },
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(DesignTokens.panel),
             color = if (hovered) MaterialTheme.colorScheme.surfaceContainerLow else Pal.cardColor(dark),
             border = BorderStroke(
                 width = if (hovered || focused) 1.5.dp else 1.dp,
@@ -1003,12 +1006,12 @@ private fun GraphProjectCard(
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Box(
                             Modifier.size(18.dp)
-                                .background(if (done) Pal.accent else Color.Transparent, CircleShape)
-                                .border(2.dp, if (done) Pal.accent else accent, CircleShape)
+                                .background(if (done) Pal.successColor(dark) else Color.Transparent, CircleShape)
+                                .border(2.dp, if (done) Pal.successColor(dark) else accent, CircleShape)
                                 .clickable { onToggleDone() },
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (done) Icon(Icons.Filled.Check, null, Modifier.size(12.dp), tint = Color.White)
+                            if (done) Icon(Icons.Filled.Check, null, Modifier.size(12.dp), tint = Pal.onAccent(Pal.successColor(dark)))
                         }
                         Spacer(Modifier.width(8.dp))
                         Text(
@@ -1032,7 +1035,7 @@ private fun GraphProjectCard(
                             ) {
                                 Text(
                                     if (expanded) "－" else "＋",
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = accent,
                                 )
@@ -1058,17 +1061,17 @@ private fun GraphProjectCard(
                                 .background(accent.copy(alpha = if (dark) 0.22f else 0.12f))
                                 .padding(horizontal = 5.dp, vertical = 1.dp),
                         ) {
-                            Text(Pal.priorityLabel(task.priority), fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = accent)
+                            Text(Pal.priorityLabel(task.priority), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = accent)
                         }
                         Text(
                             "子任务 ${item.doneSubs}/${item.totalSubs}",
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.outline,
                             maxLines = 1,
                         )
                         Spacer(Modifier.weight(1f))
                         if (item.overdue) {
-                            Text("已逾期", fontSize = 10.5.sp, color = Pal.danger, fontWeight = FontWeight.Medium)
+                            Text("已逾期", fontSize = 12.sp, color = Pal.dangerColor(dark), fontWeight = FontWeight.Medium)
                         }
                     }
                 }
@@ -1080,11 +1083,11 @@ private fun GraphProjectCard(
             DesktopMenuItem("编辑待办", Icons.Filled.Edit) { menuOpen = false; onEdit() }
             DesktopMenuItem(if (focused) "返回全部项目" else "聚焦此项目") { menuOpen = false; onFocus() }
             DesktopMenuDivider()
-            DesktopMenuItem("高优先级", color = Pal.priorityHigh) { menuOpen = false; onChangePriority(3L) }
-            DesktopMenuItem("中优先级", color = Pal.priorityMid) { menuOpen = false; onChangePriority(2L) }
-            DesktopMenuItem("低优先级", color = Pal.priorityLow) { menuOpen = false; onChangePriority(0L) }
+            DesktopMenuItem("高优先级", color = Pal.priorityColor(3L, dark)) { menuOpen = false; onChangePriority(3L) }
+            DesktopMenuItem("中优先级", color = Pal.priorityColor(2L, dark)) { menuOpen = false; onChangePriority(2L) }
+            DesktopMenuItem("低优先级", color = Pal.priorityColor(0L, dark)) { menuOpen = false; onChangePriority(0L) }
             DesktopMenuDivider()
-            DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.danger) { menuOpen = false; onDelete() }
+            DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.dangerColor(dark)) { menuOpen = false; onDelete() }
         }
     }
 }
@@ -1133,7 +1136,7 @@ private fun GraphSubtaskCard(
                         }
                     }
                 },
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(DesignTokens.card),
             color = if (hovered) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surface,
             border = BorderStroke(
                 1.dp,
@@ -1148,11 +1151,11 @@ private fun GraphSubtaskCard(
                 ) {
                     Box(
                         Modifier.size(16.dp)
-                            .background(if (done) accent else Color.Transparent, CircleShape)
-                            .border(1.5.dp, if (done) accent else accent.copy(alpha = 0.85f), CircleShape),
+                            .background(if (done) Pal.successColor(dark) else Color.Transparent, CircleShape)
+                            .border(1.5.dp, if (done) Pal.successColor(dark) else accent.copy(alpha = 0.85f), CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (done) Icon(Icons.Filled.Check, null, Modifier.size(10.dp), tint = Color.White)
+                        if (done) Icon(Icons.Filled.Check, null, Modifier.size(10.dp), tint = Pal.onAccent(Pal.successColor(dark)))
                     }
                     Spacer(Modifier.width(7.dp))
                     Column(Modifier.weight(1f)) {
@@ -1170,12 +1173,12 @@ private fun GraphSubtaskCard(
                                     .background(accent.copy(alpha = if (dark) 0.2f else 0.12f))
                                     .padding(horizontal = 4.dp),
                             ) {
-                                Text(Pal.priorityLabel(sub.priority), fontSize = 9.5.sp, fontWeight = FontWeight.Medium, color = accent)
+                                Text(Pal.priorityLabel(sub.priority), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = accent)
                             }
                             if (subNode.descendantCount > 0) {
                                 Text(
                                     "${subNode.doneDescendantCount}/${subNode.descendantCount}",
-                                    fontSize = 10.sp,
+                                    fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.outline,
                                 )
                             }
@@ -1199,7 +1202,7 @@ private fun GraphSubtaskCard(
                         ) {
                             Text(
                                 if (collapsed) "＋" else "－",
-                                fontSize = 10.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = accent,
                             )
@@ -1216,11 +1219,11 @@ private fun GraphSubtaskCard(
                 DesktopMenuItem("提升为独立待办", Icons.Filled.Share) { menuOpen = false; onPromote() }
             }
             DesktopMenuDivider()
-            DesktopMenuItem("高优先级", color = Pal.priorityHigh) { menuOpen = false; onChangePriority(3L) }
-            DesktopMenuItem("中优先级", color = Pal.priorityMid) { menuOpen = false; onChangePriority(2L) }
-            DesktopMenuItem("低优先级", color = Pal.priorityLow) { menuOpen = false; onChangePriority(0L) }
+            DesktopMenuItem("高优先级", color = Pal.priorityColor(3L, dark)) { menuOpen = false; onChangePriority(3L) }
+            DesktopMenuItem("中优先级", color = Pal.priorityColor(2L, dark)) { menuOpen = false; onChangePriority(2L) }
+            DesktopMenuItem("低优先级", color = Pal.priorityColor(0L, dark)) { menuOpen = false; onChangePriority(0L) }
             DesktopMenuDivider()
-            DesktopMenuItem("删除子任务", Icons.Filled.Delete, color = Pal.danger) { menuOpen = false; onDelete() }
+            DesktopMenuItem("删除子任务", Icons.Filled.Delete, color = Pal.dangerColor(dark)) { menuOpen = false; onDelete() }
         }
     }
 }
@@ -1243,7 +1246,7 @@ private fun GraphAddSubtaskCard(
 
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(DesignTokens.button),
         color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.85f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)),
     ) {
@@ -1267,7 +1270,7 @@ private fun GraphAddSubtaskCard(
                     },
                     decorationBox = { inner ->
                         Box(contentAlignment = Alignment.CenterStart) {
-                            if (text.isEmpty()) Text("子任务名称，回车确认", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                            if (text.isEmpty()) Text("子任务名称，回车确认", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                             inner()
                         }
                     },
@@ -1281,7 +1284,7 @@ private fun GraphAddSubtaskCard(
             ) {
                 Icon(Icons.Filled.Add, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.width(4.dp))
-                Text(label, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.primary)
+                Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
             }
         }
     }
@@ -1343,17 +1346,17 @@ fun ProjectHierarchyGraphCanvas(
     var hoveredTaskId by remember { mutableStateOf<Long?>(null) }
 
     val dotColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (dark) 0.35f else 0.55f)
-    val highColor = Pal.priorityHigh
-    val midColor = Pal.priorityMid
-    val lowColor = if (dark) Pal.priorityLowDark else Pal.priorityLow
+    val highColor = Pal.priorityColor(3L, dark)
+    val midColor = Pal.priorityColor(2L, dark)
+    val lowColor = Pal.priorityColor(0L, dark)
 
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(18.dp),
-        color = if (dark) Color(0xFF171410) else Color(0xFFFDFBF7),
+        shape = RoundedCornerShape(DesignTokens.panel),
+        color = Pal.graphCanvasColor(dark),
         border = Pal.softCardBorder(MaterialTheme.colorScheme),
     ) {
-        BoxWithConstraints(Modifier.fillMaxSize().clip(RoundedCornerShape(18.dp))) {
+        BoxWithConstraints(Modifier.fillMaxSize().clip(RoundedCornerShape(DesignTokens.panel))) {
             val viewW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
             val viewH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
             val cwPx = with(density) { layout.canvasWidth.dp.toPx() }
@@ -1432,13 +1435,16 @@ fun ProjectHierarchyGraphCanvas(
                                 else -> lowColor
                             }
                             val highlighted = hoveredTaskId != null && hoveredTaskId == edge.projectTaskId
-                            val strokeColor = baseColor.copy(
-                                alpha = when {
-                                    highlighted -> 0.95f
-                                    edge.completed -> 0.35f
-                                    else -> 0.65f
-                                },
-                            )
+                            val strokeColor = if (edge.completed) {
+                                Pal.successColor(dark).copy(alpha = if (highlighted) 0.95f else 0.55f)
+                            } else {
+                                baseColor.copy(
+                                    alpha = when {
+                                        highlighted -> 0.95f
+                                        else -> 0.65f
+                                    },
+                                )
+                            }
                             val path = Path().apply {
                                 moveTo(edge.x1.dp.toPx(), edge.y1.dp.toPx())
                                 cubicTo(
@@ -1648,7 +1654,7 @@ private fun HierarchyProjectCard(
                         }
                     }
                 },
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(DesignTokens.panel),
             color = if (hovered) MaterialTheme.colorScheme.surfaceContainerLow else Pal.cardColor(dark),
             border = BorderStroke(if (hovered) 1.5.dp else 1.dp, if (hovered) tint else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.9f)),
             shadowElevation = if (hovered) 4.dp else 1.dp,
@@ -1677,7 +1683,7 @@ private fun HierarchyProjectCard(
                                 Modifier.size(20.dp).clip(CircleShape).background(tint.copy(alpha = if (dark) 0.25f else 0.14f)).clickable { onToggleExpand() },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text(if (expanded) "－" else "＋", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = tint)
+                                Text(if (expanded) "－" else "＋", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = tint)
                             }
                         }
                     }
@@ -1686,7 +1692,7 @@ private fun HierarchyProjectCard(
                     }
                     Text(
                         "主任务 ${project.summary.doneTasks}/${project.summary.totalTasks} · 待规划 ${project.summary.unscheduledCount}",
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.outline,
                         maxLines = 1,
                     )
@@ -1742,7 +1748,7 @@ private fun HierarchyTaskCard(
                         }
                     }
                 },
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(DesignTokens.card),
             color = if (hovered) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, if (hovered) tint.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)),
         ) {
@@ -1751,10 +1757,10 @@ private fun HierarchyTaskCard(
                 Column(Modifier.weight(1f).fillMaxSize().padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.SpaceBetween) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Box(
-                            Modifier.size(17.dp).background(if (done) Pal.accent else Color.Transparent, CircleShape)
-                                .border(1.8.dp, if (done) Pal.accent else accent, CircleShape).clickable { onToggleDone() },
+                            Modifier.size(17.dp).background(if (done) Pal.successColor(dark) else Color.Transparent, CircleShape)
+                                .border(1.8.dp, if (done) Pal.successColor(dark) else accent, CircleShape).clickable { onToggleDone() },
                             contentAlignment = Alignment.Center,
-                        ) { if (done) Icon(Icons.Filled.Check, null, Modifier.size(11.dp), tint = Color.White) }
+                        ) { if (done) Icon(Icons.Filled.Check, null, Modifier.size(11.dp), tint = Pal.onAccent(Pal.successColor(dark))) }
                         Spacer(Modifier.width(6.dp))
                         Text(
                             task.title,
@@ -1768,21 +1774,21 @@ private fun HierarchyTaskCard(
                         )
                         Spacer(Modifier.width(4.dp))
                         Box(Modifier.size(19.dp).clip(CircleShape).background(tint.copy(alpha = if (dark) 0.25f else 0.14f)).clickable { onToggleExpand() }, contentAlignment = Alignment.Center) {
-                            Text(if (expanded) "－" else "＋", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = tint)
+                            Text(if (expanded) "－" else "＋", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = tint)
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         Box(Modifier.clip(RoundedCornerShape(4.dp)).background(accent.copy(alpha = if (dark) 0.2f else 0.12f)).padding(horizontal = 4.dp)) {
-                            Text(Pal.priorityLabel(task.priority), fontSize = 9.5.sp, fontWeight = FontWeight.Medium, color = accent)
+                            Text(Pal.priorityLabel(task.priority), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = accent)
                         }
                         Text(
                             if (task.due == null) "待规划" else badge.text,
-                            fontSize = 10.5.sp,
+                            fontSize = 12.sp,
                             color = when {
                                 task.due == null -> MaterialTheme.colorScheme.outline
-                                badge.tone == TaskTimeBadgeTone.DANGER -> Pal.danger
-                                badge.tone == TaskTimeBadgeTone.WARNING -> Pal.priorityMid
-                                badge.tone == TaskTimeBadgeTone.ACCENT -> Pal.accent
+                                badge.tone == TaskTimeBadgeTone.DANGER -> Pal.dangerColor(dark)
+                                badge.tone == TaskTimeBadgeTone.WARNING -> Pal.priorityColor(2L, dark)
+                                badge.tone == TaskTimeBadgeTone.ACCENT -> Pal.successColor(dark)
                                 else -> MaterialTheme.colorScheme.outline
                             },
                             maxLines = 1,
@@ -1796,11 +1802,11 @@ private fun HierarchyTaskCard(
             DesktopMenuItem(if (done) "标记为未完成" else "标记为已完成", Icons.Filled.Check) { menuOpen = false; onToggleDone() }
             DesktopMenuItem("编辑待办", Icons.Filled.Edit) { menuOpen = false; onEdit() }
             DesktopMenuDivider()
-            DesktopMenuItem("高优先级", color = Pal.priorityHigh) { menuOpen = false; onChangePriority(3L) }
-            DesktopMenuItem("中优先级", color = Pal.priorityMid) { menuOpen = false; onChangePriority(2L) }
-            DesktopMenuItem("低优先级", color = Pal.priorityLow) { menuOpen = false; onChangePriority(0L) }
+            DesktopMenuItem("高优先级", color = Pal.priorityColor(3L, dark)) { menuOpen = false; onChangePriority(3L) }
+            DesktopMenuItem("中优先级", color = Pal.priorityColor(2L, dark)) { menuOpen = false; onChangePriority(2L) }
+            DesktopMenuItem("低优先级", color = Pal.priorityColor(0L, dark)) { menuOpen = false; onChangePriority(0L) }
             DesktopMenuDivider()
-            DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.danger) { menuOpen = false; onDelete() }
+            DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.dangerColor(dark)) { menuOpen = false; onDelete() }
         }
     }
 }

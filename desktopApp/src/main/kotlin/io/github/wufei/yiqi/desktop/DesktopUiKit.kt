@@ -301,14 +301,14 @@ fun DesktopTooltip(
     TooltipArea(
         tooltip = {
             Surface(
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(DesignTokens.chip),
                 color = MaterialTheme.colorScheme.inverseSurface,
                 contentColor = MaterialTheme.colorScheme.inverseOnSurface,
                 shadowElevation = 6.dp,
             ) {
                 Text(
                     if (shortcut.isNullOrBlank()) text else "$text  ·  $shortcut",
-                    fontSize = 11.5.sp,
+                    fontSize = 12.sp,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                 )
             }
@@ -331,7 +331,7 @@ fun DesktopSearchBox(
         modifier = modifier.height(38.dp),
         shape = RoundedCornerShape(Pal.radiusCapsule),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.9f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -375,11 +375,11 @@ fun DesktopContextMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
         offset = offset,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(DesignTokens.card),
         containerColor = MaterialTheme.colorScheme.surface,
         tonalElevation = 3.dp,
         shadowElevation = 8.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
     ) {
         Column(
             modifier = Modifier.widthIn(min = 152.dp).padding(vertical = 2.dp, horizontal = 4.dp),
@@ -401,14 +401,14 @@ fun DesktopMenuItem(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth()
             .height(32.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(DesignTokens.chip))
             .background(if (hovered) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent)
             .hoverable(interaction)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp),
     ) {
         if (icon != null) {
-            Icon(icon, null, modifier = Modifier.size(15.dp), tint = color.copy(alpha = 0.85f))
+            Icon(icon, null, modifier = Modifier.size(15.dp), tint = color)
             Spacer(Modifier.width(8.dp))
         }
         Text(label, fontSize = 13.sp, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -419,7 +419,7 @@ fun DesktopMenuItem(
 fun DesktopMenuDivider() {
     HorizontalDivider(
         modifier = Modifier.padding(vertical = 4.dp, horizontal = 6.dp),
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
     )
 }
 
@@ -462,7 +462,7 @@ fun DesktopToastWindow(
         MaterialTheme(colorScheme = Pal.colorScheme(dark)) {
             Surface(
                 modifier = Modifier.fillMaxWidth().padding(6.dp),
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(DesignTokens.panel),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
                 shadowElevation = 10.dp,
@@ -482,7 +482,7 @@ fun DesktopToastWindow(
                                     alert.isHabit -> "意栖 · 习惯提醒"
                                     else -> "意栖 · 待办提醒"
                                 },
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.weight(1f),
@@ -510,7 +510,7 @@ fun DesktopToastWindow(
                                     }
                                 }
                                 alert.isTest -> {
-                                    Text("点击右上角或 18 秒后自动收起", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                                    Text("点击右上角或 18 秒后自动收起", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                                 }
                                 alert.isHabit -> {
                                     TextButton(onClick = { DesktopApp.checkInActiveHabitToast() }) {
@@ -669,7 +669,7 @@ fun DesktopQuickCaptureWindow(
         MaterialTheme(colorScheme = Pal.colorScheme(dark)) {
             Surface(
                 modifier = Modifier.fillMaxSize().padding(8.dp),
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(DesignTokens.panel),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
                 shadowElevation = 12.dp,
@@ -717,7 +717,7 @@ fun DesktopQuickCaptureWindow(
                     OutlinedTextField(
                         value = input,
                         onValueChange = { input = it },
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(DesignTokens.card),
                         placeholder = { Text("闪念、待办、截图随手记下来…", fontSize = 13.5.sp) },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -769,7 +769,7 @@ fun DesktopQuickCaptureWindow(
                             if (pasteHint.isNotBlank() || pendingAttachments.isNotEmpty()) {
                                 Text(
                                     pasteHint.ifBlank { "已附加 ${pendingAttachments.size} 个附件" },
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     color = if (audioRecorder.errorHint.isNotBlank() && pasteHint == audioRecorder.errorHint) {
                                         MaterialTheme.colorScheme.error
                                     } else {
@@ -787,7 +787,7 @@ fun DesktopQuickCaptureWindow(
                                 ) {
                                     Text(
                                         m.path,
-                                        fontSize = 11.sp,
+                                        fontSize = 12.sp,
                                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -822,7 +822,7 @@ fun DesktopQuickCaptureWindow(
                             } else {
                                 "Enter 记录 · Shift+Enter 换行 · Ctrl+V 贴图 · Esc 关闭"
                             },
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             color = if (audioRecorder.recording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -855,7 +855,7 @@ fun DesktopQuickCaptureWindow(
                         Button(
                             enabled = input.isNotBlank() || pendingAttachments.isNotEmpty() || audioRecorder.recording,
                             onClick = ::submitAndClose,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(DesignTokens.button),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                             modifier = Modifier.height(32.dp),
                         ) {
@@ -962,9 +962,9 @@ fun DesktopTrayMenuWindow(
             MaterialTheme(colorScheme = Pal.colorScheme(dark)) {
                 Surface(
                     modifier = Modifier.fillMaxWidth().padding(4.dp),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(DesignTokens.card),
                     color = if (dark) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
                     shadowElevation = 8.dp,
                 ) {
                     Column(Modifier.padding(4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1023,8 +1023,8 @@ fun DesktopTrayMenuWindow(
                             horizontalArrangement = Arrangement.Center,
                             modifier = Modifier.fillMaxWidth()
                                 .height(32.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (exitHovered) Pal.danger.copy(alpha = if (dark) 0.18f else 0.10f) else Color.Transparent)
+                                .clip(RoundedCornerShape(DesignTokens.chip))
+                                .background(if (exitHovered) Pal.dangerColor(dark).copy(alpha = if (dark) 0.18f else 0.10f) else Color.Transparent)
                                 .hoverable(exitInteraction)
                                 .clickable {
                                     DesktopApp.dismissTrayMenu()
@@ -1036,14 +1036,14 @@ fun DesktopTrayMenuWindow(
                                 IcPower,
                                 contentDescription = null,
                                 modifier = Modifier.size(15.dp),
-                                tint = if (exitHovered) Pal.danger else MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = if (exitHovered) Pal.dangerColor(dark) else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 "退出",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = if (exitHovered) Pal.danger else MaterialTheme.colorScheme.onSurface,
+                                color = if (exitHovered) Pal.dangerColor(dark) else MaterialTheme.colorScheme.onSurface,
                             )
                         }
                     }
@@ -1067,7 +1067,7 @@ private fun TrayMenuItemRow(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth()
             .height(32.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(DesignTokens.chip))
             .background(if (hovered) MaterialTheme.colorScheme.surfaceContainerHighest else Color.Transparent)
             .hoverable(interaction)
             .clickable(onClick = onClick)

@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
@@ -184,7 +185,7 @@ fun CalendarPane(
                     Spacer(Modifier.width(12.dp))
                     Text(
                         "拖拽卡片移动时间 · 拖拽底边调时长（15分钟对齐）",
-                        fontSize = 11.5.sp,
+                        fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.outline,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -254,6 +255,7 @@ fun CalendarPane(
                 onMoveTaskToProject = { moveTaskIds = listOf(it._id) },
             )
             1 -> WeekTimelineView(
+                dark = dark,
                 weekStart = weekStart,
                 selected = selected,
                 today = today,
@@ -268,6 +270,7 @@ fun CalendarPane(
                 onMoveTaskToProject = { moveTaskIds = listOf(it._id) },
             )
             else -> DayTimelineView(
+                dark = dark,
                 day = selected,
                 tasks = allTasks,
                 projectsById = projectsById,
@@ -331,7 +334,7 @@ private fun MonthSplitView(
         // 左侧：月历网格
         Surface(
             modifier = Modifier.weight(1.15f).fillMaxHeight().padding(end = 16.dp),
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(DesignTokens.panel),
             color = MaterialTheme.colorScheme.surface,
             border = Pal.softCardBorder(MaterialTheme.colorScheme),
         ) {
@@ -356,16 +359,16 @@ private fun MonthSplitView(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.Center,
                                     modifier = Modifier.weight(1f).fillMaxHeight()
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .clip(RoundedCornerShape(DesignTokens.card))
                                         .background(
                                             when {
-                                                isSelected -> Pal.accent.copy(alpha = 0.14f)
+                                                isSelected -> Pal.selectedBgColor(dark)
                                                 dayHovered -> MaterialTheme.colorScheme.surfaceContainerHigh
                                                 else -> Color.Transparent
                                             }
                                         )
                                         .then(
-                                            if (isSelected) Modifier.border(1.dp, Pal.accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                                            if (isSelected) Modifier.border(1.dp, Pal.selectedTextColor(dark).copy(alpha = 0.65f), RoundedCornerShape(DesignTokens.card))
                                             else Modifier
                                         )
                                         .hoverable(dayInteraction)
@@ -376,7 +379,8 @@ private fun MonthSplitView(
                                         fontSize = 13.sp,
                                         fontWeight = if (day == today || isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                         color = when {
-                                            day == today -> Pal.accent
+                                            day == today -> Pal.todayTimeColor(dark)
+                                            isSelected -> Pal.selectedTextColor(dark)
                                             day.month.number != month -> MaterialTheme.colorScheme.outline
                                             else -> MaterialTheme.colorScheme.onSurface
                                         },
@@ -386,7 +390,7 @@ private fun MonthSplitView(
                                         dayTasks.take(3).forEach { t ->
                                             Box(Modifier.size(5.dp).background(Pal.priorityRing(t.priority, dark), CircleShape))
                                         }
-                                        if (dayTasks.size > 3) Text("+${dayTasks.size - 3}", fontSize = 9.sp, color = MaterialTheme.colorScheme.outline)
+                                        if (dayTasks.size > 3) Text("+${dayTasks.size - 3}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                                     }
                                 }
                             }
@@ -399,7 +403,7 @@ private fun MonthSplitView(
         // 右侧：选中日任务列表
         Surface(
             modifier = Modifier.weight(0.85f).fillMaxHeight(),
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(DesignTokens.panel),
             color = MaterialTheme.colorScheme.surface,
             border = Pal.softCardBorder(MaterialTheme.colorScheme),
         ) {
@@ -438,7 +442,7 @@ private fun MonthSplitView(
                                 Row(
                                     verticalAlignment = Alignment.Top,
                                     modifier = Modifier.fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .clip(RoundedCornerShape(DesignTokens.button))
                                         .background(MaterialTheme.colorScheme.surfaceContainerLow)
                                         .pointerInput(t._id) {
                                             awaitPointerEventScope {
@@ -474,11 +478,12 @@ private fun MonthSplitView(
                                             color = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                                         )
                                         if (rowProject != null) {
-                                            val tint = projectTint(rowProject, false)
+                                            val tint = projectTint(rowProject, dark)
+                                            val projectText = Pal.projectTextTint(Color(rowProject.color.toInt()), dark)
                                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
                                                 Box(Modifier.size(7.dp).clip(CircleShape).background(tint))
                                                 Spacer(Modifier.width(4.dp))
-                                                Text(rowProject.title, fontSize = 11.sp, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(rowProject.title, fontSize = 12.sp, color = projectText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }
                                         }
                                     }
@@ -496,9 +501,9 @@ private fun MonthSplitView(
                                         badge.text,
                                         fontSize = 12.sp,
                                         color = when (badge.tone) {
-                                            TaskTimeBadgeTone.DANGER -> Pal.danger
-                                            TaskTimeBadgeTone.WARNING -> Pal.priorityMid
-                                            TaskTimeBadgeTone.ACCENT -> Pal.accent
+                                            TaskTimeBadgeTone.DANGER -> Pal.dangerColor(dark)
+                                            TaskTimeBadgeTone.WARNING -> Pal.priorityColor(2L, dark)
+                                            TaskTimeBadgeTone.ACCENT -> MaterialTheme.colorScheme.primary
                                             TaskTimeBadgeTone.NORMAL, TaskTimeBadgeTone.MUTED -> MaterialTheme.colorScheme.outline
                                         },
                                         maxLines = 1,
@@ -659,6 +664,7 @@ private fun layoutBlocks(tasks: List<Tasks>, day: LocalDate, groupOverlaps: Bool
 
 @Composable
 private fun WeekTimelineView(
+    dark: Boolean,
     weekStart: LocalDate,
     selected: LocalDate,
     today: LocalDate,
@@ -673,7 +679,7 @@ private fun WeekTimelineView(
     val days = remember(weekStart) { (0..6).map { weekStart.plus(DatePeriod(days = it)) } }
     Surface(
         modifier = Modifier.fillMaxSize(),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(DesignTokens.panel),
         color = MaterialTheme.colorScheme.surface,
         border = Pal.softCardBorder(MaterialTheme.colorScheme),
     ) {
@@ -684,10 +690,10 @@ private fun WeekTimelineView(
                     val isToday = d == today
                     val isSel = d == selected
                     Column(
-                        Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(10.dp))
+                        Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(DesignTokens.button))
                             .background(
                                 when {
-                                    isToday -> scheme.primaryContainer
+                                    isToday -> Pal.selectedBgColor(dark)
                                     isSel -> scheme.surfaceContainerHigh
                                     else -> Color.Transparent
                                 }
@@ -697,18 +703,23 @@ private fun WeekTimelineView(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
-                        Text("一二三四五六日"[d.dayOfWeek.ordinal].toString(), fontSize = 11.sp, color = scheme.onSurfaceVariant)
+                        Text("一二三四五六日"[d.dayOfWeek.ordinal].toString(), fontSize = 12.sp, color = scheme.onSurfaceVariant)
                         Text(
                             "${d.month.number}/${d.day}",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (isToday) scheme.onPrimaryContainer else scheme.onSurface,
+                            color = when {
+                                isToday -> Pal.todayTimeColor(dark)
+                                isSel -> Pal.selectedTextColor(dark)
+                                else -> scheme.onSurface
+                            },
                         )
                     }
                 }
             }
             val tasksByDay = remember(days, tasks) { days.map { tasksOverlapping(tasks, it) } }
             TimelineGrid(
+                dark = dark,
                 days = days,
                 tasksByDate = tasksByDay,
                 modifier = Modifier.weight(1f),
@@ -726,6 +737,7 @@ private fun WeekTimelineView(
 
 @Composable
 private fun DayTimelineView(
+    dark: Boolean,
     day: LocalDate,
     tasks: List<Tasks>,
     projectsById: Map<Long, Projects>,
@@ -736,7 +748,7 @@ private fun DayTimelineView(
 ) {
     Surface(
         modifier = Modifier.fillMaxSize(),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(DesignTokens.panel),
         color = MaterialTheme.colorScheme.surface,
         border = Pal.softCardBorder(MaterialTheme.colorScheme),
     ) {
@@ -749,6 +761,7 @@ private fun DayTimelineView(
             )
             val dayTasks = remember(day, tasks) { tasksOverlapping(tasks, day) }
             TimelineGrid(
+                dark = dark,
                 days = listOf(day),
                 tasksByDate = listOf(dayTasks),
                 modifier = Modifier.weight(1f),
@@ -764,6 +777,7 @@ private fun DayTimelineView(
 
 @Composable
 private fun TimelineGrid(
+    dark: Boolean,
     days: List<LocalDate>,
     tasksByDate: List<List<Tasks>>,
     modifier: Modifier,
@@ -800,7 +814,8 @@ private fun TimelineGrid(
     val singleDay = tasksByDate.size == 1
     val scheme = MaterialTheme.colorScheme
     val grid = scheme.outlineVariant.copy(alpha = 0.85f)
-    val hourTextColor = scheme.onSurface.copy(alpha = 0.72f)
+    val hourTextColor = scheme.onSurfaceVariant
+    val todayLocal = remember(days) { local(System.currentTimeMillis()).date }
     // 时间轴展示 00:00~24:00，底部再留 1 小时余量，避免 23:30 的任务贴底或被裁切
     val totalHours = 24
     BoxWithConstraints(modifier.fillMaxWidth()) {
@@ -821,7 +836,7 @@ private fun TimelineGrid(
                     Row(Modifier.fillMaxWidth().height(timelineHourHeight)) {
                         Text(
                             "%02d:00".format(hour),
-                            fontSize = 11.5.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = hourTextColor,
                             modifier = Modifier.width(timeGutter).padding(start = 4.dp, top = 2.dp),
@@ -852,6 +867,7 @@ private fun TimelineGrid(
                         val laneWidth = maxWidth
                         blocks.forEach { block ->
                             TimelineCard(
+                                dark = dark,
                                 block = block,
                                 day = day,
                                 width = laneWidth / block.lanes,
@@ -862,6 +878,17 @@ private fun TimelineGrid(
                                 onReschedule = onReschedule,
                                 project = task_projectOf(block.task, projectsById),
                                 onMoveTaskToProject = { onMoveTaskToProject(block.task) },
+                            )
+                        }
+                        if (day == todayLocal) {
+                            val nowMinute = minOfDay(System.currentTimeMillis()).coerceIn(0, DAY_MINUTES)
+                            val lineY = with(LocalDensity.current) { (nowMinute * pxPerMin).toDp() }
+                            Box(
+                                Modifier
+                                    .offset(y = lineY)
+                                    .fillMaxWidth()
+                                    .height(1.5.dp)
+                                    .background(Pal.todayTimeColor(dark)),
                             )
                         }
                     }
@@ -878,6 +905,7 @@ private fun task_projectOf(task: Tasks, projectsById: Map<Long, Projects>): Proj
 
 @Composable
 private fun TimelineCard(
+    dark: Boolean,
     block: DesktopTBlock,
     day: LocalDate,
     width: Dp,
@@ -892,8 +920,8 @@ private fun TimelineCard(
     val task = block.task
     var cardMenuOpen by remember(task._id) { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
-    val priorityColor = Pal.priority(task.priority)
-    val shape = RoundedCornerShape(8.dp)
+    val priorityColor = Pal.priorityColor(task.priority, dark)
+    val shape = RoundedCornerShape(DesignTokens.chip)
     val large = singleDay && width >= 120.dp
 
     // 0 = 空闲，1 = 整体上下平移，2 = 底部边缘调整时长
@@ -999,31 +1027,48 @@ private fun TimelineCard(
             if (block.continuedFromPrev) {
                 Text(
                     "↳ 昨日续接",
-                    fontSize = 9.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = scheme.primary,
                     maxLines = 1,
                 )
             }
-            Text(
-                if (block.groupCount > 1) {
-                    "${block.groupCount} 项 · ${TimelineDragMath.formatMinutes(block.start)}"
-                } else {
-                    task.title
-                },
-                fontSize = if (large) 13.sp else 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = if (task.done != 0L) scheme.onSurfaceVariant else scheme.onSurface,
-                textDecoration = if (task.done != 0L) TextDecoration.LineThrough else null,
-                maxLines = if (large || isDragging) 1 else 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                if (task.done != 0L && block.groupCount <= 1) {
+                    Box(
+                        Modifier.size(12.dp).clip(CircleShape).background(Pal.successColor(dark)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Filled.Check,
+                            "已完成",
+                            Modifier.size(9.dp),
+                            tint = Pal.onAccent(Pal.successColor(dark)),
+                        )
+                    }
+                }
+                Text(
+                    if (block.groupCount > 1) {
+                        "${block.groupCount} 项 · ${TimelineDragMath.formatMinutes(block.start)}"
+                    } else {
+                        task.title
+                    },
+                    fontSize = if (large) 13.sp else 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (task.done != 0L) scheme.onSurfaceVariant else scheme.onSurface,
+                    textDecoration = if (task.done != 0L) TextDecoration.LineThrough else null,
+                    maxLines = if (large || isDragging) 1 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
             if (project != null && block.groupCount <= 1) {
-                val tint = projectTint(project, false)
+                val tint = projectTint(project, dark)
+                val projectText = Pal.projectTextTint(Color(project.color.toInt()), dark)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(5.dp).clip(CircleShape).background(tint))
                     Spacer(Modifier.width(3.dp))
-                    Text(project.title, fontSize = 9.5.sp, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(project.title, fontSize = 12.sp, color = projectText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             val statusTag = when (timeStatus) {
@@ -1041,12 +1086,12 @@ private fun TimelineCard(
                     } else {
                         timeBadge.text
                     },
-                    fontSize = if (isDragging) 11.sp else 10.5.sp,
+                    fontSize = 12.sp,
                     fontWeight = if (isDragging || statusTag != null) FontWeight.SemiBold else FontWeight.Normal,
                     color = when {
                         isDragging -> scheme.primary
-                        timeBadge.tone == TaskTimeBadgeTone.DANGER -> Pal.danger
-                        timeBadge.tone == TaskTimeBadgeTone.WARNING -> Pal.priorityMid
+                        timeBadge.tone == TaskTimeBadgeTone.DANGER -> Pal.dangerColor(dark)
+                        timeBadge.tone == TaskTimeBadgeTone.WARNING -> Pal.priorityColor(2L, dark)
                         timeBadge.tone == TaskTimeBadgeTone.ACCENT -> scheme.primary
                         else -> scheme.onSurfaceVariant
                     },
@@ -1056,11 +1101,11 @@ private fun TimelineCard(
             } else if (block.groupCount <= 1 && !isDragging && statusTag != null) {
                 Text(
                     timeBadge.text,
-                    fontSize = 9.5.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = when (timeBadge.tone) {
-                        TaskTimeBadgeTone.DANGER -> Pal.danger
-                        TaskTimeBadgeTone.WARNING -> Pal.priorityMid
+                        TaskTimeBadgeTone.DANGER -> Pal.dangerColor(dark)
+                        TaskTimeBadgeTone.WARNING -> Pal.priorityColor(2L, dark)
                         TaskTimeBadgeTone.ACCENT -> scheme.primary
                         else -> scheme.onSurfaceVariant
                     },

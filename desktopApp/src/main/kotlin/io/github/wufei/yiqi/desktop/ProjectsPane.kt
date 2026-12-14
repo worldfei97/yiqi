@@ -336,7 +336,7 @@ fun ProjectsPane(
                             DesktopSearchBox(
                                 value = searchQuery,
                                 onValueChange = onSearchChange,
-                                placeholder = if (compactBar) "搜索项目" else "搜索项目、待办与子任务 (Ctrl+F)",
+                                placeholder = if (compactBar) "搜索项目与任务" else "搜索项目与任务 (Ctrl+F)",
                                 focusRequester = searchFocus,
                                 modifier = Modifier.widthIn(min = 140.dp, max = if (compactBar) 170.dp else 230.dp)
                                     .width(if (compactBar) 164.dp else 230.dp),
@@ -384,7 +384,6 @@ fun ProjectsPane(
                             FilterPill(
                                 label = label,
                                 selected = statusFilter == filter,
-                                accent = Candy.main(DomainKind.TASK),
                                 dark = dark,
                                 onClick = { statusFilter = filter },
                             )
@@ -395,7 +394,6 @@ fun ProjectsPane(
                             FilterPill(
                                 label = "旧版待办转项目 (${legacyCandidates.size})",
                                 selected = false,
-                                accent = Pal.priorityMid,
                                 dark = dark,
                                 onClick = { legacyConvertIds = legacyCandidates.map { it._id } },
                             )
@@ -468,7 +466,7 @@ fun ProjectsPane(
                         Spacer(Modifier.width(7.dp))
                         Box(Modifier.size(8.dp).clip(CircleShape).background(tint))
                         Spacer(Modifier.width(6.dp))
-                        Text(proj.title, fontSize = if (compactDetail) 17.sp else 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        Text(proj.title, fontSize = if (compactDetail) 17.sp else 20.sp, fontWeight = FontWeight.SemiBold, color = Pal.projectTextTint(Color(proj.color.toInt()), dark), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                         if (proj.pin != 0L) {
                             Spacer(Modifier.width(3.dp))
                             Icon(IcPushPin, "置顶", Modifier.size(14.dp), tint = tint)
@@ -477,7 +475,7 @@ fun ProjectsPane(
                             Spacer(Modifier.width(8.dp))
                             val statusLabel = if (proj.status == ProjectMath.ProjectStatus.ARCHIVED) "已归档" else "已完成"
                             Box(Modifier.clip(RoundedCornerShape(Pal.radiusCapsule)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(horizontal = 8.dp, vertical = 2.dp)) {
-                                Text(statusLabel, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(statusLabel, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Spacer(Modifier.width(4.dp))
                             TextButton(onClick = { ProjectActions.setProjectStatus(db, proj._id, ProjectMath.ProjectStatus.ACTIVE, System.currentTimeMillis()); bump() }) {
@@ -511,7 +509,7 @@ fun ProjectsPane(
                                     }
                                 }
                                 DesktopMenuDivider()
-                                DesktopMenuItem("删除项目", Icons.Filled.Delete, color = Pal.danger) { detailMenuOpen = false; deletingProject = proj }
+                                DesktopMenuItem("删除项目", Icons.Filled.Delete, color = Pal.dangerColor(dark)) { detailMenuOpen = false; deletingProject = proj }
                             }
                         }
                     }
@@ -523,11 +521,11 @@ fun ProjectsPane(
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         if (proj.target_date != null) {
-                                            Text("目标 ${projectTargetText(proj.target_date)}", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text("目标 ${projectTargetText(proj.target_date)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                         Text(
                                             "主任务 ${selectedSummary.summary.doneTasks}/${selectedSummary.summary.totalTasks} · 子任务 ${selectedSummary.summary.doneSubs}/${selectedSummary.summary.totalSubs} · 待规划 ${selectedSummary.summary.unscheduledCount}",
-                                            fontSize = 11.5.sp, color = MaterialTheme.colorScheme.outline,
+                                            fontSize = 12.sp, color = MaterialTheme.colorScheme.outline,
                                             maxLines = if (tight) 2 else 1, overflow = TextOverflow.Ellipsis,
                                         )
                                     }
@@ -550,7 +548,7 @@ fun ProjectsPane(
                                             onClick = { viewMode = mode },
                                             icon = {},
                                             shape = SegmentedButtonDefaults.itemShape(idx, 3),
-                                        ) { Text(label, fontSize = 11.5.sp, maxLines = 1, softWrap = false) }
+                                        ) { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
                                     }
                                 }
                             }
@@ -713,7 +711,7 @@ fun ProjectsPane(
                             Box(
                                 Modifier.size(30.dp).clip(CircleShape).background(tint).clickable { submitQuick() },
                                 contentAlignment = Alignment.Center,
-                            ) { Icon(Icons.Filled.Check, "添加待办", Modifier.size(16.dp), tint = Color.White) }
+                            ) { Icon(Icons.Filled.Check, "添加待办", Modifier.size(16.dp), tint = Pal.onAccent(tint)) }
                         }
                         Spacer(Modifier.height(10.dp))
                         val nowDetail = System.currentTimeMillis()
@@ -886,7 +884,7 @@ fun ProjectsPane(
                                     ProjectQuadrantMode.BY_PROJECT to "按待办优先级",
                                     ProjectQuadrantMode.BY_SUBTASK to "按子任务优先级",
                                 ).forEach { (mode, label) ->
-                                    FilterPill(label = label, selected = quadrantMode == mode, accent = MaterialTheme.colorScheme.primary, dark = dark, onClick = { quadrantMode = mode })
+                                    FilterPill(label = label, selected = quadrantMode == mode, dark = dark, onClick = { quadrantMode = mode })
                                 }
                             }
                             if (quadrantMode == ProjectQuadrantMode.BY_PROJECT) {
@@ -1010,7 +1008,7 @@ fun ProjectsPane(
                     if (focusedTaskId == task._id) onFocusTaskChange(null)
                     bump()
                     deletingTask = null
-                }) { Text("删除", color = Pal.danger) }
+                }) { Text("删除", color = Pal.dangerColor(dark)) }
             },
             dismissButton = { TextButton(onClick = { deletingTask = null }) { Text("取消") } },
         )
@@ -1025,7 +1023,7 @@ fun ProjectsPane(
                     ProjectActions.softDeleteSubtaskCascade(db, sub._id, System.currentTimeMillis())
                     bump()
                     deletingSub = null
-                }) { Text("删除", color = Pal.danger) }
+                }) { Text("删除", color = Pal.dangerColor(dark)) }
             },
             dismissButton = { TextButton(onClick = { deletingSub = null }) { Text("取消") } },
         )
@@ -1080,39 +1078,39 @@ private fun ProjectListCard(
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Box(Modifier.size(8.dp).clip(CircleShape).background(tint))
-                        Text(p.title, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        Text(p.title, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = Pal.projectTextTint(Color(p.color.toInt()), dark), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                         if (p.pin != 0L) Icon(IcPushPin, "置顶", Modifier.size(13.dp), tint = tint)
                         if (p.status != ProjectMath.ProjectStatus.ACTIVE) {
                             Box(Modifier.clip(RoundedCornerShape(Pal.radiusCapsule)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(horizontal = 6.dp, vertical = 1.dp)) {
                                 Text(
                                     if (p.status == ProjectMath.ProjectStatus.ARCHIVED) "已归档" else "已完成",
-                                    fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
                     }
                     if (p.description.isNotBlank()) {
-                        Text(p.description, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
+                        Text(p.description, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
                     }
                     Spacer(Modifier.height(5.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box(Modifier.width(130.dp).height(6.dp).clip(RoundedCornerShape(Pal.radiusCapsule)).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
                             Box(Modifier.fillMaxWidth(item.summary.progress.coerceIn(0f, 1f)).height(6.dp).clip(RoundedCornerShape(Pal.radiusCapsule)).background(tint))
                         }
-                        Text("${(item.summary.progress * 100).toInt()}%", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = tint)
+                        Text("${(item.summary.progress * 100).toInt()}%", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Pal.projectTextTint(Color(p.color.toInt()), dark))
                         Text(
                             "主任务 ${item.summary.doneTasks}/${item.summary.totalTasks} · 子任务 ${item.summary.doneSubs}/${item.summary.totalSubs} · 待规划 ${item.summary.unscheduledCount}",
-                            fontSize = 11.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
                 Spacer(Modifier.width(8.dp))
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     if (p.target_date != null) {
-                        Text("目标 ${projectTargetText(p.target_date)}", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        Text("目标 ${projectTargetText(p.target_date)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     }
                     if (item.summary.overdueCount > 0) {
-                        Text("逾期 ${item.summary.overdueCount}", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = Pal.danger, maxLines = 1)
+                        Text("逾期 ${item.summary.overdueCount}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Pal.dangerColor(dark), maxLines = 1)
                     }
                 }
                 IconButton(onClick = { menuOffset = DpOffset((-210).dp, 0.dp); menuOpen = true }, modifier = Modifier.size(28.dp)) {
@@ -1134,7 +1132,7 @@ private fun ProjectListCard(
                 DesktopMenuItem("恢复进行中", Icons.Filled.Check) { menuOpen = false; onReopen() }
             }
             DesktopMenuDivider()
-            DesktopMenuItem("删除项目", Icons.Filled.Delete, color = Pal.danger) { menuOpen = false; onDelete() }
+            DesktopMenuItem("删除项目", Icons.Filled.Delete, color = Pal.dangerColor(dark)) { menuOpen = false; onDelete() }
         }
     }
 }
@@ -1212,11 +1210,11 @@ private fun ProjectMainTaskCard(
                     .padding(horizontal = 12.dp, vertical = 9.dp),
             ) {
                 Box(
-                    Modifier.size(19.dp).background(if (done) Pal.accent else Color.Transparent, CircleShape)
-                        .border(if (t.priority == 3L) 2.5.dp else 2.dp, if (done) Pal.accent else accent, CircleShape)
+                    Modifier.size(19.dp).background(if (done) Pal.successColor(dark) else Color.Transparent, CircleShape)
+                        .border(if (t.priority == 3L) 2.5.dp else 2.dp, if (done) Pal.successColor(dark) else accent, CircleShape)
                         .clickable { onToggleDone() },
                     contentAlignment = Alignment.Center,
-                ) { if (done) Icon(Icons.Filled.Check, null, Modifier.size(13.dp), tint = Color.White) }
+                ) { if (done) Icon(Icons.Filled.Check, null, Modifier.size(13.dp), tint = Pal.onAccent(Pal.successColor(dark))) }
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f).clickable(onClick = onEdit)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1228,14 +1226,14 @@ private fun ProjectMainTaskCard(
                         )
                         if (!done) {
                             Box(Modifier.clip(RoundedCornerShape(6.dp)).background(accent.copy(alpha = if (dark) 0.2f else 0.12f)).padding(horizontal = 6.dp, vertical = 1.dp)) {
-                                Text(Pal.priorityLabel(t.priority), fontSize = 10.5.sp, fontWeight = FontWeight.Medium, color = accent)
+                                Text(Pal.priorityLabel(t.priority), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = accent)
                             }
                         }
                         if (item.allSubsDone && !done && item.totalSubs > 0) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.clip(RoundedCornerShape(Pal.radiusCapsule)).background(Candy.soft(DomainKind.TASK, dark)).clickable { onToggleDone() }.padding(horizontal = 7.dp, vertical = 2.dp),
-                            ) { Text("子任务已全完成 · 点击完成", fontSize = 10.sp, color = Candy.ink(DomainKind.TASK, dark)) }
+                            ) { Text("子任务已全完成 · 点击完成", fontSize = 12.sp, color = Candy.ink(DomainKind.TASK, dark)) }
                         }
                     }
                     Spacer(Modifier.height(4.dp))
@@ -1243,8 +1241,8 @@ private fun ProjectMainTaskCard(
                         Box(Modifier.width(110.dp).height(5.dp).clip(RoundedCornerShape(Pal.radiusCapsule)).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
                             Box(Modifier.fillMaxWidth(item.progress.coerceIn(0f, 1f)).fillMaxHeight().clip(RoundedCornerShape(Pal.radiusCapsule)).background(accent))
                         }
-                        Text("子任务 ${item.doneSubs}/${item.totalSubs}", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
-                        if (t.due == null) Text("待规划（不计入今天、逾期与提醒）", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                        Text("子任务 ${item.doneSubs}/${item.totalSubs}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                        if (t.due == null) Text("待规划（不计入今天、逾期与提醒）", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                     }
                 }
                 Spacer(Modifier.width(8.dp))
@@ -1254,8 +1252,8 @@ private fun ProjectMainTaskCard(
                             .background(
                                 when {
                                     t.due == null -> MaterialTheme.colorScheme.surfaceContainerLow
-                                    item.timeStatus == TaskTime.TaskTimeStatus.OVERDUE_PAST_DAY -> Pal.danger.copy(alpha = if (dark) 0.22f else 0.12f)
-                                    item.timeStatus == TaskTime.TaskTimeStatus.TODAY_PAST -> Pal.priorityMid.copy(alpha = if (dark) 0.22f else 0.12f)
+                                    item.timeStatus == TaskTime.TaskTimeStatus.OVERDUE_PAST_DAY -> Pal.dangerColor(dark).copy(alpha = if (dark) 0.22f else 0.12f)
+                                    item.timeStatus == TaskTime.TaskTimeStatus.TODAY_PAST -> Pal.priorityColor(2L, dark).copy(alpha = if (dark) 0.22f else 0.12f)
                                     item.timeStatus == TaskTime.TaskTimeStatus.IN_PROGRESS -> Candy.soft(DomainKind.TASK, dark)
                                     else -> MaterialTheme.colorScheme.surfaceContainerLow
                                 },
@@ -1266,12 +1264,12 @@ private fun ProjectMainTaskCard(
                     ) {
                         Text(
                             if (t.due == null) "+ 排期" else timeBadge.text,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = when {
                                 t.due == null -> MaterialTheme.colorScheme.onSurfaceVariant
-                                timeBadge.tone == TaskTimeBadgeTone.DANGER -> Pal.danger
-                                timeBadge.tone == TaskTimeBadgeTone.WARNING -> Pal.priorityMid
+                                timeBadge.tone == TaskTimeBadgeTone.DANGER -> Pal.dangerColor(dark)
+                                timeBadge.tone == TaskTimeBadgeTone.WARNING -> Pal.priorityColor(2L, dark)
                                 timeBadge.tone == TaskTimeBadgeTone.ACCENT -> Candy.ink(DomainKind.TASK, dark)
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
                             },
@@ -1400,11 +1398,11 @@ private fun ProjectMainTaskCard(
             DesktopMenuItem("上移", Icons.Filled.KeyboardArrowUp) { menuOpen = false; onMoveUp() }
             DesktopMenuItem("下移", Icons.Filled.KeyboardArrowDown) { menuOpen = false; onMoveDown() }
             DesktopMenuDivider()
-            DesktopMenuItem("高优先级", color = Pal.priorityHigh) { menuOpen = false; onChangePriority(3L) }
-            DesktopMenuItem("中优先级", color = Pal.priorityMid) { menuOpen = false; onChangePriority(2L) }
-            DesktopMenuItem("低优先级", color = Pal.priorityLow) { menuOpen = false; onChangePriority(0L) }
+            DesktopMenuItem("高优先级", color = Pal.priorityColor(3L, dark)) { menuOpen = false; onChangePriority(3L) }
+            DesktopMenuItem("中优先级", color = Pal.priorityColor(2L, dark)) { menuOpen = false; onChangePriority(2L) }
+            DesktopMenuItem("低优先级", color = Pal.priorityColor(0L, dark)) { menuOpen = false; onChangePriority(0L) }
             DesktopMenuDivider()
-            DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.danger) { menuOpen = false; onDelete() }
+            DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.dangerColor(dark)) { menuOpen = false; onDelete() }
         }
     }
 
@@ -1451,7 +1449,7 @@ private fun ProjectQuickPill(label: String, selected: Boolean, dark: Boolean, on
     ) {
         Text(
             label,
-            fontSize = 11.sp,
+            fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             color = if (selected) Candy.ink(DomainKind.TASK, dark) else MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
@@ -1566,7 +1564,7 @@ private fun ProjectQuadrantColumn(
                         .background(accent.copy(alpha = if (dark) 0.26f else 0.16f))
                         .padding(horizontal = 7.dp, vertical = 1.dp),
                 ) {
-                    Text(bucket.items.size.toString(), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = accent)
+                    Text(bucket.items.size.toString(), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = accent)
                 }
                 Spacer(Modifier.width(4.dp))
                 DesktopTooltip("新建${columnTitle}待办") {
@@ -1666,12 +1664,12 @@ private fun ProjectQuadrantCard(
                 Row(verticalAlignment = Alignment.Top, modifier = Modifier.fillMaxWidth()) {
                     Box(
                         Modifier.padding(top = 2.dp).size(17.dp)
-                            .background(if (done) Pal.accent else Color.Transparent, CircleShape)
-                            .border(2.dp, if (done) Pal.accent else accent, CircleShape)
+                            .background(if (done) Pal.successColor(dark) else Color.Transparent, CircleShape)
+                            .border(2.dp, if (done) Pal.successColor(dark) else accent, CircleShape)
                             .clickable { onToggleDone() },
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (done) Icon(Icons.Filled.Check, null, Modifier.size(11.dp), tint = Color.White)
+                        if (done) Icon(Icons.Filled.Check, null, Modifier.size(11.dp), tint = Pal.onAccent(Pal.successColor(dark)))
                     }
                     Spacer(Modifier.width(8.dp))
                     Text(
@@ -1705,15 +1703,15 @@ private fun ProjectQuadrantCard(
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("子任务 ${item.doneSubs}/${item.totalSubs}", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                    Text("子任务 ${item.doneSubs}/${item.totalSubs}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                     if (quadrantTimeBadge.text.isNotEmpty()) {
                         Text(
                             quadrantTimeBadge.text,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             color = when (quadrantTimeBadge.tone) {
-                                TaskTimeBadgeTone.DANGER -> Pal.danger
-                                TaskTimeBadgeTone.WARNING -> Pal.priorityMid
-                                TaskTimeBadgeTone.ACCENT -> Pal.accent
+                                TaskTimeBadgeTone.DANGER -> Pal.dangerColor(dark)
+                                TaskTimeBadgeTone.WARNING -> Pal.priorityColor(2L, dark)
+                                TaskTimeBadgeTone.ACCENT -> Pal.successColor(dark)
                                 TaskTimeBadgeTone.NORMAL, TaskTimeBadgeTone.MUTED -> MaterialTheme.colorScheme.outline
                             },
                         )
@@ -1741,7 +1739,7 @@ private fun ProjectQuadrantCard(
                                     },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                if (subDone) Icon(Icons.Filled.Check, null, Modifier.size(9.dp), tint = Color.White)
+                                if (subDone) Icon(Icons.Filled.Check, null, Modifier.size(9.dp), tint = Pal.onAccent(subAccent))
                             }
                             Spacer(Modifier.width(7.dp))
                             Text(
@@ -1768,7 +1766,7 @@ private fun ProjectQuadrantCard(
                                     }
                                     .padding(horizontal = 5.dp, vertical = 1.dp),
                             ) {
-                                Text(Pal.priorityLabel(sub.priority), fontSize = 9.5.sp, color = subAccent)
+                                Text(Pal.priorityLabel(sub.priority), fontSize = 12.sp, color = subAccent)
                             }
                             IconButton(onClick = { onRequestDeleteSub(sub) }, modifier = Modifier.size(18.dp)) {
                                 Icon(Icons.Filled.Delete, "删除子任务", Modifier.size(11.dp), tint = MaterialTheme.colorScheme.outline)
@@ -1796,7 +1794,7 @@ private fun ProjectQuadrantCard(
                         },
                         decorationBox = { inner ->
                             Box(contentAlignment = Alignment.CenterStart) {
-                                if (subInput.text.isEmpty()) Text("+ 回车新增一级子任务", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                                if (subInput.text.isEmpty()) Text("+ 回车新增一级子任务", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                                 inner()
                             }
                         },
@@ -1811,13 +1809,13 @@ private fun ProjectQuadrantCard(
             DesktopMenuItem("在连接图中聚焦") { menuOpen = false; onFocusInGraph() }
             DesktopMenuDivider()
             listOf(3L, 2L, 0L).filter { it != Pal.normalizePriority(t.priority) }.forEach { target ->
-                DesktopMenuItem("移至${Pal.priorityFullLabel(target)}", color = Pal.priority(target)) {
+                DesktopMenuItem("移至${Pal.priorityFullLabel(target)}", color = Pal.priorityColor(target, dark)) {
                     menuOpen = false
                     onMovePriority(target)
                 }
             }
             DesktopMenuDivider()
-            DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.danger) { menuOpen = false; onDelete() }
+            DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.dangerColor(dark)) { menuOpen = false; onDelete() }
         }
     }
 }
@@ -1926,7 +1924,7 @@ private fun SubtaskQuadrantColumn(
                         .background(accent.copy(alpha = if (dark) 0.26f else 0.16f))
                         .padding(horizontal = 7.dp, vertical = 1.dp),
                 ) {
-                    Text(bucket.items.size.toString(), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = accent)
+                    Text(bucket.items.size.toString(), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = accent)
                 }
             }
             Box(Modifier.weight(1f).fillMaxWidth().padding(10.dp)) {
@@ -2010,7 +2008,7 @@ private fun SubtaskQuadrantCard(
             Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text(
                     item.breadcrumb.joinToString(" › "),
-                    fontSize = 10.5.sp,
+                    fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.outline,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -2024,7 +2022,7 @@ private fun SubtaskQuadrantCard(
                             .clickable { onToggle() },
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (done) Icon(Icons.Filled.Check, null, Modifier.size(10.dp), tint = Color.White)
+                        if (done) Icon(Icons.Filled.Check, null, Modifier.size(10.dp), tint = Pal.onAccent(accent))
                     }
                     Spacer(Modifier.width(8.dp))
                     Text(
@@ -2051,7 +2049,7 @@ private fun SubtaskQuadrantCard(
                 if (item.descendantCount > 0) {
                     Text(
                         "含 ${item.descendantCount} 条下级子任务",
-                        fontSize = 10.5.sp,
+                        fontSize = 12.sp,
                         color = Candy.ink(DomainKind.TASK, dark),
                     )
                 }
@@ -2079,13 +2077,13 @@ private fun SubtaskQuadrantCard(
             DesktopMenuItem("在连接图中聚焦所属项目") { menuOpen = false; onFocusInGraph() }
             DesktopMenuDivider()
             listOf(3L, 2L, 0L).filter { it != Pal.normalizePriority(sub.priority) }.forEach { target ->
-                DesktopMenuItem("移至${Pal.priorityFullLabel(target)}", color = Pal.priority(target)) {
+                DesktopMenuItem("移至${Pal.priorityFullLabel(target)}", color = Pal.priorityColor(target, dark)) {
                     menuOpen = false
                     onMovePriority(target)
                 }
             }
             DesktopMenuDivider()
-            DesktopMenuItem("删除子任务", Icons.Filled.Delete, color = Pal.danger) { menuOpen = false; onDelete() }
+            DesktopMenuItem("删除子任务", Icons.Filled.Delete, color = Pal.dangerColor(dark)) { menuOpen = false; onDelete() }
         }
     }
 }
@@ -2163,7 +2161,7 @@ private fun SubRow(
                 .clickable { onToggle() },
             contentAlignment = Alignment.Center,
         ) {
-            if (done) Icon(Icons.Filled.Check, null, Modifier.size(10.dp), tint = Color.White)
+            if (done) Icon(Icons.Filled.Check, null, Modifier.size(10.dp), tint = Pal.onAccent(accent))
         }
         Spacer(Modifier.width(8.dp))
         if (editing) {
@@ -2206,12 +2204,12 @@ private fun SubRow(
                     .clickable { prioMenu = true }
                     .padding(horizontal = 6.dp, vertical = 1.dp),
             ) {
-                Text(Pal.priorityLabel(sub.priority), fontSize = 10.sp, fontWeight = FontWeight.Medium, color = accent)
+                Text(Pal.priorityLabel(sub.priority), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = accent)
             }
             DropdownMenu(expanded = prioMenu, onDismissRequest = { prioMenu = false }) {
                 listOf(3L to "高优先级", 2L to "中优先级", 0L to "低优先级").forEach { (v, label) ->
                     DropdownMenuItem(
-                        text = { Text(label, color = Pal.priority(v)) },
+                        text = { Text(label, color = Pal.priorityColor(v, dark)) },
                         onClick = { prioMenu = false; onChangePriority(v) },
                     )
                 }
@@ -2242,7 +2240,7 @@ private fun SubRow(
             }
             DesktopTooltip("删除子任务") {
                 IconButton(onClick = onDelete, modifier = Modifier.size(22.dp)) {
-                    Icon(Icons.Filled.Delete, "删除子任务", Modifier.size(14.dp), tint = Pal.danger)
+                    Icon(Icons.Filled.Delete, "删除子任务", Modifier.size(14.dp), tint = Pal.dangerColor(dark))
                 }
             }
         }
@@ -2291,7 +2289,7 @@ private fun InlineChildSubInput(
             },
             decorationBox = { inner ->
                 Box(contentAlignment = Alignment.CenterStart) {
-                    if (text.text.isEmpty()) Text("输入下级子任务名称，回车确认（Esc 取消）", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.outline)
+                    if (text.text.isEmpty()) Text("输入下级子任务名称，回车确认（Esc 取消）", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                     inner()
                 }
             },
@@ -2300,17 +2298,23 @@ private fun InlineChildSubInput(
 }
 
 @Composable
-private fun FilterPill(label: String, selected: Boolean, accent: Color, dark: Boolean, onClick: () -> Unit) {
+private fun FilterPill(
+    label: String,
+    selected: Boolean,
+    dark: Boolean,
+    kind: DomainKind = DomainKind.TASK,
+    onClick: () -> Unit,
+) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(Pal.radiusCapsule))
             .background(
-                if (selected) accent.copy(alpha = if (dark) 0.26f else 0.15f)
+                if (selected) Candy.soft(kind, dark)
                 else MaterialTheme.colorScheme.surfaceContainerLow,
             )
             .border(
                 1.dp,
-                if (selected) accent.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f),
+                if (selected) Candy.iconTint(kind, dark) else MaterialTheme.colorScheme.outline,
                 RoundedCornerShape(Pal.radiusCapsule),
             )
             .clickable(onClick = onClick)
@@ -2318,9 +2322,9 @@ private fun FilterPill(label: String, selected: Boolean, accent: Color, dark: Bo
     ) {
         Text(
             label,
-            fontSize = 11.5.sp,
+            fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (selected) Candy.ink(kind, dark) else MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             softWrap = false,
         )

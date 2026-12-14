@@ -93,10 +93,10 @@ fun UndoNoticeBanner(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val warningColor = Pal.priorityMid
+    val warningColor = Pal.priorityColor(2L, dark)
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(DesignTokens.card),
         color = if (banner.warning != null) {
             warningColor.copy(alpha = if (dark) 0.22f else 0.12f)
         } else {
@@ -135,7 +135,7 @@ fun UndoNoticeBanner(
                 Text(
                     warn,
                     fontSize = 12.sp,
-                    color = Pal.priorityMid,
+                    color = Pal.priorityColor(2L, dark),
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
@@ -195,7 +195,7 @@ fun ProjectEditorDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(DesignTokens.panel),
             color = MaterialTheme.colorScheme.surface,
             border = Pal.softCardBorder(MaterialTheme.colorScheme),
             tonalElevation = 6.dp,
@@ -208,7 +208,7 @@ fun ProjectEditorDialog(
                     value = title,
                     onValueChange = { title = it },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(DesignTokens.panel),
                     placeholder = { Text("项目名称（必填）") },
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -216,7 +216,7 @@ fun ProjectEditorDialog(
                 OutlinedTextField(
                     value = description,
                     onValueChange = { description = it },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(DesignTokens.panel),
                     placeholder = { Text("项目描述（可选）") },
                     minLines = 2,
                     maxLines = 4,
@@ -412,25 +412,25 @@ fun ArchiveProjectDialog(
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { disableReminders = false }.padding(vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(DesignTokens.chip)).clickable { disableReminders = false }.padding(vertical = 4.dp),
                 ) {
                     RadioButton(selected = !disableReminders, onClick = { disableReminders = false })
                     Spacer(Modifier.width(4.dp))
                     Column {
                         Text("归档并保留未完成任务提醒", fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
-                        Text("默认选项：已有提醒与排期保持不变", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.outline)
+                        Text("默认选项：已有提醒与排期保持不变", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                     }
                 }
                 if (effectiveImpact.activeReminderTaskCount > 0) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { disableReminders = true }.padding(vertical = 4.dp),
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(DesignTokens.chip)).clickable { disableReminders = true }.padding(vertical = 4.dp),
                     ) {
                         RadioButton(selected = disableReminders, onClick = { disableReminders = true })
                         Spacer(Modifier.width(4.dp))
                         Column {
                             Text("归档并关闭未完成任务提醒", fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
-                            Text("将关闭 ${effectiveImpact.activeReminderTaskCount} 条未完成任务的提醒", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.outline)
+                            Text("将关闭 ${effectiveImpact.activeReminderTaskCount} 条未完成任务的提醒", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                         }
                     }
                 }
@@ -459,6 +459,7 @@ fun DeleteProjectDialog(
     onDeleted: (Long) -> Unit = {},
 ) {
     val db = DesktopApp.db
+    val dark = MaterialTheme.colorScheme.background.red < 0.3f
     var deleteTasks by remember(project._id) { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onClose,
@@ -468,24 +469,24 @@ fun DeleteProjectDialog(
                 Text("「${project.title}」将被删除，请选择名下待办的处理方式：")
                 Row(
                     verticalAlignment = Alignment.Top,
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { deleteTasks = false }.padding(vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(DesignTokens.chip)).clickable { deleteTasks = false }.padding(vertical = 4.dp),
                 ) {
                     RadioButton(selected = !deleteTasks, onClick = { deleteTasks = false })
                     Spacer(Modifier.width(4.dp))
                     Column {
                         Text("A.（默认）仅删除项目，保留其待办", fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
-                        Text("已排期任务将转为普通待办；待规划未完成任务将退回「想法」以保留入口，不会丢失。", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.outline)
+                        Text("已排期任务将转为普通待办；待规划未完成任务将退回「想法」以保留入口，不会丢失。", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                     }
                 }
                 Row(
                     verticalAlignment = Alignment.Top,
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { deleteTasks = true }.padding(vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(DesignTokens.chip)).clickable { deleteTasks = true }.padding(vertical = 4.dp),
                 ) {
                     RadioButton(selected = deleteTasks, onClick = { deleteTasks = true })
                     Spacer(Modifier.width(4.dp))
                     Column {
                         Text("B. 删除项目及其全部待办", fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
-                        Text("项目与名下主任务将同批移入回收站，可在回收站联动恢复。", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.outline)
+                        Text("项目与名下主任务将同批移入回收站，可在回收站联动恢复。", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                     }
                 }
             }
@@ -497,7 +498,7 @@ fun DeleteProjectDialog(
                 DesktopApp.bump()
                 onClose()
                 onDeleted(id)
-            }) { Text(if (deleteTasks) "删除项目及全部待办" else "仅删除项目", color = Pal.danger) }
+            }) { Text(if (deleteTasks) "删除项目及全部待办" else "仅删除项目", color = Pal.dangerColor(dark)) }
         },
         dismissButton = { TextButton(onClick = onClose) { Text("取消") } },
     )
@@ -524,7 +525,7 @@ fun MoveTasksToProjectDialog(
 
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(DesignTokens.panel),
             color = MaterialTheme.colorScheme.surface,
             border = Pal.softCardBorder(MaterialTheme.colorScheme),
             tonalElevation = 6.dp,
@@ -538,30 +539,30 @@ fun MoveTasksToProjectDialog(
                 Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { applyMove(null) }.padding(horizontal = 8.dp, vertical = 9.dp),
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(DesignTokens.button)).clickable { applyMove(null) }.padding(horizontal = 8.dp, vertical = 9.dp),
                     ) {
                         Box(Modifier.size(10.dp).clip(CircleShape).background(MaterialTheme.colorScheme.outline))
                         Spacer(Modifier.width(8.dp))
                         Column(Modifier.weight(1f)) {
                             Text("移出项目（转为普通待办）", fontSize = 13.5.sp)
-                            Text("待规划且未完成的任务会跳过，请先设置日期", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                            Text("待规划且未完成的任务会跳过，请先设置日期", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                         }
                     }
                     ProjectMath.sortProjects(projects).forEach { p ->
                         val openCount = allTasks.count { it.project_id == p._id && it.done == 0L }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { applyMove(p._id) }.padding(horizontal = 8.dp, vertical = 9.dp),
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(DesignTokens.button)).clickable { applyMove(p._id) }.padding(horizontal = 8.dp, vertical = 9.dp),
                         ) {
                             Box(Modifier.size(10.dp).clip(CircleShape).background(projectTint(p, dark)))
                             Spacer(Modifier.width(8.dp))
                             Text(p.title, fontSize = 13.5.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("未完成 $openCount", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                            Text("未完成 $openCount", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                         }
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { showNewProject = true }.padding(horizontal = 8.dp, vertical = 9.dp),
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(DesignTokens.button)).clickable { showNewProject = true }.padding(horizontal = 8.dp, vertical = 9.dp),
                     ) {
                         Icon(Icons.Filled.Add, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(6.dp))
@@ -598,6 +599,7 @@ fun PromoteSubtaskDialog(
     onPromoted: (ProjectActions.PromotedSubtaskSnapshot) -> Unit = {},
 ) {
     val db = DesktopApp.db
+    val dark = MaterialTheme.colorScheme.background.red < 0.3f
     val inheritedProject = remember(sub._id, parentTask) {
         parentTask?.project_id?.let { pid ->
             db.yiqi.projectsQueries.selectProjectById(pid).executeAsOneOrNull()?.takeIf { it.deleted == 0L }
@@ -713,14 +715,25 @@ fun PromoteSubtaskDialog(
                             val on = m in reminders
                             Box(
                                 Modifier.clip(RoundedCornerShape(Pal.radiusCapsule))
-                                    .background(if (on) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow)
+                                    .background(if (on) Candy.soft(DomainKind.TASK, dark) else MaterialTheme.colorScheme.surfaceContainerLow)
+                                    .border(
+                                        1.dp,
+                                        if (on) Candy.iconTint(DomainKind.TASK, dark) else MaterialTheme.colorScheme.outline,
+                                        RoundedCornerShape(Pal.radiusCapsule),
+                                    )
                                     .clickable { reminders = if (on) reminders - m else (reminders + m).distinct().sorted() }
                                     .padding(horizontal = 7.dp, vertical = 3.dp),
-                            ) { Text(label, fontSize = 11.sp) }
+                            ) {
+                                Text(
+                                    label,
+                                    fontSize = 12.sp,
+                                    color = if (on) Candy.ink(DomainKind.TASK, dark) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                 } else {
-                    Text("待规划（不设日期）：提升后可稍后在项目内排期，不触发提醒", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.outline)
+                    Text("待规划（不设日期）：提升后可稍后在项目内排期，不触发提醒", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                 }
             }
         },
@@ -851,7 +864,7 @@ fun LegacyConvertToProjectDialog(
 
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(DesignTokens.panel),
             color = MaterialTheme.colorScheme.surface,
             border = Pal.softCardBorder(MaterialTheme.colorScheme),
             tonalElevation = 6.dp,
@@ -891,7 +904,7 @@ fun LegacyConvertToProjectDialog(
                                         (if (p.hasReminders) " · 有提醒" else "") +
                                         (if (p.taskDone) " · 已完成" else "") +
                                         (if (p.alreadyInProject) " · 已归属项目（将跳过）" else ""),
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.outline,
                                 )
                             }

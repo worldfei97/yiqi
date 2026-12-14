@@ -16,42 +16,54 @@ class Phase1LayoutProtectionTest {
         assertEquals(64, w840.sidebarWidthDp)
         assertTrue(w840.drawerOverlay)
         assertEquals(776, w840.contentWidthDp)
-        assertEquals(440, w840.drawerWidthDp)
-        assertTrue(w840.contentWidthDp >= 776)
+        assertEquals(360, w840.drawerWidthDp)
+        assertTrue(w840.contentWidthDp >= 520)
+
+        val w959 = computeAdaptiveShellLayout(959f, userCollapsedSidebar = false, drawerOpen = true)
+        assertTrue(w959.sidebarCompact)
+        assertEquals(64, w959.sidebarWidthDp)
+        assertTrue(w959.drawerOverlay)
+        assertEquals(895, w959.contentWidthDp)
+        assertEquals(360, w959.drawerWidthDp)
 
         val w960 = computeAdaptiveShellLayout(960f, userCollapsedSidebar = false, drawerOpen = true)
         assertTrue(w960.sidebarCompact)
         assertEquals(64, w960.sidebarWidthDp)
-        assertTrue(w960.drawerOverlay)
-        assertEquals(896, w960.contentWidthDp)
-        assertEquals(440, w960.drawerWidthDp)
-        assertTrue(w960.contentWidthDp >= 776)
+        assertFalse(w960.drawerOverlay)
+        assertEquals(536, w960.contentWidthDp)
+        assertEquals(360, w960.drawerWidthDp)
 
         val w1024 = computeAdaptiveShellLayout(1024f, userCollapsedSidebar = false, drawerOpen = true)
         assertTrue(w1024.sidebarCompact)
         assertEquals(64, w1024.sidebarWidthDp)
-        assertTrue(w1024.drawerOverlay)
-        assertEquals(960, w1024.contentWidthDp)
+        assertFalse(w1024.drawerOverlay)
+        assertEquals(600, w1024.contentWidthDp)
 
         val w1200 = computeAdaptiveShellLayout(1200f, userCollapsedSidebar = false, drawerOpen = true)
-        assertTrue(w1200.drawerOverlay)
-        assertTrue(w1200.contentWidthDp >= 540)
+        assertFalse(w1200.sidebarCompact)
+        assertEquals(200, w1200.sidebarWidthDp)
+        assertFalse(w1200.drawerOverlay)
+        assertEquals(360, w1200.drawerWidthDp)
+        assertEquals(640, w1200.contentWidthDp)
+        assertTrue(w1200.contentWidthDp >= 520)
     }
 
     @Test
-    fun sidebarCompactBreakpointIs1080() {
-        assertTrue(computeAdaptiveShellLayout(1079f, userCollapsedSidebar = false, drawerOpen = false).sidebarCompact)
-        assertEquals(64, computeAdaptiveShellLayout(1079f, userCollapsedSidebar = false, drawerOpen = false).sidebarWidthDp)
-        assertFalse(computeAdaptiveShellLayout(1080f, userCollapsedSidebar = false, drawerOpen = false).sidebarCompact)
-        assertEquals(232, computeAdaptiveShellLayout(1080f, userCollapsedSidebar = false, drawerOpen = false).sidebarWidthDp)
-        assertEquals(64, computeAdaptiveShellLayout(1080f, userCollapsedSidebar = true, drawerOpen = false).sidebarWidthDp)
+    fun sidebarCompactBreakpointIs1200() {
+        assertTrue(computeAdaptiveShellLayout(1199f, userCollapsedSidebar = false, drawerOpen = false).sidebarCompact)
+        assertEquals(64, computeAdaptiveShellLayout(1199f, userCollapsedSidebar = false, drawerOpen = false).sidebarWidthDp)
+        assertFalse(computeAdaptiveShellLayout(1200f, userCollapsedSidebar = false, drawerOpen = false).sidebarCompact)
+        assertEquals(200, computeAdaptiveShellLayout(1200f, userCollapsedSidebar = false, drawerOpen = false).sidebarWidthDp)
+        assertEquals(200, computeAdaptiveShellLayout(1439f, userCollapsedSidebar = false, drawerOpen = false).sidebarWidthDp)
+        assertEquals(220, computeAdaptiveShellLayout(1440f, userCollapsedSidebar = false, drawerOpen = false).sidebarWidthDp)
+        assertEquals(64, computeAdaptiveShellLayout(1200f, userCollapsedSidebar = true, drawerOpen = false).sidebarWidthDp)
     }
 
     @Test
     fun wideWindowsFollowUserCollapsedSidebarPreference() {
-        for (w in listOf(1080f, 1280f, 1440f, 1920f)) {
+        for (w in listOf(1200f, 1280f, 1440f, 1920f)) {
             val expanded = computeAdaptiveShellLayout(w, userCollapsedSidebar = false, drawerOpen = false)
-            assertEquals(232, expanded.sidebarWidthDp)
+            assertEquals(if (w >= 1440f) 220 else 200, expanded.sidebarWidthDp)
             assertFalse(expanded.sidebarCompact)
             val collapsed = computeAdaptiveShellLayout(w, userCollapsedSidebar = true, drawerOpen = false)
             assertEquals(64, collapsed.sidebarWidthDp)
@@ -64,27 +76,28 @@ class Phase1LayoutProtectionTest {
     fun drawerAt1280WithExpandedSidebarNeverSqueezesContent() {
         val layout = computeAdaptiveShellLayout(1280f, userCollapsedSidebar = false, drawerOpen = true)
         assertFalse(layout.sidebarCompact)
-        assertEquals(232, layout.sidebarWidthDp)
-        // 1280 展开侧栏：中屏 380dp 抽屉可安全并排（中栏 668dp >= 540dp）
+        assertEquals(200, layout.sidebarWidthDp)
+        // 1280 展开侧栏（200dp）：中栏 720dp 抽屉 360dp 可安全并排（中栏 >= 520dp）
         assertFalse(layout.drawerOverlay)
-        assertEquals(380, layout.drawerWidthDp)
-        assertEquals(1280 - 232 - 380, layout.contentWidthDp)
-        assertTrue(layout.contentWidthDp >= 540)
+        assertEquals(360, layout.drawerWidthDp)
+        assertEquals(1280 - 200 - 360, layout.contentWidthDp)
+        assertTrue(layout.contentWidthDp >= 520)
     }
 
     @Test
     fun wideWindowsDockDrawerSideBySideWithRoomForContent() {
         val w1440 = computeAdaptiveShellLayout(1440f, userCollapsedSidebar = false, drawerOpen = true)
         assertFalse(w1440.drawerOverlay)
+        assertEquals(220, w1440.sidebarWidthDp)
         assertEquals(420, w1440.drawerWidthDp)
-        assertEquals(1440 - 232 - 420, w1440.contentWidthDp)
-        assertTrue(w1440.contentWidthDp >= 540)
+        assertEquals(1440 - 220 - 420, w1440.contentWidthDp)
+        assertTrue(w1440.contentWidthDp >= 520)
 
         val w1920 = computeAdaptiveShellLayout(1920f, userCollapsedSidebar = false, drawerOpen = true)
         assertFalse(w1920.drawerOverlay)
         assertEquals(420, w1920.drawerWidthDp)
-        assertEquals(1920 - 232 - 420, w1920.contentWidthDp)
-        assertTrue(w1920.contentWidthDp >= 540)
+        assertEquals(1920 - 220 - 420, w1920.contentWidthDp)
+        assertTrue(w1920.contentWidthDp >= 520)
 
         val w1440Collapsed = computeAdaptiveShellLayout(1440f, userCollapsedSidebar = true, drawerOpen = true)
         assertFalse(w1440Collapsed.drawerOverlay)
@@ -92,19 +105,19 @@ class Phase1LayoutProtectionTest {
     }
 
     @Test
-    fun anyLegalWindowWidthKeepsAtLeast540dpContent() {
+    fun anyLegalWindowWidthKeepsAtLeast520dpContent() {
         var w = 840f
         while (w <= 2560f) {
             for (collapsed in listOf(false, true)) {
                 for (drawerOpen in listOf(false, true)) {
                     val layout = computeAdaptiveShellLayout(w, collapsed, drawerOpen)
                     assertTrue(
-                        layout.contentWidthDp >= 540,
+                        layout.contentWidthDp >= 520,
                         "width=$w collapsed=$collapsed drawerOpen=$drawerOpen -> ${layout.contentWidthDp}",
                     )
-                    assertTrue(layout.sidebarWidthDp == 64 || layout.sidebarWidthDp == 232)
+                    assertTrue(layout.sidebarWidthDp == 64 || layout.sidebarWidthDp == 200 || layout.sidebarWidthDp == 220)
                     if (drawerOpen) {
-                        assertTrue(layout.drawerWidthDp in 320..440, "drawer width out of range: $layout")
+                        assertTrue(layout.drawerWidthDp in 320..540, "drawer width out of range: $layout")
                     }
                 }
             }

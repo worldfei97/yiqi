@@ -3,7 +3,6 @@
 package io.github.wufei.yiqi.desktop
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -13,6 +12,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -61,16 +64,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -84,14 +91,18 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
@@ -119,10 +130,13 @@ import kotlinx.coroutines.delay
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.number
 import kotlinx.datetime.toLocalDateTime
+import java.awt.Cursor
 import java.awt.Dimension
 import java.awt.Frame
 import java.awt.Window as AwtWindow
 import javax.swing.SwingUtilities
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.system.exitProcess
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
@@ -150,7 +164,13 @@ fun dateHead(millis: Long): String {
     return "${d.month.number}月${d.day}日 $week"
 }
 
-/** 窗口自适应外壳布局：窄窗自动紧凑侧栏，中栏剩余不足 540dp 时详情抽屉改为覆盖式。 */
+/**
+ * Phase 3.1 / 3.2 窗口自适应外壳布局（四档断点）：
+ * - < 1200dp 自动紧凑侧栏 64dp；1200-1439dp 默认 200dp；>= 1440dp 默认 220dp；
+ * - 详情栏默认 360dp（<1440）/ 420dp（>=1440），可被用户自定义宽度覆盖并钳制在 320..540dp；
+ * - < 960dp 一律覆盖式抽屉；>= 960dp 仅有在中栏仍保留 >= 520dp 时才停靠并排，否则回退为覆盖式；
+ * - 任何合法窗口宽度（>= 840dp）与合法自定义宽度下中栏始终 >= DesignTokens.MAIN_CONTENT_MIN_DOCKED_DP。
+ */
 data class AdaptiveShellLayout(
     val sidebarCompact: Boolean,
     val sidebarWidthDp: Int,
@@ -163,41 +183,54 @@ fun computeAdaptiveShellLayout(
     windowWidthDp: Float,
     userCollapsedSidebar: Boolean,
     drawerOpen: Boolean,
+    sidebarWidthOverrideDp: Float? = null,
+    drawerWidthOverrideDp: Float? = null,
 ): AdaptiveShellLayout {
-    val sidebarCompact = windowWidthDp < 1080f
-    val sidebarWidthDp = if (sidebarCompact || userCollapsedSidebar) 64 else 232
-    val contentWidth = (windowWidthDp - sidebarWidthDp).toInt().coerceAtLeast(0)
+    val sidebarCompact = windowWidthDp < 1200f
+    val collapsed = sidebarCompact || userCollapsedSidebar
+    val sidebarWidthDp = when {
+        collapsed -> DesignTokens.SIDEBAR_COMPACT_DP.toInt()
+        sidebarWidthOverrideDp != null && sidebarWidthOverrideDp.isFinite() ->
+            sidebarWidthOverrideDp.coerceIn(DesignTokens.SIDEBAR_MIN_DP, DesignTokens.SIDEBAR_MAX_DP).toInt()
+        windowWidthDp >= 1440f -> DesignTokens.SIDEBAR_DEFAULT_WIDE_DP.toInt()
+        else -> DesignTokens.SIDEBAR_DEFAULT_MEDIUM_DP.toInt()
+    }
+    val baseContentWidth = (windowWidthDp - sidebarWidthDp).toInt().coerceAtLeast(0)
     if (!drawerOpen) {
         return AdaptiveShellLayout(
             sidebarCompact = sidebarCompact,
             sidebarWidthDp = sidebarWidthDp,
             drawerOverlay = false,
             drawerWidthDp = 0,
-            contentWidthDp = contentWidth,
+            contentWidthDp = baseContentWidth,
         )
     }
-    // 中屏（< 1440）抽屉用 380dp，宽屏用理想 420dp；停靠后中栏至少保留 540dp，
-    // 且 1280 以下窗口（840/960/1024/1200）统一使用覆盖式抽屉
-    val candidateDrawerWidth = if (windowWidthDp < 1440f) 380 else 420
-    val dockedContent = windowWidthDp - sidebarWidthDp - candidateDrawerWidth
-    // 窗口外框包含约 16dp 边框，1280 物理窗口的 Compose 可用宽约 1264dp，故以 1260dp 作为并排下限
-    val canDockSideBySide = dockedContent >= 540f && windowWidthDp >= 1260f
-    if (!canDockSideBySide) {
-        val overlayWidth = minOf(440, (windowWidthDp - 48f).toInt().coerceAtLeast(320))
+    val desiredDrawerWidth = if (drawerWidthOverrideDp != null && drawerWidthOverrideDp.isFinite()) {
+        drawerWidthOverrideDp.coerceIn(DesignTokens.DRAWER_MIN_DP, DesignTokens.DRAWER_MAX_DP)
+    } else if (windowWidthDp >= 1440f) {
+        DesignTokens.DRAWER_DEFAULT_WIDE_DP
+    } else {
+        DesignTokens.DRAWER_DEFAULT_MEDIUM_DP
+    }
+    val remaining = windowWidthDp - sidebarWidthDp - desiredDrawerWidth
+    val canDock = windowWidthDp >= 960f && remaining >= DesignTokens.MAIN_CONTENT_MIN_DOCKED_DP
+    if (!canDock) {
+        val overlayCap = (windowWidthDp - 48f).coerceAtLeast(300f)
+        val overlayWidth = minOf(desiredDrawerWidth, overlayCap).toInt()
         return AdaptiveShellLayout(
             sidebarCompact = sidebarCompact,
             sidebarWidthDp = sidebarWidthDp,
             drawerOverlay = true,
             drawerWidthDp = overlayWidth,
-            contentWidthDp = contentWidth,
+            contentWidthDp = baseContentWidth,
         )
     }
     return AdaptiveShellLayout(
         sidebarCompact = sidebarCompact,
         sidebarWidthDp = sidebarWidthDp,
         drawerOverlay = false,
-        drawerWidthDp = candidateDrawerWidth,
-        contentWidthDp = dockedContent.toInt(),
+        drawerWidthDp = desiredDrawerWidth.toInt(),
+        contentWidthDp = remaining.toInt(),
     )
 }
 
@@ -264,7 +297,7 @@ private fun applyWarmTitleBar(window: ComposeWindow, dark: Boolean) {
         }
         DwmApi.INSTANCE.DwmSetWindowAttribute(hwnd, 20, IntByReference(if (dark) 1 else 0), 4)
         set(35, if (dark) Pal.sidebarDark else Pal.sidebar) // DWMWA_CAPTION_COLOR
-        set(36, if (dark) Color(0xFFEDE7DC) else Color(0xFF2E2A24)) // DWMWA_TEXT_COLOR
+        set(36, if (dark) Pal.textPrimaryDark else Pal.textPrimaryLight) // DWMWA_TEXT_COLOR
         set(34, if (dark) Pal.lineDark else Pal.line) // DWMWA_BORDER_COLOR
     }
 }
@@ -523,7 +556,10 @@ fun MainRoot(
     var pendingTaskSwitch by remember { mutableStateOf<(() -> Unit)?>(null) }
     var taskDrawerDirty by remember { mutableStateOf(false) }
     var pendingExit by remember { mutableStateOf(false) }
-    var sidebarCollapsed by remember { mutableStateOf(DesktopApp.prefSidebarCollapsed()) }
+    // 直接订阅响应式偏好：设置页点击「恢复默认布局」会同步刷新外壳，无需重启或本地镜像状态
+    val sidebarCollapsed = DesktopApp.sidebarCollapsedState.value
+    val sidebarOverrideDp = DesktopApp.sidebarWidthOverrideDp.value
+    val drawerOverrideDp = DesktopApp.drawerWidthOverrideDp.value
     var tasksSecCollapsed by remember { mutableStateOf(DesktopApp.prefSidebarSectionCollapsed("tasks")) }
     var habitsSecCollapsed by remember { mutableStateOf(DesktopApp.prefSidebarSectionCollapsed("habits")) }
     var notesSecCollapsed by remember { mutableStateOf(DesktopApp.prefSidebarSectionCollapsed("notes")) }
@@ -596,9 +632,7 @@ fun MainRoot(
     // Ctrl+1/2/3/4 高频切域：每次重组后重新登记最新闭包，避免捕获过期状态
     SideEffect {
         onRegisterSidebarToggle {
-            val next = !sidebarCollapsed
-            sidebarCollapsed = next
-            DesktopApp.setSidebarCollapsed(next)
+            DesktopApp.setSidebarCollapsed(!sidebarCollapsed)
         }
         onRegisterDomainShortcut { idx ->
             when (idx) {
@@ -645,7 +679,7 @@ fun MainRoot(
             }
             else -> {
                 targetPane = "tasks"
-                targetList = if (key == "week") "today" else key
+                targetList = key
             }
         }
         if (targetPane == pane && targetList == listKey &&
@@ -672,12 +706,24 @@ fun MainRoot(
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
+            val windowWidthDp = maxWidth.value
             val drawerOpen = (editing != null && editing!! > 0) || habitDetail != null
+            var sidebarPreviewDp by remember { mutableStateOf<Float?>(null) }
+            var drawerPreviewDp by remember { mutableStateOf<Float?>(null) }
             val shellLayout = computeAdaptiveShellLayout(
-                windowWidthDp = maxWidth.value,
+                windowWidthDp = windowWidthDp,
                 userCollapsedSidebar = sidebarCollapsed,
                 drawerOpen = drawerOpen,
+                sidebarWidthOverrideDp = sidebarPreviewDp ?: sidebarOverrideDp,
+                drawerWidthOverrideDp = drawerPreviewDp ?: drawerOverrideDp,
             )
+            val sidebarVisuallyCollapsed = sidebarCollapsed || shellLayout.sidebarCompact
+            val expandedSidebar = !sidebarVisuallyCollapsed
+            val sidebarColumnWidthDp = if (expandedSidebar) {
+                (shellLayout.sidebarWidthDp - 6f).coerceAtLeast(DesignTokens.SIDEBAR_COMPACT_DP)
+            } else {
+                shellLayout.sidebarWidthDp.toFloat()
+            }
             var drawerDismissSignal by remember { mutableIntStateOf(0) }
             Box(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxSize()) {
@@ -687,11 +733,10 @@ fun MainRoot(
                 listKey = listKey,
                 habitsFilter = habitsFilter,
                 version = version,
-                collapsed = sidebarCollapsed || shellLayout.sidebarCompact,
+                widthDp = sidebarColumnWidthDp,
+                collapsed = sidebarVisuallyCollapsed,
                 onToggleCollapsed = {
-                    val next = !sidebarCollapsed
-                    sidebarCollapsed = next
-                    DesktopApp.setSidebarCollapsed(next)
+                    DesktopApp.setSidebarCollapsed(!sidebarCollapsed)
                 },
                 tasksCollapsed = tasksSecCollapsed,
                 onToggleTasksCollapsed = {
@@ -748,7 +793,25 @@ fun MainRoot(
                 },
                 onDeleteProject = { p -> deletingProjectTarget = p },
             )
-            Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)))
+            if (expandedSidebar) {
+                ShellResizeHandle(
+                    dark = dark,
+                    modifier = Modifier.width(6.dp).fillMaxHeight(),
+                    onDragByDp = { deltaDp ->
+                        val base = sidebarPreviewDp ?: shellLayout.sidebarWidthDp.toFloat()
+                        sidebarPreviewDp = (base + deltaDp)
+                            .coerceIn(DesignTokens.SIDEBAR_MIN_DP, DesignTokens.SIDEBAR_MAX_DP)
+                    },
+                    onDragEnd = {
+                        sidebarPreviewDp?.let { DesktopApp.setSidebarWidthDp(it) }
+                        sidebarPreviewDp = null
+                    },
+                    onDragCancel = { sidebarPreviewDp = null },
+                    onDoubleClick = { DesktopApp.setSidebarWidthDp(null) },
+                )
+            } else {
+                Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)))
+            }
             Box(
                 Modifier.weight(1f).fillMaxHeight()
                     .padding(end = if (drawerOpen && !shellLayout.drawerOverlay) shellLayout.drawerWidthDp.dp else 0.dp),
@@ -987,6 +1050,30 @@ fun MainRoot(
                     drawerOverlay = shellLayout.drawerOverlay,
                 )
             }
+            // 停靠态详情抽屉左边界可拖动调整宽度（向左拖增大，向右拖缩小，保证中栏 >= 520dp）
+            if (drawerOpen && !shellLayout.drawerOverlay) {
+                val currentDrawerWidth = shellLayout.drawerWidthDp.toFloat().coerceAtLeast(DesignTokens.DRAWER_MIN_DP)
+                val maxDockedDrawer = (windowWidthDp - shellLayout.sidebarWidthDp - DesignTokens.MAIN_CONTENT_MIN_DOCKED_DP)
+                    .coerceIn(DesignTokens.DRAWER_MIN_DP, DesignTokens.DRAWER_MAX_DP)
+                ShellResizeHandle(
+                    dark = dark,
+                    modifier = Modifier.align(Alignment.CenterEnd)
+                        .offset(x = (-(currentDrawerWidth - 3f)).dp)
+                        .width(6.dp)
+                        .fillMaxHeight(),
+                    onDragByDp = { deltaDp ->
+                        val base = drawerPreviewDp ?: shellLayout.drawerWidthDp.toFloat()
+                        drawerPreviewDp = (base - deltaDp)
+                            .coerceIn(DesignTokens.DRAWER_MIN_DP, maxDockedDrawer)
+                    },
+                    onDragEnd = {
+                        drawerPreviewDp?.let { DesktopApp.setDrawerWidthDp(it) }
+                        drawerPreviewDp = null
+                    },
+                    onDragCancel = { drawerPreviewDp = null },
+                    onDoubleClick = { DesktopApp.setDrawerWidthDp(null) },
+                )
+            }
             }
         }
     }
@@ -1041,7 +1128,7 @@ fun MainRoot(
                     pendingTaskSwitch = null
                     taskDrawerDirty = false
                     action()
-                }) { Text("放弃并切换", color = Pal.danger) }
+                }) { Text("放弃并切换", color = Pal.dangerColor(dark)) }
             },
             dismissButton = {
                 TextButton(onClick = { pendingTaskSwitch = null }) { Text("继续编辑") }
@@ -1154,7 +1241,7 @@ fun MainRoot(
                             noteEditorController.discardStaged?.invoke()
                             next()
                         },
-                    ) { Text("放弃", color = Pal.danger, maxLines = 1, softWrap = false) }
+                    ) { Text("放弃", color = Pal.dangerColor(dark), maxLines = 1, softWrap = false) }
                 }
             },
         )
@@ -1193,9 +1280,87 @@ fun MainRoot(
                             changed.forEach { it.discardStaged?.invoke() }
                             DesktopApp.exitAfterCleanup()
                         },
-                    ) { Text("放弃并退出", color = Pal.danger, maxLines = 1, softWrap = false) }
+                    ) { Text("放弃并退出", color = Pal.dangerColor(dark), maxLines = 1, softWrap = false) }
                 }
             },
+        )
+    }
+}
+
+/** 6dp 宽可拖动分隔把手：1dp 视觉分割线 + 悬停高亮 + 双击恢复默认宽度。 */
+@Composable
+private fun ShellResizeHandle(
+    dark: Boolean,
+    modifier: Modifier = Modifier,
+    onDragByDp: (Float) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
+    onDoubleClick: () -> Unit,
+) {
+    val density = LocalDensity.current.density
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    var dragging by remember { mutableStateOf(false) }
+    val dragByState = rememberUpdatedState(onDragByDp)
+    val dragEndState = rememberUpdatedState(onDragEnd)
+    val dragCancelState = rememberUpdatedState(onDragCancel)
+    val doubleClickState = rememberUpdatedState(onDoubleClick)
+    val cursor = remember { PointerIcon(Cursor.getPredefinedCursor(Cursor.E_RESIZE_CURSOR)) }
+    var lastTapAt by remember { mutableStateOf(0L) }
+    Box(
+        modifier = modifier
+            .hoverable(interaction)
+            .pointerHoverIcon(cursor)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var dragStarted = false
+                    var accumulatedX = 0f
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                        val delta = change.positionChange()
+                        if (delta.x != 0f || delta.y != 0f) {
+                            if (!dragStarted) {
+                                accumulatedX += delta.x
+                                if (abs(accumulatedX) > viewConfiguration.touchSlop) {
+                                    dragStarted = true
+                                    dragging = true
+                                }
+                            }
+                            if (dragStarted) {
+                                change.consume()
+                                dragByState.value(delta.x / density)
+                            }
+                        }
+                    }
+                    if (dragStarted) {
+                        dragging = false
+                        dragEndState.value()
+                    } else {
+                        dragCancelState.value()
+                        if (down.uptimeMillis - lastTapAt in
+                            viewConfiguration.doubleTapMinTimeMillis..viewConfiguration.doubleTapTimeoutMillis
+                        ) {
+                            lastTapAt = 0L
+                            doubleClickState.value()
+                        } else {
+                            lastTapAt = down.uptimeMillis
+                        }
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .width(if (hovered || dragging) 2.dp else 1.dp)
+                .fillMaxHeight()
+                .background(
+                    if (hovered || dragging) Pal.selectedTextColor(dark)
+                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                ),
         )
     }
 }
@@ -1207,6 +1372,7 @@ private fun Sidebar(
     listKey: String,
     habitsFilter: Int,
     version: Long,
+    widthDp: Float,
     collapsed: Boolean,
     onToggleCollapsed: () -> Unit,
     tasksCollapsed: Boolean,
@@ -1304,10 +1470,7 @@ private fun Sidebar(
         }
     }
 
-    val sidebarWidth by animateDpAsState(
-        targetValue = if (collapsed) 64.dp else 232.dp,
-        animationSpec = tween(durationMillis = if (Pal.dynamicMotion) 180 else 0),
-    )
+    val sidebarWidth = widthDp.dp
     val syncLabel = when {
         session == null -> "本地模式 · 离线可用"
         autoSyncError != null -> "同步失败 · 点此查看"
@@ -1317,10 +1480,18 @@ private fun Sidebar(
     }
     val dotColor = when {
         session == null -> MaterialTheme.colorScheme.outline
-        autoSyncError != null -> Pal.danger
+        autoSyncError != null -> Pal.dangerColor(dark)
         autoSyncRunning -> MaterialTheme.colorScheme.primary
-        else -> Candy.main(DomainKind.HABIT)
+        else -> Pal.successColor(dark)
     }
+
+    // 「我的项目」列表展开与拖拽排序状态（仍属于待办域，不新增第五业务域）
+    var projectsShowAll by remember { mutableStateOf(false) }
+    var draggingProjectId by remember { mutableStateOf<Long?>(null) }
+    var projectDragOffsetY by remember { mutableFloatStateOf(0f) }
+    val visibleProjects = if (projectsShowAll) activeProjectsSorted else activeProjectsSorted.take(8)
+    val latestVisibleProjects = rememberUpdatedState(visibleProjects)
+    val latestActiveProjects = rememberUpdatedState(activeProjectsSorted)
 
     if (collapsed) {
         Column(
@@ -1366,6 +1537,7 @@ private fun Sidebar(
                 HorizontalDivider(Modifier.width(26.dp).padding(vertical = 2.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                 listOf(
                     Triple("today", "今天", IcToday),
+                    Triple("week", "未来 7 天", Icons.Filled.DateRange),
                     Triple("plan", "计划", IcPlan),
                     Triple("done", "已完成", IcDone),
                 ).forEach { (key, name, icon) ->
@@ -1455,7 +1627,13 @@ private fun Sidebar(
             Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
                 Text("意栖", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                Text("意有所栖，行有所归", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                Text(
+                    "意有所栖，行有所归",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             val mascotInteraction = remember { MutableInteractionSource() }
             val hovering by mascotInteraction.collectIsHoveredAsState()
@@ -1486,7 +1664,7 @@ private fun Sidebar(
             ) {
                 Text("💡", fontSize = 12.sp)
                 Spacer(Modifier.width(6.dp))
-                Text(text, fontSize = 11.sp, color = Candy.ink(DomainKind.IDEA, dark), maxLines = 2)
+                Text(text, fontSize = 12.sp, color = Candy.ink(DomainKind.IDEA, dark), maxLines = 2)
             }
         }
         Spacer(Modifier.height(10.dp))
@@ -1504,7 +1682,7 @@ private fun Sidebar(
             Icon(Icons.Filled.Search, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.width(8.dp))
             Text("全局搜索", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-            Text("Ctrl+K", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline)
+            Text("Ctrl+K", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
         }
         Spacer(Modifier.height(10.dp))
 
@@ -1538,6 +1716,7 @@ private fun Sidebar(
                     // 待办域（无日期待办已合并入顶层「想法」）
                     listOf(
                         Triple("today", "今天", IcToday),
+                        Triple("week", "未来 7 天", Icons.Filled.DateRange),
                         Triple("plan", "计划", IcPlan),
                         Triple("done", "已完成", IcDone),
                     ).forEach { (key, name, icon) ->
@@ -1574,12 +1753,20 @@ private fun Sidebar(
                             .clickable { onToggleProjectsCollapsed() }
                             .padding(start = 12.dp, end = 4.dp, top = 5.dp, bottom = 3.dp),
                     ) {
-                        Text(if (projectsCollapsed) "▸" else "▾", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                        Text(if (projectsCollapsed) "▸" else "▾", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                         Spacer(Modifier.width(5.dp))
                         Text("我的项目", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                        DesktopTooltip("查看全部项目") {
+                            Text(
+                                "${activeProjectsSorted.size}",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { onSelect("projects") }.padding(horizontal = 4.dp, vertical = 2.dp),
+                            )
+                        }
                         DesktopTooltip("新建项目") {
                             IconButton(onClick = onCreateProject, modifier = Modifier.size(24.dp)) {
-                                Icon(Icons.Filled.Add, "新建项目", Modifier.size(14.dp), tint = Candy.main(DomainKind.TASK))
+                                Icon(Icons.Filled.Add, "新建项目", Modifier.size(14.dp), tint = Candy.iconTint(DomainKind.TASK, dark))
                             }
                         }
                     }
@@ -1589,91 +1776,155 @@ private fun Sidebar(
                         exit = shrinkVertically(tween(sectionAnimDuration)) + fadeOut(tween(sectionAnimDuration)),
                     ) {
                         Column {
-                            activeProjectsSorted.take(8).forEach { p ->
-                                val active = pane == "projects" && selectedProjectId == p._id
-                                val pInteraction = remember(p._id) { MutableInteractionSource() }
-                                val pHovered by pInteraction.collectIsHoveredAsState()
-                                var pMenuOpen by remember(p._id) { mutableStateOf(false) }
-                                var pMenuOffset by remember(p._id) { mutableStateOf(DpOffset(120.dp, 0.dp)) }
-                                Box(Modifier.fillMaxWidth()) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(
-                                                when {
-                                                    active -> Candy.soft(DomainKind.TASK, dark)
-                                                    pHovered -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
-                                                    else -> Color.Transparent
-                                                }
-                                            )
-                                            .hoverable(pInteraction)
-                                            .pointerInput(p._id) {
-                                                awaitPointerEventScope {
-                                                    while (true) {
-                                                        val ev = awaitPointerEvent()
-                                                        if (ev.type == PointerEventType.Press && ev.buttons.isSecondaryPressed) {
-                                                            val pos = ev.changes.firstOrNull()?.position
-                                                            if (pos != null) pMenuOffset = with(density) { DpOffset(pos.x.toDp(), pos.y.toDp() - 32.dp) }
-                                                            pMenuOpen = true
+                            val projectRowHeightPx = with(density) { 34.dp.toPx() }
+                            visibleProjects.forEach { p ->
+                                key(p._id) {
+                                    val active = pane == "projects" && selectedProjectId == p._id
+                                    val pInteraction = remember(p._id) { MutableInteractionSource() }
+                                    val pHovered by pInteraction.collectIsHoveredAsState()
+                                    val pDragging = draggingProjectId == p._id
+                                    var pMenuOpen by remember(p._id) { mutableStateOf(false) }
+                                    var pMenuOffset by remember(p._id) { mutableStateOf(DpOffset(120.dp, 0.dp)) }
+                                    Box(Modifier.fillMaxWidth()) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.fillMaxWidth()
+                                                .offset { IntOffset(0, if (pDragging) projectDragOffsetY.roundToInt() else 0) }
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(
+                                                    when {
+                                                        active -> Pal.selectedBgColor(dark)
+                                                        pHovered || pDragging -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+                                                        else -> Color.Transparent
+                                                    }
+                                                )
+                                                .hoverable(pInteraction)
+                                                .pointerInput(p._id) {
+                                                    awaitPointerEventScope {
+                                                        while (true) {
+                                                            val ev = awaitPointerEvent()
+                                                            if (ev.type == PointerEventType.Press && ev.buttons.isSecondaryPressed) {
+                                                                val pos = ev.changes.firstOrNull()?.position
+                                                                if (pos != null) pMenuOffset = with(density) { DpOffset(pos.x.toDp(), pos.y.toDp() - 32.dp) }
+                                                                pMenuOpen = true
+                                                            }
                                                         }
                                                     }
                                                 }
+                                                .pointerInput(p._id) {
+                                                    detectDragGesturesAfterLongPress(
+                                                        onDragStart = {
+                                                            draggingProjectId = p._id
+                                                            projectDragOffsetY = 0f
+                                                        },
+                                                        onDrag = { change, dragAmount ->
+                                                            change.consume()
+                                                            projectDragOffsetY += dragAmount.y
+                                                        },
+                                                        onDragEnd = {
+                                                            val currentVisible = latestVisibleProjects.value
+                                                            val currentActive = latestActiveProjects.value
+                                                            val from = currentVisible.indexOfFirst { it._id == p._id }
+                                                            if (from >= 0 && projectRowHeightPx > 0f) {
+                                                                val delta = (projectDragOffsetY / projectRowHeightPx).roundToInt()
+                                                                val pinned = currentVisible[from].pin != 0L
+                                                                val bucket = currentVisible.indices.filter { (currentVisible[it].pin != 0L) == pinned }
+                                                                val target = (from + delta).coerceIn(bucket.first(), bucket.last())
+                                                                if (target != from) {
+                                                                    val reordered = currentVisible.toMutableList().apply {
+                                                                        add(target, removeAt(from))
+                                                                    }
+                                                                    val remainder = currentActive.filterNot { item ->
+                                                                        reordered.any { it._id == item._id }
+                                                                    }
+                                                                    val fullOrder = reordered + remainder
+                                                                    ProjectActions.reorderProjects(
+                                                                        db,
+                                                                        fullOrder.map { it._id },
+                                                                        System.currentTimeMillis(),
+                                                                    )
+                                                                    DesktopApp.bump()
+                                                                }
+                                                            }
+                                                            draggingProjectId = null
+                                                            projectDragOffsetY = 0f
+                                                        },
+                                                        onDragCancel = {
+                                                            draggingProjectId = null
+                                                            projectDragOffsetY = 0f
+                                                        },
+                                                    )
+                                                }
+                                                .clickable { onSelectProject(p._id) }
+                                                .padding(start = 22.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                        ) {
+                                            Box(Modifier.size(7.dp).clip(CircleShape).background(projectTint(p, dark)))
+                                            Spacer(Modifier.width(7.dp))
+                                            Text(
+                                                p.title,
+                                                fontSize = 13.sp,
+                                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (active) Pal.selectedTextColor(dark) else MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            if (p.pin != 0L) {
+                                                Icon(IcPushPin, "置顶", Modifier.size(12.dp), tint = MaterialTheme.colorScheme.outline)
+                                                Spacer(Modifier.width(3.dp))
                                             }
-                                            .clickable { onSelectProject(p._id) }
-                                            .padding(start = 22.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                                    ) {
-                                        Box(Modifier.size(7.dp).clip(CircleShape).background(projectTint(p, dark)))
-                                        Spacer(Modifier.width(7.dp))
-                                        Text(
-                                            p.title,
-                                            fontSize = 13.sp,
-                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = if (active) Candy.ink(DomainKind.TASK, dark) else MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        if (p.pin != 0L) {
-                                            Icon(IcPushPin, "置顶", Modifier.size(12.dp), tint = MaterialTheme.colorScheme.outline)
-                                            Spacer(Modifier.width(3.dp))
-                                        }
-                                        Text(
-                                            "${openTaskCountByProject[p._id] ?: 0}",
-                                            fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.outline,
-                                        )
-                                        if (pHovered || pMenuOpen) {
-                                            IconButton(onClick = { pMenuOffset = DpOffset(160.dp, 0.dp); pMenuOpen = true }, modifier = Modifier.size(20.dp)) {
-                                                Icon(Icons.Filled.MoreVert, "项目菜单", Modifier.size(13.dp), tint = MaterialTheme.colorScheme.outline)
+                                            Text(
+                                                "${openTaskCountByProject[p._id] ?: 0}",
+                                                fontSize = 12.sp,
+                                                color = MaterialTheme.colorScheme.outline,
+                                            )
+                                            if (pHovered || pMenuOpen) {
+                                                IconButton(onClick = { pMenuOffset = DpOffset(160.dp, 0.dp); pMenuOpen = true }, modifier = Modifier.size(20.dp)) {
+                                                    Icon(Icons.Filled.MoreVert, "项目菜单", Modifier.size(13.dp), tint = MaterialTheme.colorScheme.outline)
+                                                }
                                             }
                                         }
-                                    }
-                                    DesktopContextMenu(expanded = pMenuOpen, offset = pMenuOffset, onDismissRequest = { pMenuOpen = false }) {
-                                        DesktopMenuItem(
-                                            label = if (p.pin == 0L) "置顶" else "取消置顶",
-                                            icon = IcPushPin,
-                                            onClick = {
+                                        DesktopContextMenu(expanded = pMenuOpen, offset = pMenuOffset, onDismissRequest = { pMenuOpen = false }) {
+                                            DesktopMenuItem(
+                                                label = if (p.pin == 0L) "置顶" else "取消置顶",
+                                                icon = IcPushPin,
+                                                onClick = {
+                                                    pMenuOpen = false
+                                                    ProjectActions.setProjectPin(db, p._id, if (p.pin == 0L) 1L else 0L, System.currentTimeMillis())
+                                                    DesktopApp.bump()
+                                                },
+                                            )
+                                            DesktopMenuItem("上移", Icons.Filled.KeyboardArrowUp, onClick = {
                                                 pMenuOpen = false
-                                                ProjectActions.setProjectPin(db, p._id, if (p.pin == 0L) 1L else 0L, System.currentTimeMillis())
+                                                ProjectActions.moveProject(db, p._id, true, System.currentTimeMillis())
                                                 DesktopApp.bump()
-                                            },
-                                        )
-                                        DesktopMenuItem("上移", Icons.Filled.KeyboardArrowUp, onClick = {
-                                            pMenuOpen = false
-                                            ProjectActions.moveProject(db, p._id, true, System.currentTimeMillis())
-                                            DesktopApp.bump()
-                                        })
-                                        DesktopMenuItem("下移", Icons.Filled.KeyboardArrowDown, onClick = {
-                                            pMenuOpen = false
-                                            ProjectActions.moveProject(db, p._id, false, System.currentTimeMillis())
-                                            DesktopApp.bump()
-                                        })
-                                        DesktopMenuItem("编辑项目", Icons.Filled.Edit, onClick = { pMenuOpen = false; onEditProject(p) })
-                                        DesktopMenuItem("归档项目", IcDone, onClick = { pMenuOpen = false; onArchiveProject(p) })
-                                        DesktopMenuDivider()
-                                        DesktopMenuItem("删除项目", Icons.Filled.Delete, color = Pal.danger, onClick = { pMenuOpen = false; onDeleteProject(p) })
+                                            })
+                                            DesktopMenuItem("下移", Icons.Filled.KeyboardArrowDown, onClick = {
+                                                pMenuOpen = false
+                                                ProjectActions.moveProject(db, p._id, false, System.currentTimeMillis())
+                                                DesktopApp.bump()
+                                            })
+                                            DesktopMenuItem("编辑项目", Icons.Filled.Edit, onClick = { pMenuOpen = false; onEditProject(p) })
+                                            DesktopMenuItem("归档项目", IcDone, onClick = { pMenuOpen = false; onArchiveProject(p) })
+                                            DesktopMenuDivider()
+                                            DesktopMenuItem("删除项目", Icons.Filled.Delete, color = Pal.dangerColor(dark), onClick = { pMenuOpen = false; onDeleteProject(p) })
+                                        }
                                     }
+                                }
+                            }
+                            if (activeProjectsSorted.size > 8) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { projectsShowAll = !projectsShowAll }
+                                        .padding(start = 22.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                                ) {
+                                    Text(
+                                        if (projectsShowAll) "收起" else "展开全部 (${activeProjectsSorted.size})",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
                                 }
                             }
                             Row(
@@ -1684,8 +1935,8 @@ private fun Sidebar(
                                     .padding(start = 22.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
                             ) {
                                 Text(
-                                    if (activeProjectsSorted.size > 8) "查看全部项目 (${activeProjectsSorted.size})" else "查看全部项目",
-                                    fontSize = 11.5.sp, color = Candy.ink(DomainKind.TASK, dark).copy(alpha = 0.85f),
+                                    "查看全部项目",
+                                    fontSize = 12.sp, color = Candy.ink(DomainKind.TASK, dark),
                                 )
                             }
                             Row(
@@ -1695,9 +1946,9 @@ private fun Sidebar(
                                     .clickable { onCreateProject() }
                                     .padding(start = 22.dp, end = 8.dp, top = 4.dp, bottom = 5.dp),
                             ) {
-                                Icon(Icons.Filled.Add, null, Modifier.size(12.dp), tint = Candy.main(DomainKind.TASK))
+                                Icon(Icons.Filled.Add, null, Modifier.size(12.dp), tint = Candy.iconTint(DomainKind.TASK, dark))
                                 Spacer(Modifier.width(5.dp))
-                                Text("新建项目", fontSize = 11.5.sp, color = Candy.ink(DomainKind.TASK, dark).copy(alpha = 0.85f))
+                                Text("新建项目", fontSize = 12.sp, color = Candy.ink(DomainKind.TASK, dark))
                             }
                         }
                     }
@@ -1788,7 +2039,7 @@ private fun Sidebar(
                             .clip(RoundedCornerShape(12.dp))
                             .background(
                                 when {
-                                    active -> Candy.soft(DomainKind.NOTE, dark)
+                                    active -> Pal.selectedBgColor(dark)
                                     hovered -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
                                     else -> Color.Transparent
                                 }
@@ -1821,7 +2072,7 @@ private fun Sidebar(
                             l.name,
                             fontSize = 14.sp,
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (active) Candy.ink(DomainKind.NOTE, dark) else MaterialTheme.colorScheme.onSurface,
+                            color = if (active) Pal.selectedTextColor(dark) else MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
@@ -1862,7 +2113,7 @@ private fun Sidebar(
                         DesktopMenuItem(label = "样式（颜色与图标）", icon = listIcon(l.icon), onClick = { menuOpen = false; onStyleList(l) })
                         DesktopMenuItem(label = "重命名", icon = Icons.Filled.Edit, onClick = { menuOpen = false; onRenameList(l) })
                         DesktopMenuDivider()
-                        DesktopMenuItem(label = "删除清单", icon = Icons.Filled.Delete, color = Pal.danger, onClick = { menuOpen = false; onDeleteList(l) })
+                        DesktopMenuItem(label = "删除清单", icon = Icons.Filled.Delete, color = Pal.dangerColor(dark), onClick = { menuOpen = false; onDeleteList(l) })
                     }
                 }
             }
@@ -1873,9 +2124,9 @@ private fun Sidebar(
                     .clickable(onClick = onNewList)
                     .padding(start = 10.dp, top = 5.dp, bottom = 5.dp),
             ) {
-                Icon(Icons.Filled.Add, null, Modifier.size(13.dp), tint = Candy.main(DomainKind.NOTE))
+                Icon(Icons.Filled.Add, null, Modifier.size(13.dp), tint = Candy.iconTint(DomainKind.NOTE, dark))
                 Spacer(Modifier.width(7.dp))
-                Text("新建记事清单", fontSize = 11.5.sp, color = Candy.ink(DomainKind.NOTE, dark).copy(alpha = 0.85f))
+                Text("新建记事清单", fontSize = 12.sp, color = Candy.ink(DomainKind.NOTE, dark))
             }
                 }
             }
@@ -1919,16 +2170,17 @@ private fun Sidebar(
             }
             Spacer(Modifier.width(7.dp))
             Column(Modifier.weight(1f)) {
-                Text(syncLabel, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+                Text(syncLabel, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
                     when {
                         session == null -> "登录后手机与电脑自动同步"
                         autoSyncError != null -> autoSyncError
                         else -> "yiqi-sync"
                     },
-                    fontSize = 9.5.sp,
-                    color = if (autoSyncError != null) Pal.danger else MaterialTheme.colorScheme.outline,
+                    fontSize = 12.sp,
+                    color = if (autoSyncError != null) Pal.dangerColor(dark) else MaterialTheme.colorScheme.outline,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Box(
@@ -1963,7 +2215,7 @@ private fun SidebarSectionLabel(
         Spacer(Modifier.width(6.dp))
         Text(
             text,
-            fontSize = 10.5.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             color = if (dark) Candy.ink(kind, true) else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.weight(1f),
@@ -1971,9 +2223,9 @@ private fun SidebarSectionLabel(
         if (collapsed && summaryCount > 0) {
             Text(
                 summaryCount.toString(),
-                fontSize = 10.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = Candy.ink(kind, dark).copy(alpha = 0.78f),
+                color = Candy.ink(kind, dark),
                 modifier = Modifier.padding(end = 4.dp),
             )
         }
@@ -2014,7 +2266,7 @@ private fun SidebarRailItem(
                 .clip(RoundedCornerShape(12.dp))
                 .background(
                     when {
-                        active -> Candy.soft(kind, dark)
+                        active -> Pal.selectedBgColor(dark)
                         hovered -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.75f)
                         else -> Color.Transparent
                     },
@@ -2027,22 +2279,22 @@ private fun SidebarRailItem(
                 icon,
                 label,
                 modifier = Modifier.size(18.dp),
-                tint = iconTintOverride ?: if (active) Candy.ink(kind, dark) else Candy.main(kind),
+                tint = iconTintOverride ?: if (active) Pal.selectedTextColor(dark) else Candy.iconTint(kind, dark),
             )
             if (count != null && count > 0) {
                 Box(
                     Modifier.align(Alignment.TopEnd)
                         .padding(3.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(Candy.main(kind))
+                        .background(Candy.badgeBg(kind, dark))
                         .padding(horizontal = 4.dp, vertical = 0.5.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         if (count > 99) "99" else count.toString(),
-                        fontSize = 8.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White,
+                        color = Candy.badgeInk(kind, dark),
                     )
                 }
             }
@@ -2068,7 +2320,7 @@ private fun SidebarItem(
             .clip(RoundedCornerShape(12.dp))
             .background(
                 when {
-                    active -> Candy.soft(kind, dark)
+                    active -> Pal.selectedBgColor(dark)
                     hovered -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
                     else -> Color.Transparent
                 }
@@ -2080,13 +2332,13 @@ private fun SidebarItem(
         Box(
             Modifier.size(24.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .background(if (active) Candy.main(kind).copy(alpha = 0.22f) else Candy.soft(kind, dark)),
+                .background(if (active) Pal.selectedBgColor(dark) else Candy.soft(kind, dark)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 icon, null,
                 modifier = Modifier.size(15.dp),
-                tint = if (active) Candy.ink(kind, dark) else Candy.main(kind),
+                tint = if (active) Pal.selectedTextColor(dark) else Candy.iconTint(kind, dark),
             )
         }
         Spacer(Modifier.width(9.dp))
@@ -2094,7 +2346,7 @@ private fun SidebarItem(
             label,
             fontSize = 13.5.sp,
             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (active) Candy.ink(kind, dark) else MaterialTheme.colorScheme.onSurface,
+            color = if (active) Pal.selectedTextColor(dark) else MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -2103,12 +2355,12 @@ private fun SidebarItem(
         if (count != null && count > 0) {
             Box(
                 Modifier.clip(RoundedCornerShape(Pal.radiusCapsule))
-                    .background(if (active) Candy.main(kind).copy(alpha = 0.20f) else Candy.soft(kind, dark))
+                    .background(Candy.soft(kind, dark))
                     .padding(horizontal = 7.dp, vertical = 1.dp),
             ) {
                 Text(
                     count.toString(),
-                    fontSize = 10.5.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Candy.ink(kind, dark),
                 )
