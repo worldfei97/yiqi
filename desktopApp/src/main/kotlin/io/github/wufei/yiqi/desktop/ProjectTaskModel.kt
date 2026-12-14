@@ -3,6 +3,7 @@
 package io.github.wufei.yiqi.desktop
 
 import io.github.wufei.yiqi.core.TaskGrouper
+import io.github.wufei.yiqi.core.TaskTime
 import io.github.wufei.yiqi.db.Subs
 import io.github.wufei.yiqi.db.Tasks
 import kotlinx.datetime.TimeZone
@@ -33,6 +34,7 @@ data class ProjectTaskItem(
     val totalSubs: Int,
     val progress: Float,
     val overdue: Boolean,
+    val timeStatus: TaskTime.TaskTimeStatus,
     val allSubsDone: Boolean,
     val quadrant: TaskGrouper.PlanQuadrant,
 )
@@ -64,11 +66,8 @@ data class SubtaskQuadrantBucket(
  */
 object ProjectTaskModel {
 
-    private fun dayBounds(zone: TimeZone, nowMillis: Long): Pair<Long, Long> {
-        val todayStart = Instant.fromEpochMilliseconds(nowMillis).toLocalDateTime(zone).date
-            .atStartOfDayIn(zone).toEpochMilliseconds()
-        return todayStart to (todayStart + 86_400_000L)
-    }
+    private fun dayBounds(zone: TimeZone, nowMillis: Long): Pair<Long, Long> =
+        TaskTime.dayBounds(zone, nowMillis)
 
     private fun normalizedPriorityValue(p: Long): Long = when (p) {
         3L -> 3L
@@ -167,7 +166,6 @@ object ProjectTaskModel {
         zone: TimeZone,
         nowMillis: Long,
     ): List<ProjectTaskItem> {
-        val (todayStart, _) = dayBounds(zone, nowMillis)
         val subsByTask = subs
             .asSequence()
             .filter { it.deleted == 0L }
@@ -184,8 +182,8 @@ object ProjectTaskModel {
                 val totalSubs = taskSubs.size
                 val doneSubs = taskSubs.count { it.done != 0L }
                 val progress = if (task.done != 0L) 1f else doneSubs.toFloat() / totalSubs
-                val deadline = task.end?.takeIf { it > 0L } ?: task.due
-                val overdue = task.done == 0L && deadline != null && deadline > 0L && deadline < todayStart
+                val timeStatus = TaskTime.classify(task.done != 0L, task.due, task.end, zone, nowMillis)
+                val overdue = TaskTime.isCrossDayOverdue(task.done != 0L, task.due, task.end, zone, nowMillis)
                 ProjectTaskItem(
                     task = task,
                     subs = taskSubs,
@@ -194,6 +192,7 @@ object ProjectTaskModel {
                     totalSubs = totalSubs,
                     progress = progress,
                     overdue = overdue,
+                    timeStatus = timeStatus,
                     allSubsDone = totalSubs > 0 && doneSubs == totalSubs,
                     quadrant = TaskGrouper.quadrantOf(task.priority),
                 )
@@ -298,13 +297,10 @@ object ProjectTaskModel {
  */
 object DesktopTaskFilters {
 
-    private fun dayBounds(zone: TimeZone, nowMillis: Long): Pair<Long, Long> {
-        val todayStart = Instant.fromEpochMilliseconds(nowMillis).toLocalDateTime(zone).date
-            .atStartOfDayIn(zone).toEpochMilliseconds()
-        return todayStart to (todayStart + 86_400_000L)
-    }
+    private fun dayBounds(zone: TimeZone, nowMillis: Long): Pair<Long, Long> =
+        TaskTime.dayBounds(zone, nowMillis)
 
-    private fun deadline(t: Tasks): Long = t.end?.takeIf { it > 0L } ?: t.due ?: 0L
+    private fun deadline(t: Tasks): Long = TaskTime.deadlineOf(t.due, t.end) ?: 0L
 
     fun todayGroupsWithCompleted(
         tasks: List<Tasks>,

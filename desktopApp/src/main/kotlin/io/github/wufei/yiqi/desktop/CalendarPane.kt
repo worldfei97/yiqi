@@ -68,7 +68,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import io.github.wufei.yiqi.core.Reminds
+import io.github.wufei.yiqi.core.TaskReschedule
+import io.github.wufei.yiqi.core.TaskTime
 import io.github.wufei.yiqi.core.TimelineDragMath
 import io.github.wufei.yiqi.db.Tasks
 import kotlinx.datetime.DatePeriod
@@ -99,25 +100,31 @@ fun CalendarPane(dark: Boolean, version: Long, onEdit: (Long, Long?) -> Unit) {
         selected.minus(DatePeriod(days = selected.dayOfWeek.ordinal))
     }
 
-    fun commitTimelineReschedule(task: Tasks, day: LocalDate, newStartMin: Int, newEndMin: Int?) {
+    fun commitTimelineReschedule(
+        task: Tasks,
+        day: LocalDate,
+        newStartMin: Int,
+        newEndMin: Int?,
+        preserveDuration: Boolean,
+    ) {
         val clampedStart = newStartMin.coerceIn(0, TimelineDragMath.MAX_START_MINUTE)
         val newDue = day.atTime(clampedStart / 60, clampedStart % 60).toInstant(desktopZone).toEpochMilliseconds()
-        val newEnd = newEndMin?.let { endMin ->
-            val clampedEnd = endMin.coerceIn(clampedStart + TimelineDragMath.STEP_MINUTES, TimelineDragMath.DAY_MINUTES)
-            if (clampedEnd >= TimelineDragMath.DAY_MINUTES) {
-                day.plus(DatePeriod(days = 1)).atStartOfDayIn(desktopZone).toEpochMilliseconds()
-            } else {
-                day.atTime(clampedEnd / 60, clampedEnd % 60).toInstant(desktopZone).toEpochMilliseconds()
+        val newEnd = if (preserveDuration) {
+            // 整体平移：跨天任务优先保留原始持续时长（oldEnd - oldDue），不被当天 24:00 钳制压短
+            TaskTime.shiftStartKeepingDuration(task.due, task.end, newDue).end
+        } else {
+            newEndMin?.let { endMin ->
+                val clampedEnd = endMin.coerceIn(clampedStart + TimelineDragMath.STEP_MINUTES, TimelineDragMath.DAY_MINUTES)
+                if (clampedEnd >= TimelineDragMath.DAY_MINUTES) {
+                    day.plus(DatePeriod(days = 1)).atStartOfDayIn(desktopZone).toEpochMilliseconds()
+                } else {
+                    day.atTime(clampedEnd / 60, clampedEnd % 60).toInstant(desktopZone).toEpochMilliseconds()
+                }
             }
         }
         if (newDue == task.due && newEnd == task.end) return
         val now = System.currentTimeMillis()
-        db.yiqi.transaction {
-            db.yiqi.tasksQueries.setTaskDue(newDue, newEnd, now, task._id)
-            if (Reminds.load(db, task._id).isEmpty()) {
-                Reminds.replace(db, task._id, listOf(0))
-            }
-        }
+        TaskReschedule.rescheduleTaskRange(db, task._id, newDue, newEnd, now)
         DesktopApp.bump()
     }
 
@@ -172,7 +179,7 @@ fun CalendarPane(dark: Boolean, version: Long, onEdit: (Long, Long?) -> Unit) {
             }) { Text("›") }
             TextButton(onClick = { selected = today }) { Text("今天", maxLines = 1, softWrap = false) }
             TextButton(onClick = {
-                onEdit(-1L, selected.atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds())
+                onEdit(-1L, TaskTime.defaultDateDueMillis(selected, desktopZone))
             }) {
                 Icon(Icons.Filled.Add, null, Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
@@ -353,10 +360,25 @@ private fun MonthSplitView(
                                     modifier = Modifier.weight(1f),
                                 )
                                 Spacer(Modifier.width(8.dp))
+                                val nowMs = System.currentTimeMillis()
+                                val todayDate = remember(nowMs / 60_000L) { local(nowMs).date }
+                                val badge = formatTaskTimeBadge(
+                                    TaskTime.classify(done, t.due, t.end, desktopZone, nowMs),
+                                    t.due,
+                                    t.end,
+                                    todayDate,
+                                    desktopZone,
+                                )
                                 Text(
-                                    timeOf(t.due!!),
+                                    badge.text,
                                     fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.outline,
+                                    color = when (badge.tone) {
+                                        TaskTimeBadgeTone.DANGER -> Pal.danger
+                                        TaskTimeBadgeTone.WARNING -> Pal.priorityMid
+                                        TaskTimeBadgeTone.ACCENT -> Pal.accent
+                                        TaskTimeBadgeTone.NORMAL, TaskTimeBadgeTone.MUTED -> MaterialTheme.colorScheme.outline
+                                    },
+                                    maxLines = 1,
                                     modifier = Modifier.padding(top = 2.dp),
                                 )
                             }
@@ -515,7 +537,7 @@ private fun WeekTimelineView(
     tasks: List<Tasks>,
     onSelectDay: (LocalDate) -> Unit,
     onEdit: (Long) -> Unit,
-    onReschedule: (Tasks, LocalDate, Int, Int?) -> Unit,
+    onReschedule: (Tasks, LocalDate, Int, Int?, Boolean) -> Unit,
     onCreateAt: (LocalDate, Int) -> Unit,
 ) {
     val days = remember(weekStart) { (0..6).map { weekStart.plus(DatePeriod(days = it)) } }
@@ -575,7 +597,7 @@ private fun DayTimelineView(
     day: LocalDate,
     tasks: List<Tasks>,
     onEdit: (Long) -> Unit,
-    onReschedule: (Tasks, LocalDate, Int, Int?) -> Unit,
+    onReschedule: (Tasks, LocalDate, Int, Int?, Boolean) -> Unit,
     onCreateAt: (LocalDate, Int) -> Unit,
 ) {
     Surface(
@@ -612,7 +634,7 @@ private fun TimelineGrid(
     groupOverlaps: Boolean = false,
     onOpenGroup: (LocalDate) -> Unit = {},
     onEdit: (Long) -> Unit,
-    onReschedule: (Tasks, LocalDate, Int, Int?) -> Unit,
+    onReschedule: (Tasks, LocalDate, Int, Int?, Boolean) -> Unit,
     onCreateAt: (LocalDate, Int) -> Unit,
 ) {
     val scroll = rememberScrollState()
@@ -719,7 +741,7 @@ private fun TimelineCard(
     singleDay: Boolean,
     onOpenGroup: () -> Unit = {},
     onEdit: (Long) -> Unit,
-    onReschedule: (Tasks, LocalDate, Int, Int?) -> Unit,
+    onReschedule: (Tasks, LocalDate, Int, Int?, Boolean) -> Unit,
 ) {
     val task = block.task
     val scheme = MaterialTheme.colorScheme
@@ -758,6 +780,10 @@ private fun TimelineCard(
 
     val timeLabel = TimelineDragMath.formatMinutes(previewRange.startMinute) +
         (previewRange.endMinute?.let { " – ${TimelineDragMath.formatMinutes(it)}" } ?: "")
+    val nowMs = System.currentTimeMillis()
+    val todayDate = remember(nowMs / 60_000L) { local(nowMs).date }
+    val timeStatus = TaskTime.classify(task.done != 0L, task.due, task.end, desktopZone, nowMs)
+    val timeBadge = formatTaskTimeBadge(timeStatus, task.due, task.end, todayDate, desktopZone)
 
     val moveCursor = remember { PointerIcon(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)) }
     val resizeCursor = remember { PointerIcon(Cursor.getPredefinedCursor(Cursor.N_RESIZE_CURSOR)) }
@@ -791,7 +817,7 @@ private fun TimelineCard(
                                 dragMode = 0
                                 dragDeltaPx = 0f
                                 if (result.startMinute != block.start || result.endMinute != block.actualEnd) {
-                                    onReschedule(task, day, result.startMinute, result.endMinute)
+                                    onReschedule(task, day, result.startMinute, result.endMinute, true)
                                 }
                             },
                             onVerticalDrag = { change, dragAmount ->
@@ -837,12 +863,44 @@ private fun TimelineCard(
                 maxLines = if (large || isDragging) 1 else 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            val statusTag = when (timeStatus) {
+                TaskTime.TaskTimeStatus.OVERDUE_PAST_DAY -> "逾期"
+                TaskTime.TaskTimeStatus.TODAY_PAST -> "已过"
+                TaskTime.TaskTimeStatus.IN_PROGRESS -> "进行中"
+                else -> null
+            }
             if (large || isDragging) {
                 Text(
-                    if (block.groupCount > 1) "点击查看当天全部" else timeLabel,
+                    if (block.groupCount > 1) {
+                        "点击查看当天全部"
+                    } else if (isDragging) {
+                        timeLabel
+                    } else {
+                        timeBadge.text
+                    },
                     fontSize = if (isDragging) 11.sp else 10.5.sp,
-                    fontWeight = if (isDragging) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (isDragging) scheme.primary else scheme.onSurfaceVariant,
+                    fontWeight = if (isDragging || statusTag != null) FontWeight.SemiBold else FontWeight.Normal,
+                    color = when {
+                        isDragging -> scheme.primary
+                        timeBadge.tone == TaskTimeBadgeTone.DANGER -> Pal.danger
+                        timeBadge.tone == TaskTimeBadgeTone.WARNING -> Pal.priorityMid
+                        timeBadge.tone == TaskTimeBadgeTone.ACCENT -> scheme.primary
+                        else -> scheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            } else if (block.groupCount <= 1 && !isDragging && statusTag != null) {
+                Text(
+                    timeBadge.text,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = when (timeBadge.tone) {
+                        TaskTimeBadgeTone.DANGER -> Pal.danger
+                        TaskTimeBadgeTone.WARNING -> Pal.priorityMid
+                        TaskTimeBadgeTone.ACCENT -> scheme.primary
+                        else -> scheme.onSurfaceVariant
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -878,7 +936,7 @@ private fun TimelineCard(
                                 dragMode = 0
                                 dragDeltaPx = 0f
                                 if (result.endMinute != block.actualEnd) {
-                                    onReschedule(task, day, result.startMinute, result.endMinute)
+                                    onReschedule(task, day, result.startMinute, result.endMinute, false)
                                 }
                             },
                             onVerticalDrag = { change, dragAmount ->

@@ -437,6 +437,10 @@ fun MainRoot(
     var editing by remember { mutableStateOf<Long?>(null) }
     var prefillDue by remember { mutableStateOf<Long?>(null) }
     var prefillPriority by remember { mutableStateOf<Long?>(null) }
+    var prefillTitle by remember { mutableStateOf<String?>(null) }
+    var prefillEnd by remember { mutableStateOf<Long?>(null) }
+    var editorOnSaved by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var editorOnCancel by remember { mutableStateOf<(() -> Unit)?>(null) }
     var convertingIdea by remember { mutableStateOf<Ideas?>(null) }
     var conversionAllowDrop by remember { mutableStateOf(false) }
     var habitEditing by remember { mutableStateOf<Long?>(null) } // -1 = 新建
@@ -484,12 +488,25 @@ fun MainRoot(
     }
 
     // 抽屉里改到一半时切到另一条待办，先确认，避免静默丢弃修改
-    fun openTaskEditor(id: Long, prefillDueMs: Long? = null, priority: Long? = null, focusSub: Boolean = false) {
+    fun openTaskEditor(
+        id: Long,
+        prefillDueMs: Long? = null,
+        priority: Long? = null,
+        focusSub: Boolean = false,
+        title: String? = null,
+        endMillis: Long? = null,
+        onSaved: (() -> Unit)? = null,
+        onCancel: (() -> Unit)? = null,
+    ) {
         val action = {
             if (habitDetail != null) habitDetail = null
             editing = id
             prefillDue = prefillDueMs
             prefillPriority = priority
+            prefillTitle = title
+            prefillEnd = endMillis
+            editorOnSaved = onSaved
+            editorOnCancel = onCancel
             editingFocusSubtask = focusSub
         }
         if (id > 0 && taskDrawerDirty && editing != null && editing != id) {
@@ -646,6 +663,10 @@ fun MainRoot(
                             editing = -1L
                             prefillDue = dueMillis
                             prefillPriority = null
+                            prefillTitle = null
+                            prefillEnd = null
+                            editorOnSaved = null
+                            editorOnCancel = null
                         },
                         onConvertToHabit = { idea ->
                             habitSourceIdea = idea
@@ -712,6 +733,17 @@ fun MainRoot(
                         onEdit = { id, pre, prio ->
                             openTaskEditor(id, pre, prio)
                         },
+                        onQuickAddDateEdit = { draft, onSaved, onCancel ->
+                            openTaskEditor(
+                                id = -1L,
+                                prefillDueMs = draft.due,
+                                priority = draft.priority.toLong(),
+                                title = draft.title,
+                                endMillis = draft.end,
+                                onSaved = onSaved,
+                                onCancel = onCancel,
+                            )
+                        },
                         onOpenCalendar = { guardedNavigate { pane = "calendar" } },
                         onOpenProjectTask = { taskId ->
                             guardedNavigate {
@@ -733,18 +765,25 @@ fun MainRoot(
                 EditorDialog(
                     taskId = editing!!.takeIf { it > 0 },
                     prefillDue = prefillDue,
-                    prefillTitle = ideaTitle,
+                    prefillTitle = prefillTitle ?: ideaTitle,
                     prefillNote = sourceIdea?.let { it.content },
                     prefillPriority = prefillPriority,
+                    prefillEnd = prefillEnd,
                     focusSubtaskInput = editingFocusSubtask,
                     sourceIdeaId = sourceIdea?._id,
                     allowDropAttachments = conversionAllowDrop,
                     drawer = editing!! > 0,
                     onDirtyChange = { taskDrawerDirty = it },
+                    onSaved = editorOnSaved,
+                    onCancel = editorOnCancel,
                     onClose = {
                         editing = null
                         prefillDue = null
                         prefillPriority = null
+                        prefillTitle = null
+                        prefillEnd = null
+                        editorOnSaved = null
+                        editorOnCancel = null
                         editingFocusSubtask = false
                         convertingIdea = null
                         conversionAllowDrop = false

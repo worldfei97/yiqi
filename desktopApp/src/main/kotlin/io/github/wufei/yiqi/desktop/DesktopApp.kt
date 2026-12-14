@@ -18,6 +18,7 @@ import io.github.wufei.yiqi.backup.Backup
 import io.github.wufei.yiqi.core.HabitMath
 import io.github.wufei.yiqi.core.ProjectActions
 import io.github.wufei.yiqi.core.ReminderScanner
+import io.github.wufei.yiqi.core.TaskTime
 import io.github.wufei.yiqi.core.TrashAutoPurge
 import io.github.wufei.yiqi.db.Db
 import io.github.wufei.yiqi.db.Habits
@@ -26,6 +27,7 @@ import io.github.wufei.yiqi.db.SchemaMigrations
 import io.github.wufei.yiqi.db.Tasks
 import io.github.wufei.yiqi.sync.SyncEngine
 import io.github.wufei.yiqi.sync.SyncResult
+import kotlinx.datetime.TimeZone
 import kotlinx.datetime.atTime
 import kotlinx.datetime.toInstant
 import kotlinx.serialization.json.JsonObject
@@ -255,7 +257,8 @@ object DesktopApp {
     @Volatile private var trayMenuSeq: Long = 0L
     @Volatile private var alarmRingFuture: ScheduledFuture<*>? = null
     @Volatile private var alarmStopFuture: ScheduledFuture<*>? = null
-    @Volatile private var lastRolloverDay: LocalDate = LocalDate.now()
+    @Volatile private var lastRolloverDay: kotlinx.datetime.LocalDate =
+        TaskTime.localDateOf(System.currentTimeMillis(), TimeZone.currentSystemDefault())
     @Volatile private var hotkeyThreadId: Int = 0
     @Volatile private var hotkeyThread: Thread? = null
     @Volatile private var autoBackupRunning: Boolean = false
@@ -374,7 +377,7 @@ object DesktopApp {
         Pal.dynamicMotion = prefDynamicMotion()
         lastAutoBackupMs.value = prefLastAutoBackupMs()
         systemDark.value = querySystemDark()
-        lastRolloverDay = LocalDate.now()
+        lastRolloverDay = TaskTime.localDateOf(System.currentTimeMillis(), TimeZone.currentSystemDefault())
         lastTickMs = System.currentTimeMillis()
         runCatching { runTrashAutoPurgeIfEnabled() }
         startTray()
@@ -1009,7 +1012,7 @@ object DesktopApp {
         val sleptMs = if (previousTick > 0L) now - previousTick else 0L
         lastTickMs = now
         val missedTitles = mutableListOf<String>()
-        val today = LocalDate.now()
+        val today = TaskTime.localDateOf(now, TimeZone.currentSystemDefault())
         if (today != lastRolloverDay) {
             lastRolloverDay = today
             runCatching { runTrashAutoPurgeIfEnabled() }

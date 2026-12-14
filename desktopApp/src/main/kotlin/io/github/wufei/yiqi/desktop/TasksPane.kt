@@ -89,6 +89,7 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
@@ -99,6 +100,8 @@ import androidx.compose.ui.window.DialogProperties
 import io.github.wufei.yiqi.core.QuickAdd
 import io.github.wufei.yiqi.core.Reminds
 import io.github.wufei.yiqi.core.TaskGrouper
+import io.github.wufei.yiqi.core.TaskReschedule
+import io.github.wufei.yiqi.core.TaskTime
 import io.github.wufei.yiqi.db.Tasks
 import io.github.wufei.yiqi.notes.IdeaActions
 import kotlinx.coroutines.delay
@@ -116,6 +119,74 @@ import java.util.UUID
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 
+/** 快速添加草稿：选择日期打开编辑器时完整保留已解析的标题、起止时间与优先级。 */
+data class QuickAddDraft(
+    val rawText: String,
+    val title: String,
+    val due: Long?,
+    val end: Long?,
+    val priority: Int,
+)
+
+fun extractQuickAddDraft(raw: String, nowMillis: Long, zone: TimeZone): QuickAddDraft {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return QuickAddDraft("", "", null, null, 0)
+    val parsed = QuickAdd.parse(trimmed, nowMillis, zone)
+    val title = parsed.title.trim().ifBlank { trimmed }
+    val due = parsed.due.takeIf { it > 0L }
+    val end = parsed.end.takeIf { it > 0L && due != null && it > due }
+    return QuickAddDraft(
+        rawText = trimmed,
+        title = title,
+        due = due,
+        end = end,
+        priority = parsed.priority,
+    )
+}
+
+enum class TaskTimeBadgeTone { DANGER, WARNING, ACCENT, NORMAL, MUTED }
+
+data class TaskTimeBadge(val text: String, val tone: TaskTimeBadgeTone)
+
+/**
+ * 七处统一的日期/时间/逾期文案：由 [TaskTime.TaskTimeStatus] 直接驱动，
+ * 跨天逾期、当天已过、进行中、已完成绝不混淆，并统一展示 due–end 时段范围。
+ */
+fun formatTaskTimeBadge(
+    status: TaskTime.TaskTimeStatus,
+    due: Long?,
+    end: Long?,
+    todayDate: LocalDate,
+    zone: TimeZone,
+): TaskTimeBadge {
+    if (due == null || status == TaskTime.TaskTimeStatus.UNSCHEDULED) {
+        return TaskTimeBadge("", TaskTimeBadgeTone.MUTED)
+    }
+    val localDue = Instant.fromEpochMilliseconds(due).toLocalDateTime(zone)
+    val dayPrefix = when (localDue.date) {
+        todayDate -> "今天"
+        todayDate.plus(DatePeriod(days = 1)) -> "明天"
+        else -> "${localDue.month.number}月${localDue.day}日"
+    }
+    val dueTime = "%02d:%02d".format(localDue.hour, localDue.minute)
+    val range = dueTime + (end?.takeIf { it > 0L && it > due }?.let { endMillis ->
+        val localEnd = Instant.fromEpochMilliseconds(endMillis).toLocalDateTime(zone)
+        "–" + "%02d:%02d".format(localEnd.hour, localEnd.minute)
+    } ?: "")
+    val timeText = "$dayPrefix $range"
+    return when (status) {
+        TaskTime.TaskTimeStatus.COMPLETED -> TaskTimeBadge(timeText, TaskTimeBadgeTone.MUTED)
+        TaskTime.TaskTimeStatus.OVERDUE_PAST_DAY -> TaskTimeBadge("逾期 · $timeText", TaskTimeBadgeTone.DANGER)
+        TaskTime.TaskTimeStatus.TODAY_PAST -> TaskTimeBadge("已过 · $timeText", TaskTimeBadgeTone.WARNING)
+        TaskTime.TaskTimeStatus.IN_PROGRESS -> TaskTimeBadge("进行中 · $timeText", TaskTimeBadgeTone.ACCENT)
+        TaskTime.TaskTimeStatus.UPCOMING -> TaskTimeBadge(
+            timeText,
+            if (localDue.date == todayDate) TaskTimeBadgeTone.ACCENT else TaskTimeBadgeTone.NORMAL,
+        )
+        TaskTime.TaskTimeStatus.UNSCHEDULED -> TaskTimeBadge("", TaskTimeBadgeTone.MUTED)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TasksPane(
@@ -126,6 +197,10 @@ fun TasksPane(
     onSearchChange: (String) -> Unit,
     searchFocus: FocusRequester,
     onEdit: (Long, Long?, Long?) -> Unit,
+    onQuickAddDateEdit: (QuickAddDraft, () -> Unit, () -> Unit) -> Unit = { draft, onSaved, _ ->
+        onEdit(-1L, draft.due, draft.priority.toLong())
+        onSaved()
+    },
     onOpenCalendar: () -> Unit = {},
     onOpenProjectTask: (Long) -> Unit = {},
     onModalStateChange: (Boolean) -> Unit = {},
@@ -155,8 +230,9 @@ fun TasksPane(
     var deletingTask by remember { mutableStateOf<Tasks?>(null) }
     var confirmBatchDelete by remember { mutableStateOf(false) }
     var statusNotice by remember { mutableStateOf("") }
-    var quickText by remember { mutableStateOf("") }
+    var quickText by remember { mutableStateOf(TextFieldValue("")) }
     var quickDayMode by remember { mutableIntStateOf(0) } // 0 今天 1 明天 2 选日期
+    val quickSubmitThrottle = remember { SubmitThrottle() }
     val listState = rememberLazyListState()
 
     val localModalOpen = showReschedule || showBatchPriority || showBatchDatePicker ||
@@ -165,28 +241,40 @@ fun TasksPane(
     DisposableEffect(Unit) { onDispose { onModalStateChange(false) } }
 
     fun quickPresetDue(): Long {
-        val nowLocal = local(System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        val today = local(now).date
         return when (quickDayMode) {
-            1 -> nowLocal.date.plus(DatePeriod(days = 1)).atTime(9, 0)
-                .toInstant(desktopZone).toEpochMilliseconds()
-            else -> {
-                val (h, m) = if (nowLocal.hour < 22) (nowLocal.hour + 1) to 0 else 23 to 30
-                nowLocal.date.atTime(h, m).toInstant(desktopZone).toEpochMilliseconds()
-            }
+            1 -> TaskTime.defaultDateDueMillis(today.plus(DatePeriod(days = 1)), desktopZone)
+            else -> TaskTime.defaultTodayDueMillis(now, desktopZone)
         }
     }
 
+    fun openQuickDateEditor(draft: QuickAddDraft) {
+        quickDayMode = 2
+        // 选日期路径：先不清空输入，保存成功后再清空并恢复默认胶囊；取消则完整保留原输入。
+        onQuickAddDateEdit(
+            draft,
+            {
+                quickText = TextFieldValue("")
+                quickDayMode = 0
+            },
+            {
+                quickDayMode = 0
+            },
+        )
+    }
+
     fun submitQuickTask() {
-        val raw = quickText.trim()
+        val raw = quickText.text.trim()
         val now = System.currentTimeMillis()
-        val parsed = QuickAdd.parse(raw, now, desktopZone)
-        val title = parsed.title.trim().ifBlank { raw }
+        if (raw.isEmpty()) return
         if (quickDayMode == 2) {
-            quickText = ""
-            onEdit(-1L, parsed.due.takeIf { it > 0 }, null)
+            openQuickDateEditor(extractQuickAddDraft(quickText.text, now, desktopZone))
             return
         }
-        if (raw.isEmpty()) return
+        if (!quickSubmitThrottle.tryAcquire(raw, now)) return
+        val parsed = QuickAdd.parse(raw, now, desktopZone)
+        val title = parsed.title.trim().ifBlank { raw }
         val due = if (parsed.due > 0L) parsed.due else quickPresetDue()
         val end = parsed.end.takeIf { it > due }
         val listId = listKey.removePrefix("list:").toLongOrNull()
@@ -208,7 +296,7 @@ fun TasksPane(
             val id = db.yiqi.tasksQueries.selectTaskIdByUuid(uuid).executeAsOne()
             Reminds.replace(db, id, listOf(0))
         }
-        quickText = ""
+        quickText = TextFieldValue("")
         statusNotice = "已加入「${dateHead(due)} ${timeOf(due)}」"
         DesktopApp.bump()
     }
@@ -371,14 +459,16 @@ fun TasksPane(
                     ),
                     cursorBrush = androidx.compose.ui.graphics.SolidColor(Candy.main(DomainKind.TASK)),
                     modifier = Modifier.weight(1f).height(36.dp).onPreviewKeyEvent { ev ->
-                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
+                        if (ev.shouldCommitOnEnter(quickText.composition)) {
                             submitQuickTask()
                             true
+                        } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
+                            false
                         } else false
                     },
                     decorationBox = { inner ->
                         Box(contentAlignment = Alignment.CenterStart) {
-                            if (quickText.isEmpty()) {
+                            if (quickText.text.isEmpty()) {
                                 Text(
                                     "快速添加：明天下午 3 点开会 !高，回车即建",
                                     fontSize = 12.5.sp,
@@ -397,8 +487,12 @@ fun TasksPane(
                         selected = quickDayMode == mode,
                         dark = dark,
                         onClick = {
-                            quickDayMode = mode
-                            if (mode == 2) submitQuickTask()
+                            if (mode == 2) {
+                                val draft = extractQuickAddDraft(quickText.text, System.currentTimeMillis(), desktopZone)
+                                openQuickDateEditor(draft)
+                            } else {
+                                quickDayMode = mode
+                            }
                         },
                     )
                     Spacer(Modifier.width(4.dp))
@@ -476,27 +570,20 @@ fun TasksPane(
                     Box {
                         TextButton(enabled = selectedIds.isNotEmpty(), onClick = { showReschedule = true }) { Text("改期") }
                         DropdownMenu(expanded = showReschedule, onDismissRequest = { showReschedule = false }) {
-                            val today = local(System.currentTimeMillis()).date
-                            DropdownMenuItem(text = { Text("今天 09:00") }, onClick = {
+                            DropdownMenuItem(text = { Text("今天") }, onClick = {
                                 showReschedule = false
-                                val due = today.atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds()
                                 val now = System.currentTimeMillis()
-                                selectedIds.forEach {
-                                    db.yiqi.tasksQueries.setTaskDue(due, null, now, it)
-                                    if (Reminds.load(db, it).isEmpty()) Reminds.replace(db, it, listOf(0))
-                                }
+                                val today = local(now).date
+                                TaskReschedule.rescheduleTasksToDate(db, selectedIds, today, desktopZone, now)
                                 selectedIds = emptySet()
                                 selectingMode = false
                                 DesktopApp.bump()
                             })
-                            DropdownMenuItem(text = { Text("明天 09:00") }, onClick = {
+                            DropdownMenuItem(text = { Text("明天") }, onClick = {
                                 showReschedule = false
-                                val due = today.plus(DatePeriod(days = 1)).atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds()
                                 val now = System.currentTimeMillis()
-                                selectedIds.forEach {
-                                    db.yiqi.tasksQueries.setTaskDue(due, null, now, it)
-                                    if (Reminds.load(db, it).isEmpty()) Reminds.replace(db, it, listOf(0))
-                                }
+                                val tomorrow = local(now).date.plus(DatePeriod(days = 1))
+                                TaskReschedule.rescheduleTasksToDate(db, selectedIds, tomorrow, desktopZone, now)
                                 selectedIds = emptySet()
                                 selectingMode = false
                                 DesktopApp.bump()
@@ -566,9 +653,8 @@ fun TasksPane(
                     },
                     onRescheduleTomorrow = { task ->
                         val now = System.currentTimeMillis()
-                        val due = tomorrow9amMillis()
-                        db.yiqi.tasksQueries.setTaskDue(due, null, now, task._id)
-                        if (Reminds.load(db, task._id).isEmpty()) Reminds.replace(db, task._id, listOf(0))
+                        val tomorrow = local(now).date.plus(DatePeriod(days = 1))
+                        TaskReschedule.rescheduleTaskToDate(db, task._id, tomorrow, desktopZone, now)
                         DesktopApp.bump()
                     },
                     onReturnToIdea = { task ->
@@ -665,12 +751,8 @@ fun TasksPane(
                 TextButton(onClick = {
                     state.selectedDateMillis?.let { picked ->
                         val d = Instant.fromEpochMilliseconds(picked).toLocalDateTime(TimeZone.UTC).date
-                        val due = d.atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds()
                         val now = System.currentTimeMillis()
-                        selectedIds.forEach { id ->
-                            db.yiqi.tasksQueries.setTaskDue(due, null, now, id)
-                            if (Reminds.load(db, id).isEmpty()) Reminds.replace(db, id, listOf(0))
-                        }
+                        TaskReschedule.rescheduleTasksToDate(db, selectedIds, d, desktopZone, now)
                         selectedIds = emptySet()
                         selectingMode = false
                         DesktopApp.bump()
@@ -747,22 +829,8 @@ private fun TaskRow(
     var menuOffset by remember { mutableStateOf(DpOffset.Zero) }
     val nowMs = System.currentTimeMillis()
     val todayDate = remember(nowMs / 60_000L) { local(nowMs).date }
-    val isOverdue = !done && t.due != null && t.due!! < nowMs
-    val isToday = t.due != null && local(t.due!!).date == todayDate
-    val isTomorrow = t.due != null && local(t.due!!).date == todayDate.plus(DatePeriod(days = 1))
-    val dueLabel = remember(t.due, t.end, done, todayDate) {
-        val d = t.due ?: return@remember ""
-        val dayPrefix = when {
-            isToday -> "今天"
-            isTomorrow -> "明天"
-            else -> {
-                val l = local(d)
-                "${l.month.number}月${l.day}日"
-            }
-        }
-        val range = timeOf(d) + (t.end?.takeIf { it > 0L }?.let { "–" + timeOf(it) } ?: "")
-        "$dayPrefix $range"
-    }
+    val timeStatus = TaskTime.classify(done, t.due, t.end, desktopZone, nowMs)
+    val timeBadge = formatTaskTimeBadge(timeStatus, t.due, t.end, todayDate, desktopZone)
 
     fun toggleDone() {
         val now = System.currentTimeMillis()
@@ -776,9 +844,8 @@ private fun TaskRow(
 
     fun setDueDaysFromToday(days: Int) {
         val now = System.currentTimeMillis()
-        val newDue = local(now).date.plus(DatePeriod(days = days)).atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds()
-        db.yiqi.tasksQueries.setTaskDue(newDue, null, now, t._id)
-        if (Reminds.load(db, t._id).isEmpty()) Reminds.replace(db, t._id, listOf(0))
+        val targetDate = local(now).date.plus(DatePeriod(days = days))
+        TaskReschedule.rescheduleTaskToDate(db, t._id, targetDate, desktopZone, now)
         DesktopApp.bump()
     }
 
@@ -906,15 +973,19 @@ private fun TaskRow(
                             )
                         }
                     }
-                    if (dueLabel.isNotEmpty() && !done) {
+                    if (timeBadge.text.isNotEmpty() && !done) {
                         Text(
-                            dueLabel,
+                            timeBadge.text,
                             fontSize = 12.sp,
-                            fontWeight = if (isOverdue || isToday) FontWeight.Medium else FontWeight.Normal,
-                            color = when {
-                                isOverdue -> Pal.danger
-                                isToday -> Pal.accent
-                                else -> MaterialTheme.colorScheme.outline
+                            fontWeight = when (timeBadge.tone) {
+                                TaskTimeBadgeTone.DANGER, TaskTimeBadgeTone.WARNING, TaskTimeBadgeTone.ACCENT -> FontWeight.Medium
+                                else -> FontWeight.Normal
+                            },
+                            color = when (timeBadge.tone) {
+                                TaskTimeBadgeTone.DANGER -> Pal.danger
+                                TaskTimeBadgeTone.WARNING -> Pal.priorityMid
+                                TaskTimeBadgeTone.ACCENT -> Pal.accent
+                                TaskTimeBadgeTone.NORMAL, TaskTimeBadgeTone.MUTED -> MaterialTheme.colorScheme.outline
                             },
                         )
                     }
@@ -941,8 +1012,8 @@ private fun TaskRow(
             DesktopMenuItem(if (done) "标记为未完成" else "标记为已完成", Icons.Filled.Check) { menuOpen = false; toggleDone() }
             DesktopMenuItem("编辑待办", Icons.Filled.Edit) { menuOpen = false; onEdit(t._id, null) }
             DesktopMenuDivider()
-            DesktopMenuItem("改期到今天 09:00", Icons.Filled.DateRange) { menuOpen = false; setDueDaysFromToday(0) }
-            DesktopMenuItem("改期到明天 09:00", Icons.Filled.DateRange) { menuOpen = false; setDueDaysFromToday(1) }
+            DesktopMenuItem("改期到今天", Icons.Filled.DateRange) { menuOpen = false; setDueDaysFromToday(0) }
+            DesktopMenuItem("改期到明天", Icons.Filled.DateRange) { menuOpen = false; setDueDaysFromToday(1) }
             if (!done) {
                 DesktopMenuItem("退回想法", IcIdea) {
                     menuOpen = false
