@@ -4,10 +4,6 @@ import io.github.wufei.yiqi.db.Projects
 import io.github.wufei.yiqi.db.Subs
 import io.github.wufei.yiqi.db.Tasks
 import kotlinx.datetime.TimeZone
-import kotlinx.datetime.atStartOfDayIn
-import kotlinx.datetime.toLocalDateTime
-import kotlin.time.ExperimentalTime
-import kotlin.time.Instant
 
 /**
  * 项目域纯计算层（双端共用）：
@@ -15,7 +11,6 @@ import kotlin.time.Instant
  *   未完成且无子任务计 0.0；项目总进度 = sum(贡献) / totalTasks；
  * - 排序：项目按「置顶 → sort → created 倒序」，主任务按「完成态 → sort → 排期 → _id」。
  */
-@OptIn(ExperimentalTime::class)
 object ProjectMath {
 
     /** projects.status：进行中 / 已完成 / 已归档。 */
@@ -79,8 +74,7 @@ object ProjectMath {
         var scheduledCount = 0
         var allSubsDoneTasks = 0
 
-        val todayStart = Instant.fromEpochMilliseconds(nowMillis).toLocalDateTime(zone).date
-            .atStartOfDayIn(zone).toEpochMilliseconds()
+        val todayStart = TaskTime.dayBounds(zone, nowMillis).first
 
         for (t in sortProjectTasks(tasks)) {
             val subs = subsByTask[t._id].orEmpty()
@@ -91,7 +85,7 @@ object ProjectMath {
             if (t.done != 0L) doneTasks++
             val scheduled = t.due != null
             // 与 TaskGrouper 保持同一逾期口径：COALESCE(end, due) 的自然日早于今天 0 点
-            val deadline = t.end?.takeIf { it > 0L } ?: t.due
+            val deadline = TaskTime.deadlineOf(t.due, t.end)
             val overdue = t.done == 0L && deadline != null && deadline > 0L && deadline < todayStart
             if (scheduled) scheduledCount++ else unscheduledCount++
             if (overdue) overdueCount++

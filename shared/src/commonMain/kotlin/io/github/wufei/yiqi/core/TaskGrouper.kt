@@ -1,12 +1,6 @@
 package io.github.wufei.yiqi.core
 
 import kotlinx.datetime.TimeZone
-import kotlinx.datetime.atStartOfDayIn
-import kotlinx.datetime.toLocalDateTime
-import kotlin.time.ExperimentalTime
-import kotlin.time.Instant
-
-@OptIn(ExperimentalTime::class)
 
 /**
  * 待办分组口径（两端共用）：逾期（COALESCE(end,due) 的自然日早于今天）→ 今天 → 明天
@@ -46,9 +40,9 @@ object TaskGrouper {
         zone: TimeZone,
         nowMillis: Long,
     ): List<PlanQuadrantBucket> {
-        val (_, tomorrowStart, _) = anchors(zone, nowMillis)
+        val tomorrowStart = TaskTime.dayAnchors(zone, nowMillis).tomorrowStart
         fun deadline(t: io.github.wufei.yiqi.db.Tasks): Long =
-            t.end?.takeIf { it > 0L } ?: t.due ?: 0L
+            TaskTime.deadlineOf(t.due, t.end) ?: 0L
         val alive = tasks.filter {
             it.deleted == 0L && it.done == 0L && it.due != null && deadline(it) >= tomorrowStart
         }.sortedWith(compareBy<io.github.wufei.yiqi.db.Tasks> { it.due ?: Long.MAX_VALUE }.thenBy { it._id })
@@ -58,27 +52,21 @@ object TaskGrouper {
         }
     }
 
-    /** 三个时间锚点（UTC 日初口径）：今天 0 点 / 明天 0 点 / 7 天后 0 点。 */
-    private fun anchors(zone: TimeZone, nowMillis: Long): Triple<Long, Long, Long> {
-        val todayStart = Instant.fromEpochMilliseconds(nowMillis).toLocalDateTime(zone).date
-            .atStartOfDayIn(zone).toEpochMilliseconds()
-        val tomorrowStart = todayStart + 86400000L
-        val weekEnd = todayStart + 7 * 86400000L
-        return Triple(todayStart, tomorrowStart, weekEnd)
-    }
-
     fun group(
         tasks: List<io.github.wufei.yiqi.db.Tasks>,
         listKey: String,
         zone: TimeZone,
         nowMillis: Long,
     ): List<Pair<String, List<io.github.wufei.yiqi.db.Tasks>>> {
-        val (todayStart, tomorrowStart, weekEnd) = anchors(zone, nowMillis)
-        val dayAfter = tomorrowStart + 86400000L
+        val anchors = TaskTime.dayAnchors(zone, nowMillis)
+        val todayStart = anchors.todayStart
+        val tomorrowStart = anchors.tomorrowStart
+        val dayAfter = anchors.dayAfterTomorrowStart
+        val weekEnd = anchors.weekEnd
 
         /** 旧数据（含桌面端内联快速添加）可能把「无结束时间」写成 0，统一按没有 end 处理。 */
         fun deadline(t: io.github.wufei.yiqi.db.Tasks): Long =
-            t.end?.takeIf { it > 0L } ?: t.due ?: 0L
+            TaskTime.deadlineOf(t.due, t.end) ?: 0L
 
         val alive = when (listKey) {
             // 无日期桶：未完成且没定日子（Android 待办域的五条固定视图之一）
@@ -122,9 +110,11 @@ object TaskGrouper {
         zone: TimeZone,
         nowMillis: Long,
     ): Map<String, Int> {
-        val (_, tomorrowStart, weekEnd) = anchors(zone, nowMillis)
+        val anchors = TaskTime.dayAnchors(zone, nowMillis)
+        val tomorrowStart = anchors.tomorrowStart
+        val weekEnd = anchors.weekEnd
         fun deadline(t: io.github.wufei.yiqi.db.Tasks): Long =
-            t.end?.takeIf { it > 0L } ?: t.due ?: 0L
+            TaskTime.deadlineOf(t.due, t.end) ?: 0L
         return linkedMapOf(
             "nodate" to tasks.count { it.done == 0L && it.due == null },
             "inbox" to tasks.count { it.list_id == null && it.done == 0L },

@@ -25,6 +25,9 @@ DELETE FROM reminders WHERE task = ?;
 softDeleteForTask:
 UPDATE reminders SET deleted = ?, updated_at = ? WHERE task = ? AND deleted = 0;
 
+clearSnoozeForTask:
+UPDATE reminders SET snooze = NULL, updated_at = ? WHERE task = ? AND deleted = 0 AND snooze IS NOT NULL;
+
 softDeleteReminder:
 UPDATE reminders SET deleted = ?, updated_at = ? WHERE _id = ? AND deleted = 0;
 
