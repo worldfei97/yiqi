@@ -321,6 +321,24 @@ internal fun updateSelectionOnRowClick(
 /** Ctrl+A：只全选当前筛选后真实可见的待办 ID。 */
 internal fun selectAllVisible(visibleIds: List<Long>): Set<Long> = visibleIds.toSet()
 
+/**
+ * 未来 7 天拖动改期命中纯函数：
+ * - 所有坐标均为根坐标 y；[dayHeaderTopY] 记录每个自然日（含空日分区）分组头的 topY；
+ * - 指针位于逾期区（[overdueBottomY] 及其上方）或高于首个日期分区时返回 null，绝不把任务误改到逾期组；
+ * - 否则命中满足 topY <= pointerY 的最后一个可见日期分区。
+ */
+internal fun resolveWeekDropDate(
+    dayHeaderTopY: Map<LocalDate, Float>,
+    pointerY: Float,
+    overdueBottomY: Float? = null,
+): LocalDate? {
+    if (overdueBottomY != null && pointerY <= overdueBottomY) return null
+    val ordered = dayHeaderTopY.entries.sortedBy { it.value }
+    if (ordered.isEmpty()) return null
+    if (pointerY < ordered.first().value) return null
+    return ordered.lastOrNull { pointerY >= it.value }?.key
+}
+
 /** 统一撤销栈（最近最多 30 条，超出丢弃最旧）：支持 TaskActions 事务快照与自定义撤销。 */
 internal class TaskUndoStack(private val maxEntries: Int = 30) {
     private sealed interface Entry {
@@ -592,8 +610,10 @@ fun TasksPane(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
-    // 未来 7 天拖动改期：各日期分组（含空分组）在根坐标系的垂直区间
-    val dayBounds = remember { mutableStateMapOf<LocalDate, Pair<Float, Float>>() }
+    // 未来 7 天拖动改期：各日期分组头（含空分组）与逾期区底边在根坐标系的 y
+    val dayHeaderTopY = remember { mutableStateMapOf<LocalDate, Float>() }
+    var overdueBottomY by remember { mutableStateOf<Float?>(null) }
+    var listOriginInRoot by remember { mutableStateOf(Offset.Zero) }
     var weekDragTask by remember { mutableStateOf<Tasks?>(null) }
     var weekDragPointer by remember { mutableStateOf<Offset?>(null) }
     var weekDragTarget by remember { mutableStateOf<LocalDate?>(null) }
@@ -707,15 +727,52 @@ fun TasksPane(
         selectedIds = emptySet()
         selectionAnchorId = null
         focusedRowTaskId = null
-        dayBounds.clear()
+        includeSubtasks = false
+        dayHeaderTopY.clear()
+        overdueBottomY = null
         weekDragTask = null
         weekDragPointer = null
         weekDragTarget = null
     }
     LaunchedEffect(searching) {
-        dayBounds.clear()
+        dayHeaderTopY.clear()
+        overdueBottomY = null
     }
-    val subtaskMatchCount = visibleTaskIds.count { it in subtaskTaskIds }
+    val rolloverDate = remember(version) { local(System.currentTimeMillis()).date }
+    LaunchedEffect(rolloverDate) {
+        dayHeaderTopY.clear()
+        overdueBottomY = null
+    }
+    // 子任务筛选计数按「未开启 onlyWithSubtasks 前」的当前视图池计算，开启后仍稳定准确
+    val subtaskPoolSpec = effectiveFilterSpec.copy(onlyWithSubtasks = false)
+    val subtaskPoolTasks = remember(searchFiltered, subtaskPoolSpec, reminderTaskIds, subtaskTaskIds) {
+        TaskGrouper.filterTasks(searchFiltered, subtaskPoolSpec, reminderTaskIds, subtaskTaskIds)
+    }
+    val subtaskPoolVisibleIds: List<Long> = remember(
+        subtaskPoolTasks, listKey, version, searchQuery, isPlanBoard, todayGroupMode, focusIds,
+        projectsById, includeSubtasks, timeAnchorMs,
+    ) {
+        val poolTasks = subtaskPoolTasks
+        val nowForPool = System.currentTimeMillis()
+        if (isPlanBoard) {
+            DesktopTaskFilters.planQuadrantsWithCompletedToday(poolTasks, desktopZone, nowForPool)
+                .flatMap { it.tasks }.map { it._id }.distinct()
+        } else if (searching) {
+            poolTasks.map { it._id }.distinct()
+        } else when (listKey) {
+            "today" -> TaskGrouper.todaySections(
+                poolTasks, projectsById, focusIds, todayGroupMode, desktopZone, nowForPool,
+            ).flatMap { it.tasks }.map { it._id }.distinct()
+            "week" -> TaskGrouper.next7DaysSections(
+                poolTasks, desktopZone, nowForPool, includeEmptyDays = false,
+            ).flatMap { it.tasks }.map { it._id }.distinct()
+            "plan" -> DesktopTaskFilters.planListGroupsWithCompletedToday(poolTasks, desktopZone, nowForPool)
+                .flatMap { it.second }.map { it._id }.distinct()
+            else -> TaskGrouper.group(poolTasks, listKey, desktopZone, nowForPool)
+                .flatMap { it.second }.map { it._id }.distinct()
+        }
+    }
+    val subtaskMatchCount = subtaskPoolVisibleIds.count { it in subtaskTaskIds }
 
     // 快速添加富解析
     val quickNow = System.currentTimeMillis()
@@ -1025,7 +1082,11 @@ fun TasksPane(
     }
 
     fun weekTargetAt(pos: Offset): LocalDate? =
-        dayBounds.entries.firstOrNull { pos.y >= it.value.first && pos.y <= it.value.second }?.key
+        resolveWeekDropDate(
+            dayHeaderTopY = dayHeaderTopY,
+            pointerY = pos.y,
+            overdueBottomY = if (sections.any { it.key == "overdue" }) overdueBottomY else null,
+        )
 
     fun rowActionsFor(task: Tasks): TaskRowActionHandlers {
         val done = task.done != 0L
@@ -1160,17 +1221,24 @@ fun TasksPane(
                 }
                 val targetId = visibleTaskIds[next]
                 focusedRowTaskId = targetId
-                // 估算 LazyColumn item 下标滚动到可见
+                // LazyColumn 真实 item 下标：每个分区头 1 项；空日期占位 1 项；其余每条任务独立 1 项
                 var flatIndex = -1
                 if (!isPlanBoard) {
                     var idx = 0
                     outer@ for (section in sections) {
-                        idx++ // header
-                        val collapsed = collapsedGroups[section.key] ?: section.defaultCollapsed
+                        idx++ // header item("sec-${section.key}")
+                        val collapsed = collapsedGroups[section.key] ?:
+                            (section.defaultCollapsed || (section.title == "已完成" && listKey != "done"))
                         if (!collapsed) {
-                            for (t in section.tasks) {
-                                if (t._id == targetId) { flatIndex = idx; break@outer }
-                                idx++
+                            if (section.tasks.isEmpty()) {
+                                if (listKey == "week" && !searching && section.targetDate != null) {
+                                    idx++ // empty-${section.key} 占位 item
+                                }
+                            } else {
+                                for (t in section.tasks) {
+                                    if (t._id == targetId) { flatIndex = idx; break@outer }
+                                    idx++
+                                }
                             }
                         }
                     }
@@ -1708,8 +1776,6 @@ fun TasksPane(
                         onToggleReminders = { filterOnlyWithReminders = !filterOnlyWithReminders },
                         filterOnlyWithSubtasks = filterOnlyWithSubtasks,
                         onToggleSubtasks = { filterOnlyWithSubtasks = !filterOnlyWithSubtasks },
-                        includeSubtasks = includeSubtasks,
-                        onToggleIncludeSubtasks = { includeSubtasks = !includeSubtasks },
                         subtaskMatchCount = subtaskMatchCount,
                         completionFilter = completionFilter,
                         onCompletionFilterChange = { completionFilter = it },
@@ -1901,7 +1967,10 @@ fun TasksPane(
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
                 } else {
-                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                    Box(
+                        Modifier.weight(1f).fillMaxWidth()
+                            .onGloballyPositioned { listOriginInRoot = it.positionInRoot() },
+                    ) {
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize().padding(end = 10.dp),
@@ -1910,134 +1979,167 @@ fun TasksPane(
                             sections.forEach { section ->
                                 val defaultCollapsed = section.defaultCollapsed || (section.title == "已完成" && listKey != "done")
                                 val collapsed = collapsedGroups[section.key] ?: defaultCollapsed
+                                val isWeekView = listKey == "week" && !searching
+                                val dropHighlighted = isWeekView && weekDragTask != null &&
+                                    section.targetDate != null && weekDragTarget == section.targetDate
                                 item(key = "sec-${section.key}") {
-                                    val isWeekDropView = listKey == "week" && !searching && section.targetDate != null
-                                    val dropHighlighted = isWeekDropView && weekDragTask != null && weekDragTarget == section.targetDate
-                                    val boundsModifier = if (isWeekDropView) {
-                                        Modifier.onGloballyPositioned { coords ->
-                                            val top = coords.positionInRoot().y
-                                            val bottom = top + coords.size.height
-                                            val date = section.targetDate
-                                            if (date != null) dayBounds[date] = top to bottom
+                                    val headerDate = section.targetDate
+                                    if (isWeekView && headerDate != null) {
+                                        DisposableEffect(headerDate) {
+                                            onDispose { dayHeaderTopY.remove(headerDate) }
                                         }
-                                    } else Modifier
-                                    Column(
-                                        Modifier.fillMaxWidth()
-                                            .then(boundsModifier)
+                                    }
+                                    if (isWeekView && section.key == "overdue") {
+                                        DisposableEffect(section.key) {
+                                            onDispose { overdueBottomY = null }
+                                        }
+                                    }
+                                    val headerBoundsModifier = when {
+                                        isWeekView && headerDate != null -> Modifier.onGloballyPositioned { coords ->
+                                            dayHeaderTopY[headerDate] = coords.positionInRoot().y
+                                        }
+                                        isWeekView && section.key == "overdue" -> Modifier.onGloballyPositioned { coords ->
+                                            overdueBottomY = coords.positionInRoot().y + coords.size.height
+                                        }
+                                        else -> Modifier
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth()
+                                            .then(headerBoundsModifier)
+                                            .clip(RoundedCornerShape(8.dp))
                                             .then(
                                                 if (dropHighlighted) {
                                                     Modifier
-                                                        .clip(RoundedCornerShape(DesignTokens.card))
                                                         .background(Pal.selectedBgColor(dark).copy(alpha = 0.55f))
-                                                        .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(DesignTokens.card))
-                                                        .padding(4.dp)
+                                                        .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp))
                                                 } else Modifier
-                                            ),
-                                        verticalArrangement = Arrangement.spacedBy(taskListItemGap(listDensity)),
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.fillMaxWidth()
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .then(
-                                                    if (section.collapsible) Modifier.clickable {
-                                                        collapsedGroups = collapsedGroups + (section.key to !collapsed)
-                                                    } else Modifier
-                                                )
-                                                .padding(vertical = 6.dp, horizontal = 4.dp),
-                                        ) {
-                                            if (section.collapsible) {
-                                                Text(if (collapsed) "▸" else "▾", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
-                                                Spacer(Modifier.width(6.dp))
-                                            }
-                                            if (section.key == "focus") {
-                                                Text("★", fontSize = 12.sp, color = Pal.priorityColor(3L, dark))
-                                                Spacer(Modifier.width(4.dp))
-                                            }
-                                            Text(
-                                                section.title,
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = when (section.key) {
-                                                    "overdue" -> Pal.dangerColor(dark)
-                                                    "focus" -> Pal.priorityColor(3L, dark)
-                                                    else -> MaterialTheme.colorScheme.outline
-                                                },
                                             )
+                                            .then(
+                                                if (section.collapsible) Modifier.clickable {
+                                                    collapsedGroups = collapsedGroups + (section.key to !collapsed)
+                                                } else Modifier
+                                            )
+                                            .padding(vertical = 6.dp, horizontal = 4.dp),
+                                    ) {
+                                        if (section.collapsible) {
+                                            Text(if (collapsed) "▸" else "▾", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                                             Spacer(Modifier.width(6.dp))
-                                            Text("${section.tasks.size}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
-                                            if (section.key == "focus") {
-                                                Spacer(Modifier.width(8.dp))
-                                                Text("最多 3 项，可在右键或更多菜单移除", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            }
-                                            if (dropHighlighted) {
-                                                Spacer(Modifier.width(8.dp))
-                                                Text("松手改期到${section.targetDate?.let { "${it.monthNumber}月${it.dayOfMonth}日" } ?: ""}", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
-                                            }
                                         }
-                                        if (!collapsed) {
-                                            if (section.tasks.isEmpty() && isWeekDropView) {
+                                        if (section.key == "focus") {
+                                            Text("★", fontSize = 12.sp, color = Pal.priorityColor(3L, dark))
+                                            Spacer(Modifier.width(4.dp))
+                                        }
+                                        Text(
+                                            section.title,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = when (section.key) {
+                                                "overdue" -> Pal.dangerColor(dark)
+                                                "focus" -> Pal.priorityColor(3L, dark)
+                                                else -> MaterialTheme.colorScheme.outline
+                                            },
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("${section.tasks.size}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                                        if (section.key == "focus") {
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("最多 3 项，可在右键或更多菜单移除", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        if (dropHighlighted) {
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("松手改期到${section.targetDate?.let { "${it.monthNumber}月${it.dayOfMonth}日" } ?: ""}", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                                        }
+                                    }
+                                }
+                                if (!collapsed) {
+                                    if (section.tasks.isEmpty()) {
+                                        if (isWeekView && section.targetDate != null) {
+                                            item(key = "empty-${section.key}") {
+                                                val emptyHighlighted = weekDragTask != null && weekDragTarget == section.targetDate
                                                 Text(
                                                     "当日暂无待办 · 可将待办拖到此处改期",
                                                     fontSize = 12.sp,
-                                                    color = MaterialTheme.colorScheme.outline,
-                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                                )
-                                            }
-                                            section.tasks.forEach { task ->
-                                                val dKey = "task-${task._id}"
-                                                val realProject = task.project_id?.let { projectsById[it] }
-                                                val actions = rowActionsFor(task)
-                                                TaskRow(
-                                                    modifier = Modifier.dissolveTarget(dKey),
-                                                    dark = dark,
-                                                    t = task,
-                                                    density = listDensity,
-                                                    reminders = remindersByTask[task._id].orEmpty(),
-                                                    highlighted = selectedTaskId == task._id || focusedRowTaskId == task._id,
-                                                    isTodayFocus = task._id in focusIds,
-                                                    subProgress = subCountsByTask[task._id],
-                                                    project = realProject,
-                                                    selectingMode = selectingMode,
-                                                    selected = task._id in selectedIds,
-                                                    actions = actions,
-                                                    onToggleSelect = {
-                                                        val (nextSel, nextAnchor) = updateSelectionOnRowClick(
-                                                            visibleTaskIds, selectedIds, selectionAnchorId, task._id, ctrlPressed = true, shiftPressed = false,
+                                                    color = if (emptyHighlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                        .clip(RoundedCornerShape(DesignTokens.card))
+                                                        .then(
+                                                            if (emptyHighlighted) {
+                                                                Modifier
+                                                                    .background(Pal.selectedBgColor(dark).copy(alpha = 0.55f))
+                                                                    .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(DesignTokens.card))
+                                                            } else Modifier
                                                         )
-                                                        selectedIds = nextSel
-                                                        selectionAnchorId = nextAnchor
-                                                    },
-                                                    onClickRow = { ctrl, shift -> handleRowClick(task, ctrl, shift) },
-                                                    onOpenProjectTask = onOpenProjectTask,
-                                                    onOpenProject = onOpenProject,
-                                                    rowDragEnabled = listKey == "week" && !searching,
-                                                    onWeekDragStart = { t, pos ->
-                                                        weekDragTask = t
-                                                        weekDragPointer = pos
-                                                        weekDragTarget = weekTargetAt(pos)
-                                                    },
-                                                    onWeekDragMove = { pos ->
-                                                        weekDragPointer = pos
-                                                        weekDragTarget = weekTargetAt(pos)
-                                                    },
-                                                    onWeekDragEnd = { t ->
-                                                        val targetDate = weekDragTarget
-                                                        val originalDate = t.due?.let { local(it).date }
-                                                        weekDragTask = null
-                                                        weekDragPointer = null
-                                                        weekDragTarget = null
-                                                        if (targetDate != null && targetDate != originalDate) {
-                                                            rescheduleTasks(listOf(t._id), targetDate)
-                                                        }
-                                                    },
-                                                    onWeekDragCancel = {
-                                                        weekDragTask = null
-                                                        weekDragPointer = null
-                                                        weekDragTarget = null
-                                                    },
+                                                        .padding(horizontal = 12.dp, vertical = 10.dp),
                                                 )
                                             }
+                                        }
+                                    } else {
+                                        items(
+                                            count = section.tasks.size,
+                                            key = { idx -> "t-${section.tasks[idx]._id}" },
+                                        ) { idx ->
+                                            val task = section.tasks[idx]
+                                            val dKey = "task-${task._id}"
+                                            val realProject = task.project_id?.let { projectsById[it] }
+                                            val actions = rowActionsFor(task)
+                                            TaskRow(
+                                                modifier = Modifier.dissolveTarget(dKey).then(
+                                                    if (dropHighlighted) {
+                                                        Modifier.border(
+                                                            1.5.dp,
+                                                            MaterialTheme.colorScheme.primary,
+                                                            RoundedCornerShape(DesignTokens.card),
+                                                        )
+                                                    } else Modifier
+                                                ),
+                                                dark = dark,
+                                                t = task,
+                                                density = listDensity,
+                                                reminders = remindersByTask[task._id].orEmpty(),
+                                                highlighted = selectedTaskId == task._id || focusedRowTaskId == task._id,
+                                                isTodayFocus = task._id in focusIds,
+                                                subProgress = subCountsByTask[task._id],
+                                                project = realProject,
+                                                selectingMode = selectingMode,
+                                                selected = task._id in selectedIds,
+                                                actions = actions,
+                                                onToggleSelect = {
+                                                    val (nextSel, nextAnchor) = updateSelectionOnRowClick(
+                                                        visibleTaskIds, selectedIds, selectionAnchorId, task._id, ctrlPressed = true, shiftPressed = false,
+                                                    )
+                                                    selectedIds = nextSel
+                                                    selectionAnchorId = nextAnchor
+                                                },
+                                                onClickRow = { ctrl, shift -> handleRowClick(task, ctrl, shift) },
+                                                onOpenProjectTask = onOpenProjectTask,
+                                                onOpenProject = onOpenProject,
+                                                rowDragEnabled = listKey == "week" && !searching,
+                                                onWeekDragStart = { t, pos ->
+                                                    weekDragTask = t
+                                                    weekDragPointer = pos
+                                                    weekDragTarget = weekTargetAt(pos)
+                                                },
+                                                onWeekDragMove = { pos ->
+                                                    weekDragPointer = pos
+                                                    weekDragTarget = weekTargetAt(pos)
+                                                },
+                                                onWeekDragEnd = { t ->
+                                                    val targetDate = weekDragTarget
+                                                    val originalDate = t.due?.let { local(it).date }
+                                                    weekDragTask = null
+                                                    weekDragPointer = null
+                                                    weekDragTarget = null
+                                                    if (targetDate != null && targetDate != originalDate) {
+                                                        rescheduleTasks(listOf(t._id), targetDate)
+                                                    }
+                                                },
+                                                onWeekDragCancel = {
+                                                    weekDragTask = null
+                                                    weekDragPointer = null
+                                                    weekDragTarget = null
+                                                },
+                                            )
                                         }
                                     }
                                 }
@@ -2057,9 +2159,10 @@ fun TasksPane(
                         val dragTask = weekDragTask
                         val dragPointer = weekDragPointer
                         if (dragTask != null && dragPointer != null) {
+                            val localPointer = dragPointer - listOriginInRoot
                             Surface(
                                 modifier = Modifier.offset {
-                                    IntOffset((dragPointer.x + 14f).roundToInt(), (dragPointer.y + 12f).roundToInt())
+                                    IntOffset((localPointer.x + 14f).roundToInt(), (localPointer.y + 12f).roundToInt())
                                 },
                                 shape = RoundedCornerShape(DesignTokens.card),
                                 color = MaterialTheme.colorScheme.surface,
@@ -2246,8 +2349,6 @@ private fun TaskFilterBar(
     onToggleReminders: () -> Unit,
     filterOnlyWithSubtasks: Boolean,
     onToggleSubtasks: () -> Unit,
-    includeSubtasks: Boolean,
-    onToggleIncludeSubtasks: () -> Unit,
     subtaskMatchCount: Int,
     completionFilter: CompletionFilter,
     onCompletionFilterChange: (CompletionFilter) -> Unit,
@@ -2356,16 +2457,10 @@ private fun TaskFilterBar(
             onClick = onToggleReminders,
         )
         QuickDatePill(
-            label = "有子任务",
+            label = "有子任务 ($subtaskMatchCount)",
             selected = filterOnlyWithSubtasks,
             dark = dark,
             onClick = onToggleSubtasks,
-        )
-        QuickDatePill(
-            label = "包含子任务 ($subtaskMatchCount)",
-            selected = includeSubtasks,
-            dark = dark,
-            onClick = onToggleIncludeSubtasks,
         )
         Box {
             QuickDatePill(

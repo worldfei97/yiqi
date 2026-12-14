@@ -148,13 +148,14 @@ fun PlanQuadrantsBoard(
     var draggingTask by remember { mutableStateOf<Tasks?>(null) }
     var dragPointer by remember { mutableStateOf<Offset?>(null) }
     var dragTarget by remember { mutableStateOf<TaskGrouper.PlanQuadrant?>(null) }
+    var boardOriginInRoot by remember { mutableStateOf(Offset.Zero) }
 
     fun quadrantAt(pos: Offset): TaskGrouper.PlanQuadrant? =
         columnBounds.entries.firstOrNull { it.value.contains(pos) }?.key
 
     BoxWithConstraints(modifier) {
         val wide = maxWidth >= 760.dp
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().onGloballyPositioned { boardOriginInRoot = it.positionInRoot() }) {
             if (wide) {
                 Row(
                     modifier = Modifier.fillMaxSize(),
@@ -282,9 +283,10 @@ fun PlanQuadrantsBoard(
             val task = draggingTask
             val pointer = dragPointer
             if (task != null && pointer != null) {
+                val localPointer = pointer - boardOriginInRoot
                 Surface(
                     modifier = Modifier.offset {
-                        IntOffset((pointer.x + 14f).roundToInt(), (pointer.y + 12f).roundToInt())
+                        IntOffset((localPointer.x + 14f).roundToInt(), (localPointer.y + 12f).roundToInt())
                     },
                     shape = RoundedCornerShape(DesignTokens.card),
                     color = MaterialTheme.colorScheme.surface,

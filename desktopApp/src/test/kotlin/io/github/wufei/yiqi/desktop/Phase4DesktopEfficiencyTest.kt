@@ -11,6 +11,7 @@ import io.github.wufei.yiqi.core.TaskGrouper
 import io.github.wufei.yiqi.db.Db
 import io.github.wufei.yiqi.db.SchemaMigrations
 import io.github.wufei.yiqi.db.Tasks
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
@@ -171,6 +172,47 @@ class Phase4DesktopEfficiencyTest {
         assertEquals(1L, emptyAnchor)
         val (singleListSel, _) = updateSelectionOnRowClick(listOf(7L), emptySet(), 7L, 7L, ctrlPressed = false, shiftPressed = true)
         assertEquals(setOf(7L), singleListSel)
+    }
+
+    // ------------------------------------------------------------------
+    // 2b. resolveWeekDropDate：未来 7 天日期分区命中（含空日 / 逾期区）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun resolveWeekDropDateMatchesVisibleDayHeadersIncludingEmptyDaysAndRejectsOverdue() {
+        val d15 = LocalDate(2026, 12, 15)
+        val d16 = LocalDate(2026, 12, 16)
+        val d17 = LocalDate(2026, 12, 17)
+        val d18 = LocalDate(2026, 12, 18)
+        // d16 为「空日分区」：仍由分组头记录 topY，可正常命中
+        // 故意乱序传入 Map，函数内部须按 y 排序
+        val tops = linkedMapOf(
+            d17 to 340f,
+            d15 to 100f,
+            d18 to 460f,
+            d16 to 220f,
+        )
+        // 高于首个日期区（今天分组头之上，如逾期区/空白区）→ null
+        assertNull(resolveWeekDropDate(tops, pointerY = 99f))
+        assertNull(resolveWeekDropDate(tops, pointerY = -20f))
+        // 分组头边界：topY <= pointerY 命中该日期，直到下一分区头之前
+        assertEquals(d15, resolveWeekDropDate(tops, pointerY = 100f))
+        assertEquals(d15, resolveWeekDropDate(tops, pointerY = 219.9f))
+        assertEquals(d16, resolveWeekDropDate(tops, pointerY = 220f))
+        assertEquals(d16, resolveWeekDropDate(tops, pointerY = 300f))
+        assertEquals(d17, resolveWeekDropDate(tops, pointerY = 340f))
+        assertEquals(d18, resolveWeekDropDate(tops, pointerY = 1000f))
+
+        // 逾期区在其底边及上方（y <= overdueBottomY）→ 一律返回 null
+        assertNull(resolveWeekDropDate(tops, pointerY = 40f, overdueBottomY = 80f))
+        assertNull(resolveWeekDropDate(tops, pointerY = 80f, overdueBottomY = 80f))
+        // 逾期区底边之下但仍高于首个日期区 → 仍为 null
+        assertNull(resolveWeekDropDate(tops, pointerY = 90f, overdueBottomY = 80f))
+        // 越过首个日期区后不受 overdueBottomY 影响
+        assertEquals(d15, resolveWeekDropDate(tops, pointerY = 120f, overdueBottomY = 80f))
+
+        // 空 Map 安全返回 null
+        assertNull(resolveWeekDropDate(emptyMap(), pointerY = 100f))
     }
 
     // ------------------------------------------------------------------
