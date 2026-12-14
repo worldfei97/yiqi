@@ -76,13 +76,16 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -114,6 +117,79 @@ import java.awt.event.WindowFocusListener
  * 供小栖等常驻无限动画在窗口隐藏时自动暂停，降低后台空转 CPU 与笔记本耗电。
  */
 val LocalWindowVisible: ProvidableCompositionLocal<Boolean> = staticCompositionLocalOf { true }
+
+/**
+ * 统一 Enter 提交守卫：
+ * - 仅 KeyDown 且 exactly Enter；
+ * - 中文输入法组合态（composition != null）绝不提交，把按键交还给 IME 确认候选；
+ * - Ctrl / Alt / Shift / Meta 修饰键与按键自动重复均不提交。
+ */
+fun shouldCommitOnEnter(
+    key: Key,
+    type: KeyEventType,
+    isCtrl: Boolean,
+    isAlt: Boolean,
+    isShift: Boolean,
+    isMeta: Boolean,
+    hasComposition: Boolean,
+    isRepeat: Boolean = false,
+    allowShiftNewline: Boolean = false,
+): Boolean {
+    if (type != KeyEventType.KeyDown || key != Key.Enter) return false
+    if (isCtrl || isAlt || isMeta || isShift) return false
+    if (hasComposition || isRepeat) return false
+    return true
+}
+
+/** 组合输入态或 AWT 输入法未定义动作键时，把 Enter 留给 IME。 */
+fun KeyEvent.imeComposing(composition: TextRange?): Boolean {
+    if (composition != null) return true
+    val awt = nativeKeyEvent
+    if (awt is java.awt.event.KeyEvent) {
+        return awt.isActionKey && awt.keyCode == java.awt.event.KeyEvent.VK_UNDEFINED
+    }
+    return false
+}
+
+fun KeyEvent.shouldCommitOnEnter(
+    composition: TextRange?,
+    isRepeat: Boolean = false,
+    allowShiftNewline: Boolean = false,
+): Boolean = shouldCommitOnEnter(
+    key = key,
+    type = type,
+    isCtrl = isCtrlPressed,
+    isAlt = isAltPressed,
+    isShift = isShiftPressed,
+    isMeta = isMetaPressed,
+    hasComposition = imeComposing(composition),
+    isRepeat = isRepeat,
+    allowShiftNewline = allowShiftNewline,
+)
+
+/** 快速提交节流锁：同一时间窗口内的重复 Enter / 双击只放行一次。 */
+class SubmitThrottle(private val minIntervalMs: Long = 250L) {
+    private var lastSubmitAt: Long? = null
+    var lastText: String? = null
+        private set
+
+    /** 返回 true 表示本次提交被放行并记录时间戳；窗口内的重复提交返回 false。 */
+    fun tryAcquire(text: String, nowMillis: Long = System.currentTimeMillis()): Boolean {
+        val last = lastSubmitAt
+        if (last != null && nowMillis >= last && nowMillis - last < minIntervalMs) return false
+        lastSubmitAt = nowMillis
+        lastText = text
+        return true
+    }
+
+    fun trySubmit(text: String, nowMillis: Long = System.currentTimeMillis()): Boolean =
+        tryAcquire(text, nowMillis)
+
+    fun reset() {
+        lastSubmitAt = null
+        lastText = null
+    }
+}
 
 /** 桌面端可见垂直滚动条（适配 ScrollState）。 */
 @Composable

@@ -50,10 +50,12 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import io.github.wufei.yiqi.core.TaskTime
 import io.github.wufei.yiqi.db.Habits
 import io.github.wufei.yiqi.db.Ideas
 import io.github.wufei.yiqi.db.Notes
@@ -93,7 +95,7 @@ fun DesktopGlobalSearchDialog(
     onClose: () -> Unit,
 ) {
     val db = DesktopApp.db
-    var query by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf(TextFieldValue("")) }
     var domainFilter by remember { mutableIntStateOf(0) }
     val focus = remember { FocusRequester() }
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.3f
@@ -101,7 +103,7 @@ fun DesktopGlobalSearchDialog(
         delay(50)
         runCatching { focus.requestFocus() }
     }
-    val q = query.trim()
+    val q = query.text.trim()
     val result = remember(q) {
         if (q.isEmpty()) NoteUtils.GlobalSearchResult()
         else NoteUtils.searchAcrossDomains(db, q, limitPerGroup = 20)
@@ -195,8 +197,12 @@ fun DesktopGlobalSearchDialog(
                 true
             }
             ev.key == Key.Enter -> {
-                activate(selectedKey)
-                true
+                if (ev.shouldCommitOnEnter(query.composition)) {
+                    activate(selectedKey)
+                    true
+                } else {
+                    false
+                }
             }
             ev.key == Key.Escape || (ev.isCtrlPressed && ev.key == Key.K) -> {
                 onClose()
@@ -312,7 +318,26 @@ fun DesktopGlobalSearchDialog(
                                                 )
                                             }
                                             if (t.due != null) {
-                                                Text(dateHead(t.due!!), fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                                                val nowMs = System.currentTimeMillis()
+                                                val todayDate = local(nowMs).date
+                                                val badge = formatTaskTimeBadge(
+                                                    TaskTime.classify(t.done != 0L, t.due, t.end, desktopZone, nowMs),
+                                                    t.due,
+                                                    t.end,
+                                                    todayDate,
+                                                    desktopZone,
+                                                )
+                                                Text(
+                                                    badge.text,
+                                                    fontSize = 11.sp,
+                                                    color = when (badge.tone) {
+                                                        TaskTimeBadgeTone.DANGER -> Pal.danger
+                                                        TaskTimeBadgeTone.WARNING -> Pal.priorityMid
+                                                        TaskTimeBadgeTone.ACCENT -> Pal.accent
+                                                        TaskTimeBadgeTone.NORMAL, TaskTimeBadgeTone.MUTED -> MaterialTheme.colorScheme.outline
+                                                    },
+                                                    maxLines = 1,
+                                                )
                                             }
                                         }
                                     }

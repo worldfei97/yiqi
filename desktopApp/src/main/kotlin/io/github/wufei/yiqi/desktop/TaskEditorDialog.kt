@@ -87,6 +87,7 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
@@ -97,6 +98,7 @@ import androidx.compose.ui.window.DialogProperties
 import io.github.wufei.yiqi.core.QuickAdd
 import io.github.wufei.yiqi.core.Reminds
 import io.github.wufei.yiqi.core.TaskGrouper
+import io.github.wufei.yiqi.core.TaskTime
 import io.github.wufei.yiqi.db.Tasks
 import io.github.wufei.yiqi.notes.IdeaActions
 import kotlinx.coroutines.delay
@@ -161,13 +163,6 @@ private fun collectDraftSubtreeKeys(subs: List<SubDraft>, rootKey: String): Set<
 }
 
 
-private fun defaultTodayDueMillis(): Long {
-    val now = System.currentTimeMillis()
-    val nowLocal = local(now)
-    val (h, m) = if (nowLocal.hour < 22) (nowLocal.hour + 1) to 0 else 23 to 30
-    return nowLocal.date.atTime(h, m).toInstant(desktopZone).toEpochMilliseconds()
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EditorDialog(
@@ -176,6 +171,7 @@ fun EditorDialog(
     prefillTitle: String? = null,
     prefillNote: String? = null,
     prefillPriority: Long? = null,
+    prefillEnd: Long? = null,
     prefillProjectId: Long? = null,
     focusSubtaskInput: Boolean = false,
     sourceIdeaId: Long? = null,
@@ -183,6 +179,7 @@ fun EditorDialog(
     drawer: Boolean = false,
     onDirtyChange: (Boolean) -> Unit = {},
     onSaved: (() -> Unit)? = null,
+    onCancel: (() -> Unit)? = null,
     onClose: () -> Unit,
 ) {
     val db = DesktopApp.db
@@ -208,20 +205,24 @@ fun EditorDialog(
     // 项目主任务允许 due = null（待排期）；普通待办维持 due 必填（默认今天时间）
     val initialProjectId = remember(existing, prefillProjectId) { existing?.project_id ?: prefillProjectId }
     val initialDue = remember(existing, prefillDue, initialProjectId) {
-        existing?.due ?: prefillDue ?: if (initialProjectId == null) defaultTodayDueMillis() else null
+        existing?.due ?: prefillDue ?: if (initialProjectId == null) TaskTime.defaultTodayDueMillis(System.currentTimeMillis(), desktopZone) else null
     }
-    val initialEnd = remember(existing) { existing?.end?.takeIf { it > 0L } }
+    val initialEnd = remember(existing, prefillEnd) {
+        existing?.end?.takeIf { it > 0L } ?: prefillEnd?.takeIf { it > 0L }
+    }
     val initialPriority = remember(existing, prefillPriority) { existing?.priority ?: prefillPriority ?: 0L }
 
     var title by remember(existing, prefillTitle) { mutableStateOf(initialTitle) }
     var note by remember(existing, prefillNote) { mutableStateOf(initialNote) }
     var subs by remember(existing) { mutableStateOf(initialSubs) }
-    var newSubText by remember(existing) { mutableStateOf("") }
+    var newSubText by remember(existing) { mutableStateOf(TextFieldValue("")) }
     var addingChildParentKey by remember(existing) { mutableStateOf<String?>(null) }
-    var childSubText by remember(existing) { mutableStateOf("") }
+    var childSubText by remember(existing) { mutableStateOf(TextFieldValue("")) }
     var due by remember(existing, prefillDue, initialProjectId) { mutableStateOf(initialDue) }
-    var end by remember(existing) { mutableStateOf(initialEnd) }
+    var end by remember(existing, prefillEnd) { mutableStateOf(initialEnd) }
     var priority by remember(existing, prefillPriority) { mutableStateOf(initialPriority) }
+    val childSubThrottle = remember { SubmitThrottle() }
+    val newSubThrottle = remember { SubmitThrottle() }
     var projectId by remember(existing, prefillProjectId) { mutableStateOf(initialProjectId) }
     var selectedListId by remember(existing) { mutableStateOf(existing?.list_id) }
     val taskLists = remember {
@@ -250,7 +251,7 @@ fun EditorDialog(
         projectId != initialProjectId ||
         selectedListId != existing?.list_id ||
         reminders != originalReminders ||
-        newSubText.isNotBlank() ||
+        newSubText.text.isNotBlank() ||
         subs.map { listOf(it.key, it.parentKey, it.title, it.done, it.priority) } !=
         initialSubs.map { listOf(it.key, it.parentKey, it.title, it.done, it.priority) }
 
@@ -275,32 +276,26 @@ fun EditorDialog(
     }
 
     fun applyQuickDate(target: LocalDate, isTodayChip: Boolean) {
-        val prevTime = due?.let { local(it) } ?: local(System.currentTimeMillis())
-        val hour: Int
-        val minute: Int
-        if (isTodayChip && prevTime.date != target) {
-            val nowNow = local(System.currentTimeMillis())
-            if (nowNow.hour < 22) {
-                hour = nowNow.hour + 1
-                minute = 0
-            } else {
-                hour = 23
-                minute = 30
-            }
+        val oldDue = due
+        if (oldDue != null) {
+            val pair = TaskTime.shiftToDate(oldDue, end, target, desktopZone)
+            due = pair.due
+            end = pair.end
         } else {
-            hour = prevTime.hour
-            minute = prevTime.minute
+            due = if (isTodayChip) {
+                TaskTime.defaultTodayDueMillis(System.currentTimeMillis(), desktopZone)
+            } else {
+                TaskTime.defaultDateDueMillis(target, desktopZone)
+            }
+            end = null
         }
-        val newDue = target.atTime(hour, minute).toInstant(desktopZone).toEpochMilliseconds()
-        due = newDue
-        if (end != null && end!! <= newDue) end = null
     }
 
     fun appendNewSub() {
-        val clean = newSubText.trim()
+        val clean = newSubText.text.trim()
         if (clean.isNotEmpty()) {
             subs = subs + SubDraft(title = clean, done = false)
-            newSubText = ""
+            newSubText = TextFieldValue("")
         }
     }
 
@@ -329,16 +324,18 @@ fun EditorDialog(
         if (title.isNotBlank()) {
             val finalSubs = buildList {
                 addAll(subs.filter { it.title.isNotBlank() })
-                val pending = newSubText.trim()
+                val pending = newSubText.text.trim()
                 if (pending.isNotEmpty()) add(SubDraft(title = pending, done = false))
             }
             // 待排期主任务（due = null）不写提醒与结束时间
-            val effectiveDue = due ?: if (projectId == null) defaultTodayDueMillis() else null
+            val effectiveDue = due ?: if (projectId == null) {
+                TaskTime.defaultTodayDueMillis(System.currentTimeMillis(), desktopZone)
+            } else null
             val effectiveEnd = if (effectiveDue == null) null else end?.takeIf { it > effectiveDue }
             val effectiveReminders = if (effectiveDue == null) emptyList() else reminders
             saveTask(
                 existing, title.trim(), note.trimEnd(), priority, effectiveDue, effectiveEnd,
-                selectedListId, projectId, effectiveReminders, finalSubs, sourceIdeaId, allowDropAttachments,
+                selectedListId, projectId, effectiveReminders, originalReminders, finalSubs, sourceIdeaId, allowDropAttachments,
             )
             onSaved?.invoke()
             DesktopApp.bump()
@@ -347,7 +344,10 @@ fun EditorDialog(
     }
 
     val requestClose = {
-        if (hasChanges) confirmExit = true else onClose()
+        if (hasChanges) confirmExit = true else {
+            onCancel?.invoke()
+            onClose()
+        }
     }
 
     @Composable
@@ -500,7 +500,7 @@ fun EditorDialog(
                                     }
                                     DesktopTooltip("添加下级子任务") {
                                         IconButton(
-                                            onClick = { addingChildParentKey = sub.key; childSubText = "" },
+                                            onClick = { addingChildParentKey = sub.key; childSubText = TextFieldValue("") },
                                             modifier = Modifier.size(24.dp),
                                         ) {
                                             Icon(Icons.Filled.Add, "添加下级", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
@@ -531,29 +531,31 @@ fun EditorDialog(
                                             shape = RoundedCornerShape(10.dp),
                                             placeholder = { Text("输入下级子任务（回车新增）", fontSize = 12.sp) },
                                             modifier = Modifier.weight(1f).onPreviewKeyEvent { ev ->
-                                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter && !ev.isCtrlPressed && !ev.isShiftPressed && !ev.isAltPressed) {
-                                                    val clean = childSubText.trim()
-                                                    if (clean.isNotEmpty()) {
+                                                if (ev.shouldCommitOnEnter(childSubText.composition)) {
+                                                    val clean = childSubText.text.trim()
+                                                    if (clean.isNotEmpty() && childSubThrottle.tryAcquire(clean, System.currentTimeMillis())) {
                                                         subs = subs + SubDraft(parentKey = sub.key, title = clean, done = false)
                                                     }
                                                     addingChildParentKey = null
-                                                    childSubText = ""
+                                                    childSubText = TextFieldValue("")
                                                     true
                                                 } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
                                                     addingChildParentKey = null
-                                                    childSubText = ""
+                                                    childSubText = TextFieldValue("")
                                                     true
+                                                } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
+                                                    false
                                                 } else false
                                             },
                                         )
                                         Spacer(Modifier.width(4.dp))
                                         TextButton(onClick = {
-                                            val clean = childSubText.trim()
+                                            val clean = childSubText.text.trim()
                                             if (clean.isNotEmpty()) {
                                                 subs = subs + SubDraft(parentKey = sub.key, title = clean, done = false)
                                             }
                                             addingChildParentKey = null
-                                            childSubText = ""
+                                            childSubText = TextFieldValue("")
                                         }) { Text("添加") }
                                     }
                                 }
@@ -566,14 +568,19 @@ fun EditorDialog(
                                     shape = RoundedCornerShape(12.dp),
                                     placeholder = { Text("添加子任务（回车新增）", fontSize = 13.sp) },
                                     modifier = Modifier.weight(1f).onPreviewKeyEvent { ev ->
-                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter && !ev.isCtrlPressed && !ev.isShiftPressed && !ev.isAltPressed) {
-                                            appendNewSub()
+                                        if (ev.shouldCommitOnEnter(newSubText.composition)) {
+                                            val clean = newSubText.text.trim()
+                                            if (clean.isEmpty() || newSubThrottle.tryAcquire(clean, System.currentTimeMillis())) {
+                                                appendNewSub()
+                                            }
                                             true
+                                        } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
+                                            false
                                         } else false
                                     },
                                 )
                                 Spacer(Modifier.width(6.dp))
-                                TextButton(enabled = newSubText.isNotBlank(), onClick = { appendNewSub() }) { Text("添加") }
+                                TextButton(enabled = newSubText.text.isNotBlank(), onClick = { appendNewSub() }) { Text("添加") }
                             }
                         }
 
@@ -615,7 +622,11 @@ fun EditorDialog(
                             label = "日期",
                             value = due?.let { dateHead(it) } ?: "暂不排期（项目内）",
                         ) {
-                            if (due == null) due = defaultTodayDueMillis() else datePick = true
+                            if (due == null) {
+                                due = TaskTime.defaultTodayDueMillis(System.currentTimeMillis(), desktopZone)
+                            } else {
+                                datePick = true
+                            }
                         }
                         val currentDue = due
                         if (currentDue != null) {
@@ -769,7 +780,7 @@ fun EditorDialog(
             dismissButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(onClick = { confirmExit = false }) { Text("继续编辑") }
-                    TextButton(onClick = { confirmExit = false; onClose() }) { Text("放弃", color = Pal.danger) }
+                    TextButton(onClick = { confirmExit = false; onCancel?.invoke(); onClose() }) { Text("放弃", color = Pal.danger) }
                 }
             },
         )
@@ -783,8 +794,9 @@ fun EditorDialog(
                 TextButton(onClick = {
                     state.selectedDateMillis?.let { picked ->
                         val d = Instant.fromEpochMilliseconds(picked).toLocalDateTime(TimeZone.UTC).date
-                        val oldTime = due?.let { local(it) } ?: local(System.currentTimeMillis())
-                        due = d.atTime(oldTime.hour, oldTime.minute).toInstant(desktopZone).toEpochMilliseconds()
+                        val pair = TaskTime.shiftToDate(due, end, d, desktopZone)
+                        due = pair.due
+                        end = pair.end
                     }
                     datePick = false
                 }) { Text("确定") }
@@ -810,7 +822,10 @@ fun EditorDialog(
             confirmButton = {
                 TextButton(onClick = {
                     val d = local(due!!).date
-                    due = d.atTime(LocalTime(state.hour, state.minute)).toInstant(desktopZone).toEpochMilliseconds()
+                    val newDue = d.atTime(LocalTime(state.hour, state.minute)).toInstant(desktopZone).toEpochMilliseconds()
+                    val pair = TaskTime.shiftStartKeepingDuration(due, end, newDue)
+                    due = pair.due
+                    end = pair.end
                     timePick = false
                 }) { Text("确定") }
             },
@@ -938,6 +953,7 @@ private fun saveTask(
     listId: Long?,
     projectId: Long?,
     reminders: List<Int>,
+    originalReminders: List<Int>,
     subs: List<SubDraft>,
     sourceIdeaId: Long? = null,
     allowDropAttachments: Boolean = true,
@@ -994,7 +1010,12 @@ private fun saveTask(
     if (existing != null) {
         db.yiqi.transaction {
             db.yiqi.tasksQueries.updateTaskWithProject(title, note, priority, due, end, listId, projectId, now, existing._id)
-            Reminds.replace(db, existing._id, if (due != null) reminders else emptyList())
+            if (reminders != originalReminders || (due == null && originalReminders.isNotEmpty())) {
+                Reminds.replace(db, existing._id, if (due != null) reminders else emptyList(), now)
+            }
+            if (due != existing.due) {
+                db.yiqi.remindersQueries.clearSnoozeForTask(now, existing._id)
+            }
             replaceSubs(existing._id)
         }
     } else {

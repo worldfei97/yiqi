@@ -105,14 +105,18 @@ import androidx.compose.ui.unit.sp
 import io.github.wufei.yiqi.core.ProjectActions
 import io.github.wufei.yiqi.core.ProjectMath
 import io.github.wufei.yiqi.core.QuickAdd
+import io.github.wufei.yiqi.core.TaskReschedule
+import io.github.wufei.yiqi.core.TaskTime
 import io.github.wufei.yiqi.db.Projects
 import io.github.wufei.yiqi.db.Subs
 import io.github.wufei.yiqi.db.Tasks
 import kotlinx.coroutines.launch
+import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.atTime
+import kotlinx.datetime.plus
 import kotlinx.datetime.toInstant
 
 /** 目标截止日 yyyyMMdd → 显示文本。 */
@@ -894,7 +898,11 @@ fun ProjectDetailScreen(
                             .clickable {
                                 scheduleFor = null
                                 val now = System.currentTimeMillis()
-                                ProjectActions.scheduleMainTask(app.db, t._id, defaultTodayDueMillis(), null, now)
+                                if (t.due != null) {
+                                    TaskReschedule.rescheduleTaskToDate(app.db, t._id, Ui.local(now).date, Ui.zone, now)
+                                } else {
+                                    ProjectActions.scheduleMainTask(app.db, t._id, defaultTodayDueMillis(), null, now)
+                                }
                                 Reminders.rescheduleAll(app)
                                 onBump()
                             }
@@ -907,7 +915,17 @@ fun ProjectDetailScreen(
                             .clickable {
                                 scheduleFor = null
                                 val now = System.currentTimeMillis()
-                                ProjectActions.scheduleMainTask(app.db, t._id, androidTomorrow9amMillis(), null, now)
+                                if (t.due != null) {
+                                    TaskReschedule.rescheduleTaskToDate(
+                                        app.db,
+                                        t._id,
+                                        Ui.local(now).date.plus(DatePeriod(days = 1)),
+                                        Ui.zone,
+                                        now,
+                                    )
+                                } else {
+                                    ProjectActions.scheduleMainTask(app.db, t._id, androidTomorrow9amMillis(), null, now)
+                                }
                                 Reminders.rescheduleAll(app)
                                 onBump()
                             }
@@ -957,11 +975,15 @@ fun ProjectDetailScreen(
                     if (picked != null) {
                         val ld = java.time.Instant.ofEpochMilli(picked).atZone(java.time.ZoneOffset.UTC).toLocalDate()
                         val date = LocalDate(ld.year, ld.monthValue, ld.dayOfMonth)
-                        val base = t.due?.let { Ui.local(it) }
-                        val due = date.atTime(base?.hour ?: 9, base?.minute ?: 0).toInstant(Ui.zone).toEpochMilliseconds()
-                        val newEnd = t.end?.takeIf { it > due }
+                        val now = System.currentTimeMillis()
                         scheduleDateFor = null
-                        ProjectActions.scheduleMainTask(app.db, t._id, due, newEnd, System.currentTimeMillis())
+                        if (t.due != null) {
+                            TaskReschedule.rescheduleTaskToDate(app.db, t._id, date, Ui.zone, now)
+                        } else {
+                            val due = TaskTime.defaultDateDueMillis(date, Ui.zone)
+                            val newEnd = t.end?.takeIf { it > due }
+                            ProjectActions.scheduleMainTask(app.db, t._id, due, newEnd, now)
+                        }
                         Reminders.rescheduleAll(app)
                         onBump()
                     }

@@ -94,6 +94,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.wufei.yiqi.core.TaskTime
 import io.github.wufei.yiqi.db.Attachments
 import io.github.wufei.yiqi.db.Ideas
 import io.github.wufei.yiqi.db.Lists
@@ -182,6 +183,7 @@ fun IdeasPane(
     var attachmentDeleteTarget by remember { mutableStateOf<Pair<Ideas, Attachments>?>(null) }
     var isDragHovering by remember { mutableStateOf(false) }
     val audioRecorder = remember { WindowsAudioRecorder() }
+    val ideaSubmitThrottle = remember { SubmitThrottle() }
     val listState = rememberLazyStaggeredGridState()
 
     val localModalOpen = editingIdea != null || deletingIdea != null || pickingDateIdea != null ||
@@ -284,16 +286,11 @@ fun IdeasPane(
         }
     }
 
-    fun todayQuickDueMillis(): Long {
-        val now = System.currentTimeMillis()
-        val nowLocal = local(now)
-        val (h, m) = if (nowLocal.hour < 22) (nowLocal.hour + 1) to 0 else 23 to 30
-        return nowLocal.date.atTime(h, m).toInstant(desktopZone).toEpochMilliseconds()
-    }
+    fun todayQuickDueMillis(): Long = TaskTime.defaultTodayDueMillis(System.currentTimeMillis(), desktopZone)
 
     fun tomorrowQuickDueMillis(): Long {
         val now = System.currentTimeMillis()
-        return local(now).date.plus(DatePeriod(days = 1)).atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds()
+        return TaskTime.defaultDateDueMillis(local(now).date.plus(DatePeriod(days = 1)), desktopZone)
     }
 
     fun executeQuickTaskConversion(idea: Ideas, dueMillis: Long, label: String, allowDrop: Boolean) {
@@ -432,7 +429,9 @@ fun IdeasPane(
                 maxLines = 4,
                 modifier = Modifier.fillMaxWidth().focusRequester(quickAddFocus).onPreviewKeyEvent { ev ->
                     if (ev.type == KeyEventType.KeyDown) {
-                        when {
+                        if (ev.key == Key.Enter && input.composition != null) {
+                            false
+                        } else when {
                             ev.key == Key.Enter && ev.isShiftPressed -> {
                                 insertInputNewline()
                                 true
@@ -441,8 +440,10 @@ fun IdeasPane(
                                 insertInputNewline()
                                 true
                             }
-                            ev.key == Key.Enter && !ev.isCtrlPressed && !ev.isAltPressed -> {
-                                submitIdea()
+                            ev.shouldCommitOnEnter(input.composition) -> {
+                                if (ideaSubmitThrottle.tryAcquire(input.text, System.currentTimeMillis())) {
+                                    submitIdea()
+                                }
                                 true
                             }
                             ev.isCtrlPressed && ev.key == Key.V &&
@@ -652,7 +653,7 @@ fun IdeasPane(
                 TextButton(onClick = {
                     dateState.selectedDateMillis?.let { picked ->
                         val d = Instant.fromEpochMilliseconds(picked).toLocalDateTime(TimeZone.UTC).date
-                        val due = d.atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds()
+                        val due = TaskTime.defaultDateDueMillis(d, desktopZone)
                         requestTaskConversion(target, due, dateHead(due), openEditor = false)
                     }
                     pickingDateIdea = null

@@ -86,6 +86,7 @@ import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.atTime
 import kotlinx.datetime.toInstant
 import io.github.wufei.yiqi.core.TaskGrouper
+import io.github.wufei.yiqi.core.TaskReschedule
 import io.github.wufei.yiqi.db.Tasks
 
 /** 待办页：列表⇄日历双态。FAB 新建（与记事页一致）+ 分组列表 + 批量操作 + 搜索。项目视图路由到 ProjectsScreen。 */
@@ -407,13 +408,7 @@ fun TasksScreen(
                         val ld = java.time.Instant.ofEpochMilli(millis).atZone(java.time.ZoneOffset.UTC).toLocalDate()
                         val date = LocalDate(ld.year, ld.monthValue, ld.dayOfMonth)
                         val now = System.currentTimeMillis()
-                        selected.forEach { id ->
-                            val t = all.firstOrNull { it._id == id } ?: return@forEach
-                            val od = t.due?.let { Ui.local(it) }
-                            val nd = date.atTime(od?.hour ?: 9, od?.minute ?: 0).toInstant(Ui.zone).toEpochMilliseconds()
-                            val ne = t.end?.takeIf { it > 0L }?.let { val oe = Ui.local(it); date.atTime(oe.hour, oe.minute).toInstant(Ui.zone).toEpochMilliseconds() }
-                            app.db.yiqi.tasksQueries.setTaskDue(nd, ne, now, id)
-                        }
+                        TaskReschedule.rescheduleTasksToDate(app.db, selected, date, Ui.zone, now)
                         Reminders.rescheduleAll(app)
                         selected = setOf(); showReschedule = false; onBump()
                     }

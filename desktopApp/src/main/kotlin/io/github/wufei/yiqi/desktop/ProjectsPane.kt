@@ -81,6 +81,7 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
@@ -88,9 +89,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.wufei.yiqi.core.ProjectActions
 import io.github.wufei.yiqi.core.TaskGrouper
+import io.github.wufei.yiqi.core.TaskReschedule
+import io.github.wufei.yiqi.core.TaskTime
 import io.github.wufei.yiqi.db.Subs
 import io.github.wufei.yiqi.db.Tasks
 import kotlinx.datetime.DatePeriod
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.atTime
 import kotlinx.datetime.number
@@ -364,8 +368,19 @@ fun ProjectsPane(
                                                 onFocusTaskChange(item.task._id)
                                                 viewMode = ProjectViewMode.GRAPH
                                             },
-                                            onSchedule = { due ->
-                                                ProjectActions.scheduleMainTask(db, item.task._id, due, null, System.currentTimeMillis())
+                                            onSchedule = { date ->
+                                                val now = System.currentTimeMillis()
+                                                if (item.task.due != null) {
+                                                    TaskReschedule.rescheduleTaskToDate(db, item.task._id, date, desktopZone, now)
+                                                } else {
+                                                    ProjectActions.scheduleMainTask(
+                                                        db,
+                                                        item.task._id,
+                                                        TaskTime.defaultDateDueMillis(date, desktopZone),
+                                                        null,
+                                                        now,
+                                                    )
+                                                }
                                                 DesktopApp.bump()
                                             },
                                             onDelete = { deletingTask = item.task },
@@ -538,7 +553,7 @@ private fun ProjectTaskListCard(
     onEdit: () -> Unit,
     onChangePriority: (Long) -> Unit,
     onFocusInGraph: () -> Unit,
-    onSchedule: (Long) -> Unit,
+    onSchedule: (LocalDate) -> Unit,
     onDelete: () -> Unit,
     onRequestDeleteSub: (Subs) -> Unit,
 ) {
@@ -552,17 +567,17 @@ private fun ProjectTaskListCard(
     var menuOffset by remember { mutableStateOf(DpOffset.Zero) }
     var scheduleMenu by remember { mutableStateOf(false) }
     var pickDate by remember { mutableStateOf(false) }
-    var subInput by remember { mutableStateOf("") }
+    var subInput by remember { mutableStateOf(TextFieldValue("")) }
     var addingChildForSubId by remember { mutableStateOf<Long?>(null) }
-    var childInput by remember { mutableStateOf("") }
+    var childInput by remember { mutableStateOf(TextFieldValue("")) }
     var editingSubId by remember { mutableStateOf<Long?>(null) }
-    var editingSubText by remember { mutableStateOf("") }
+    var editingSubText by remember { mutableStateOf(TextFieldValue("")) }
+    val subInputThrottle = remember { SubmitThrottle() }
     val density = LocalDensity.current
 
     val nowMs = System.currentTimeMillis()
     val todayDate = remember(nowMs / 60_000L) { local(nowMs).date }
-    val isToday = t.due != null && local(t.due!!).date == todayDate
-    val isTomorrow = t.due != null && local(t.due!!).date == todayDate.plus(DatePeriod(days = 1))
+    val timeBadge = formatTaskTimeBadge(item.timeStatus, t.due, t.end, todayDate, desktopZone)
 
     val visibleTreeNodes = remember(item.subTree, collapsedSubIds, expanded) {
         if (expanded) ProjectTaskModel.flattenVisibleSubTree(item.subTree, collapsedSubIds) else emptyList()
@@ -673,14 +688,24 @@ private fun ProjectTaskListCard(
                             .background(
                                 when {
                                     t.due == null -> MaterialTheme.colorScheme.surfaceContainerLow
-                                    item.overdue -> Pal.danger.copy(alpha = if (dark) 0.22f else 0.12f)
-                                    isToday -> Candy.soft(DomainKind.TASK, dark)
+                                    item.timeStatus == TaskTime.TaskTimeStatus.OVERDUE_PAST_DAY ->
+                                        Pal.danger.copy(alpha = if (dark) 0.22f else 0.12f)
+                                    item.timeStatus == TaskTime.TaskTimeStatus.TODAY_PAST ->
+                                        Pal.priorityMid.copy(alpha = if (dark) 0.22f else 0.12f)
+                                    item.timeStatus == TaskTime.TaskTimeStatus.IN_PROGRESS -> Candy.soft(DomainKind.TASK, dark)
+                                    item.timeStatus == TaskTime.TaskTimeStatus.UPCOMING &&
+                                        timeBadge.tone == TaskTimeBadgeTone.ACCENT -> Candy.soft(DomainKind.TASK, dark)
                                     else -> MaterialTheme.colorScheme.surfaceContainerLow
                                 },
                             )
                             .border(
                                 1.dp,
-                                if (item.overdue) Pal.danger.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                                when (item.timeStatus) {
+                                    TaskTime.TaskTimeStatus.OVERDUE_PAST_DAY -> Pal.danger.copy(alpha = 0.5f)
+                                    TaskTime.TaskTimeStatus.TODAY_PAST -> Pal.priorityMid.copy(alpha = 0.5f)
+                                    TaskTime.TaskTimeStatus.IN_PROGRESS -> MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                                    else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                                },
                                 RoundedCornerShape(Pal.radiusCapsule),
                             )
                             .clickable { scheduleMenu = true }
@@ -689,20 +714,15 @@ private fun ProjectTaskListCard(
                         if (t.due == null) {
                             Text("+ 排期", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         } else {
-                            val dayPrefix = when {
-                                isToday -> "今天"
-                                isTomorrow -> "明天"
-                                else -> "${local(t.due!!).month.number}月${local(t.due!!).day}日"
-                            }
-                            val label = "$dayPrefix ${timeOf(t.due!!)}"
                             Text(
-                                if (item.overdue) "$label · 已逾期" else label,
+                                timeBadge.text,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = when {
-                                    item.overdue -> Pal.danger
-                                    isToday -> Candy.ink(DomainKind.TASK, dark)
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                color = when (timeBadge.tone) {
+                                    TaskTimeBadgeTone.DANGER -> Pal.danger
+                                    TaskTimeBadgeTone.WARNING -> Pal.priorityMid
+                                    TaskTimeBadgeTone.ACCENT -> Pal.accent
+                                    TaskTimeBadgeTone.NORMAL, TaskTimeBadgeTone.MUTED -> MaterialTheme.colorScheme.onSurfaceVariant
                                 },
                                 maxLines = 1,
                                 softWrap = false,
@@ -712,17 +732,17 @@ private fun ProjectTaskListCard(
                     DropdownMenu(expanded = scheduleMenu, onDismissRequest = { scheduleMenu = false }) {
                         val today = local(System.currentTimeMillis()).date
                         DropdownMenuItem(
-                            text = { Text("今天 09:00") },
+                            text = { Text("今天") },
                             onClick = {
                                 scheduleMenu = false
-                                onSchedule(today.atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds())
+                                onSchedule(today)
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text("明天 09:00") },
+                            text = { Text("明天") },
                             onClick = {
                                 scheduleMenu = false
-                                onSchedule(today.plus(DatePeriod(days = 1)).atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds())
+                                onSchedule(today.plus(DatePeriod(days = 1)))
                             },
                         )
                         DropdownMenuItem(text = { Text("选择日期…") }, onClick = { scheduleMenu = false; pickDate = true })
@@ -761,10 +781,10 @@ private fun ProjectTaskListCard(
                                 editing = editingSubId == sub._id,
                                 editingText = editingSubText,
                                 onEditingTextChange = { editingSubText = it },
-                                onStartEdit = { editingSubId = sub._id; editingSubText = sub.title },
+                                onStartEdit = { editingSubId = sub._id; editingSubText = TextFieldValue(sub.title) },
                                 onCommitEdit = {
-                                    if (editingSubText.trim().isNotEmpty()) {
-                                        ProjectActions.renameSubtask(db, sub._id, editingSubText, System.currentTimeMillis())
+                                    if (editingSubText.text.trim().isNotEmpty()) {
+                                        ProjectActions.renameSubtask(db, sub._id, editingSubText.text, System.currentTimeMillis())
                                     }
                                     editingSubId = null
                                     DesktopApp.bump()
@@ -782,7 +802,7 @@ private fun ProjectTaskListCard(
                                 onStartAddChild = {
                                     if (sub._id in collapsedSubIds) onToggleSubCollapse(sub._id)
                                     addingChildForSubId = sub._id
-                                    childInput = ""
+                                    childInput = TextFieldValue("")
                                 },
                                 onMove = { up ->
                                     ProjectActions.moveSubtaskSibling(db, t._id, sub._id, up, System.currentTimeMillis())
@@ -798,7 +818,7 @@ private fun ProjectTaskListCard(
                                     text = childInput,
                                     onTextChange = { childInput = it },
                                     onSubmit = {
-                                        val clean = childInput.trim()
+                                        val clean = childInput.text.trim()
                                         if (clean.isNotEmpty()) {
                                             ProjectActions.addSubtask(
                                                 db = db,
@@ -810,11 +830,11 @@ private fun ProjectTaskListCard(
                                             DesktopApp.bump()
                                         }
                                         addingChildForSubId = null
-                                        childInput = ""
+                                        childInput = TextFieldValue("")
                                     },
                                     onCancel = {
                                         addingChildForSubId = null
-                                        childInput = ""
+                                        childInput = TextFieldValue("")
                                     },
                                 )
                             }
@@ -829,19 +849,21 @@ private fun ProjectTaskListCard(
                                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurface),
                                 cursorBrush = SolidColor(accent),
                                 modifier = Modifier.weight(1f).height(28.dp).onPreviewKeyEvent { ev ->
-                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
-                                        val clean = subInput.trim()
-                                        if (clean.isNotEmpty()) {
+                                    if (ev.shouldCommitOnEnter(subInput.composition)) {
+                                        val clean = subInput.text.trim()
+                                        if (clean.isNotEmpty() && subInputThrottle.tryAcquire(clean, System.currentTimeMillis())) {
                                             ProjectActions.addSubtask(db, t._id, clean, System.currentTimeMillis())
                                             DesktopApp.bump()
-                                            subInput = ""
+                                            subInput = TextFieldValue("")
                                         }
                                         true
+                                    } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
+                                        false
                                     } else false
                                 },
                                 decorationBox = { inner ->
                                     Box(contentAlignment = Alignment.CenterStart) {
-                                        if (subInput.isEmpty()) {
+                                        if (subInput.text.isEmpty()) {
                                             Text("添加一级子任务，回车连续添加", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1)
                                         }
                                         inner()
@@ -875,7 +897,7 @@ private fun ProjectTaskListCard(
                 TextButton(onClick = {
                     state.selectedDateMillis?.let { picked ->
                         val d = Instant.fromEpochMilliseconds(picked).toLocalDateTime(TimeZone.UTC).date
-                        onSchedule(d.atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds())
+                        onSchedule(d)
                     }
                     pickDate = false
                 }) { Text("确定") }
@@ -1053,7 +1075,8 @@ private fun ProjectQuadrantCard(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     var expanded by remember { mutableStateOf(false) }
-    var subInput by remember { mutableStateOf("") }
+    var subInput by remember { mutableStateOf(TextFieldValue("")) }
+    val subInputThrottle = remember { SubmitThrottle() }
     var menuOpen by remember { mutableStateOf(false) }
     var menuOffset by remember { mutableStateOf(DpOffset.Zero) }
     val density = LocalDensity.current
@@ -1061,6 +1084,9 @@ private fun ProjectQuadrantCard(
     val flatTree = remember(item.subTree, expanded) {
         if (expanded) ProjectTaskModel.flattenVisibleSubTree(item.subTree, emptySet()) else emptyList()
     }
+    val nowMs = System.currentTimeMillis()
+    val todayDate = remember(nowMs / 60_000L) { local(nowMs).date }
+    val quadrantTimeBadge = formatTaskTimeBadge(item.timeStatus, t.due, t.end, todayDate, desktopZone)
 
     Box(Modifier.fillMaxWidth()) {
         Surface(
@@ -1129,12 +1155,16 @@ private fun ProjectQuadrantCard(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("子任务 ${item.doneSubs}/${item.totalSubs}", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
-                    t.due?.let { due ->
-                        val ld = local(due).date
+                    if (quadrantTimeBadge.text.isNotEmpty()) {
                         Text(
-                            "${ld.month.number}月${ld.day}日 ${timeOf(due)}",
+                            quadrantTimeBadge.text,
                             fontSize = 11.sp,
-                            color = if (item.overdue) Pal.danger else MaterialTheme.colorScheme.outline,
+                            color = when (quadrantTimeBadge.tone) {
+                                TaskTimeBadgeTone.DANGER -> Pal.danger
+                                TaskTimeBadgeTone.WARNING -> Pal.priorityMid
+                                TaskTimeBadgeTone.ACCENT -> Pal.accent
+                                TaskTimeBadgeTone.NORMAL, TaskTimeBadgeTone.MUTED -> MaterialTheme.colorScheme.outline
+                            },
                         )
                     }
                 }
@@ -1201,19 +1231,21 @@ private fun ProjectQuadrantCard(
                         textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface),
                         cursorBrush = SolidColor(accent),
                         modifier = Modifier.fillMaxWidth().height(24.dp).onPreviewKeyEvent { ev ->
-                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
-                                val clean = subInput.trim()
-                                if (clean.isNotEmpty()) {
+                            if (ev.shouldCommitOnEnter(subInput.composition)) {
+                                val clean = subInput.text.trim()
+                                if (clean.isNotEmpty() && subInputThrottle.tryAcquire(clean, System.currentTimeMillis())) {
                                     ProjectActions.addSubtask(db, t._id, clean, System.currentTimeMillis())
                                     DesktopApp.bump()
-                                    subInput = ""
+                                    subInput = TextFieldValue("")
                                 }
                                 true
+                            } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
+                                false
                             } else false
                         },
                         decorationBox = { inner ->
                             Box(contentAlignment = Alignment.CenterStart) {
-                                if (subInput.isEmpty()) Text("+ 回车新增一级子任务", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                                if (subInput.text.isEmpty()) Text("+ 回车新增一级子任务", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
                                 inner()
                             }
                         },
@@ -1396,7 +1428,7 @@ private fun SubtaskQuadrantCard(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     var addingChild by remember { mutableStateOf(false) }
-    var childText by remember { mutableStateOf("") }
+    var childText by remember { mutableStateOf(TextFieldValue("")) }
     var menuOpen by remember { mutableStateOf(false) }
     var menuOffset by remember { mutableStateOf(DpOffset.Zero) }
     val density = LocalDensity.current
@@ -1456,7 +1488,7 @@ private fun SubtaskQuadrantCard(
                     )
                     if (hovered || menuOpen) {
                         DesktopTooltip("添加下级子任务") {
-                            IconButton(onClick = { addingChild = true; childText = "" }, modifier = Modifier.size(20.dp)) {
+                            IconButton(onClick = { addingChild = true; childText = TextFieldValue("") }, modifier = Modifier.size(20.dp)) {
                                 Icon(Icons.Filled.Add, "添加下级", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
                             }
                         }
@@ -1479,12 +1511,12 @@ private fun SubtaskQuadrantCard(
                         text = childText,
                         onTextChange = { childText = it },
                         onSubmit = {
-                            val clean = childText.trim()
+                            val clean = childText.text.trim()
                             if (clean.isNotEmpty()) onAddChild(clean)
                             addingChild = false
-                            childText = ""
+                            childText = TextFieldValue("")
                         },
-                        onCancel = { addingChild = false; childText = "" },
+                        onCancel = { addingChild = false; childText = TextFieldValue("") },
                     )
                 }
             }
@@ -1492,7 +1524,7 @@ private fun SubtaskQuadrantCard(
 
         DesktopContextMenu(expanded = menuOpen, offset = menuOffset, onDismissRequest = { menuOpen = false }) {
             DesktopMenuItem(if (done) "标记为未完成" else "标记为已完成", Icons.Filled.Check) { menuOpen = false; onToggle() }
-            DesktopMenuItem("添加下级子任务", Icons.Filled.Add) { menuOpen = false; addingChild = true; childText = "" }
+            DesktopMenuItem("添加下级子任务", Icons.Filled.Add) { menuOpen = false; addingChild = true; childText = TextFieldValue("") }
             DesktopMenuItem("在连接图中聚焦所属项目") { menuOpen = false; onFocusInGraph() }
             DesktopMenuDivider()
             listOf(3L, 2L, 0L).filter { it != Pal.normalizePriority(sub.priority) }.forEach { target ->
@@ -1517,8 +1549,8 @@ private fun SubRow(
     node: SubtaskNode,
     collapsed: Boolean,
     editing: Boolean,
-    editingText: String,
-    onEditingTextChange: (String) -> Unit,
+    editingText: TextFieldValue,
+    onEditingTextChange: (TextFieldValue) -> Unit,
     onStartEdit: () -> Unit,
     onCommitEdit: () -> Unit,
     onCancelEdit: () -> Unit,
@@ -1535,6 +1567,7 @@ private fun SubRow(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     var prioMenu by remember { mutableStateOf(false) }
+    val editThrottle = remember { SubmitThrottle() }
     val indent = (node.depth.coerceAtMost(5) * 20).dp
 
     Row(
@@ -1589,8 +1622,11 @@ private fun SubRow(
                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface),
                 cursorBrush = SolidColor(accent),
                 modifier = Modifier.weight(1f).onPreviewKeyEvent { ev ->
-                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
-                        onCommitEdit(); true
+                    if (ev.shouldCommitOnEnter(editingText.composition)) {
+                        if (editThrottle.tryAcquire(editingText.text.trim(), System.currentTimeMillis())) onCommitEdit()
+                        true
+                    } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
+                        false
                     } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
                         onCancelEdit(); true
                     } else false
@@ -1660,12 +1696,13 @@ private fun SubRow(
 private fun InlineChildSubInput(
     indent: androidx.compose.ui.unit.Dp,
     accent: Color,
-    text: String,
-    onTextChange: (String) -> Unit,
+    text: TextFieldValue,
+    onTextChange: (TextFieldValue) -> Unit,
     onSubmit: () -> Unit,
     onCancel: () -> Unit,
 ) {
     val focus = remember { FocusRequester() }
+    val throttle = remember { SubmitThrottle() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -1686,15 +1723,18 @@ private fun InlineChildSubInput(
             textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface),
             cursorBrush = SolidColor(accent),
             modifier = Modifier.weight(1f).focusRequester(focus).onPreviewKeyEvent { ev ->
-                if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
-                    onSubmit(); true
+                if (ev.shouldCommitOnEnter(text.composition)) {
+                    if (throttle.tryAcquire(text.text.trim(), System.currentTimeMillis())) onSubmit()
+                    true
+                } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
+                    false
                 } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
                     onCancel(); true
                 } else false
             },
             decorationBox = { inner ->
                 Box(contentAlignment = Alignment.CenterStart) {
-                    if (text.isEmpty()) Text("输入下级子任务名称，回车确认（Esc 取消）", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.outline)
+                    if (text.text.isEmpty()) Text("输入下级子任务名称，回车确认（Esc 取消）", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.outline)
                     inner()
                 }
             },

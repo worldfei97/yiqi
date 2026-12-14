@@ -65,12 +65,14 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.wufei.yiqi.core.TaskGrouper
+import io.github.wufei.yiqi.core.TaskTime
 import io.github.wufei.yiqi.db.Tasks
 import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.atTime
@@ -80,8 +82,9 @@ import kotlinx.datetime.toInstant
 import kotlin.time.ExperimentalTime
 
 internal fun tomorrow9amMillis(): Long {
-    val today = local(System.currentTimeMillis()).date
-    return today.plus(DatePeriod(days = 1)).atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds()
+    val now = System.currentTimeMillis()
+    val tomorrow = local(now).date.plus(DatePeriod(days = 1))
+    return TaskTime.defaultDateDueMillis(tomorrow, desktopZone)
 }
 
 private data class QuadrantVisualStyle(
@@ -213,13 +216,15 @@ private fun PlanQuadrantWindow(
     val quadrant = bucket.quadrant
     val style = quadrantVisualStyle(quadrant, dark)
     val listState = rememberLazyListState()
-    var quickText by remember(quadrant) { mutableStateOf("") }
+    var quickText by remember(quadrant) { mutableStateOf(TextFieldValue("")) }
+    val quickThrottle = remember(quadrant) { SubmitThrottle() }
 
     fun submitQuick() {
-        val clean = quickText.trim()
+        val clean = quickText.text.trim()
         if (clean.isEmpty()) return
+        if (!quickThrottle.tryAcquire(clean, System.currentTimeMillis())) return
         onQuickAdd(clean, quadrant)
-        quickText = ""
+        quickText = TextFieldValue("")
     }
 
     Surface(
@@ -308,16 +313,18 @@ private fun PlanQuadrantWindow(
                     ),
                     cursorBrush = SolidColor(style.accent),
                     modifier = Modifier.weight(1f).height(30.dp).onPreviewKeyEvent { ev ->
-                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
+                        if (ev.shouldCommitOnEnter(quickText.composition)) {
                             submitQuick()
                             true
+                        } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
+                            false
                         } else {
                             false
                         }
                     },
                     decorationBox = { inner ->
                         Box(contentAlignment = Alignment.CenterStart) {
-                            if (quickText.isEmpty()) {
+                            if (quickText.text.isEmpty()) {
                                 Text(
                                     "回车添加${quadrant.shortTitle}（默认明天 09:00）",
                                     fontSize = 11.5.sp,
@@ -330,7 +337,7 @@ private fun PlanQuadrantWindow(
                         }
                     },
                 )
-                if (quickText.isNotBlank()) {
+                if (quickText.text.isNotBlank()) {
                     DesktopTooltip("添加到${quadrant.shortTitle}") {
                         IconButton(onClick = { submitQuick() }, modifier = Modifier.size(26.dp)) {
                             Icon(Icons.Filled.Check, "添加", modifier = Modifier.size(15.dp), tint = style.accent)
@@ -420,14 +427,8 @@ private fun PlanQuadrantTaskCard(
 
     val nowMs = System.currentTimeMillis()
     val todayDate = remember(nowMs / 60_000L) { local(nowMs).date }
-    val tomorrowDate = remember(todayDate) { todayDate.plus(DatePeriod(days = 1)) }
-    val dueLabel = remember(task.due, task.end, tomorrowDate) {
-        val d = task.due ?: return@remember ""
-        val ld = local(d).date
-        val prefix = if (ld == tomorrowDate) "明天" else "${ld.month.number}月${ld.day}日"
-        val range = timeOf(d) + (task.end?.takeIf { it > 0L }?.let { "–" + timeOf(it) } ?: "")
-        "$prefix $range"
-    }
+    val timeStatus = TaskTime.classify(done, task.due, task.end, desktopZone, nowMs)
+    val timeBadge = formatTaskTimeBadge(timeStatus, task.due, task.end, todayDate, desktopZone)
     val otherQuadrants = remember(quadrant) {
         TaskGrouper.PlanQuadrant.entries.filter { it != quadrant }
     }
@@ -557,11 +558,16 @@ private fun PlanQuadrantTaskCard(
                             )
                         }
                     }
-                    if (dueLabel.isNotEmpty()) {
+                    if (timeBadge.text.isNotEmpty()) {
                         Text(
-                            dueLabel,
+                            timeBadge.text,
                             fontSize = 11.5.sp,
-                            color = MaterialTheme.colorScheme.outline,
+                            color = when (timeBadge.tone) {
+                                TaskTimeBadgeTone.DANGER -> Pal.danger
+                                TaskTimeBadgeTone.WARNING -> Pal.priorityMid
+                                TaskTimeBadgeTone.ACCENT -> Pal.accent
+                                TaskTimeBadgeTone.NORMAL, TaskTimeBadgeTone.MUTED -> MaterialTheme.colorScheme.outline
+                            },
                             maxLines = 1,
                         )
                     }
@@ -590,7 +596,7 @@ private fun PlanQuadrantTaskCard(
             DesktopMenuDivider()
             DesktopMenuItem(if (done) "标记为未完成" else "标记为已完成", Icons.Filled.Check) { contextMenuOpen = false; onToggleDone() }
             DesktopMenuItem("编辑待办", Icons.Filled.Edit) { contextMenuOpen = false; onEdit() }
-            DesktopMenuItem("改期到明天 09:00", Icons.Filled.DateRange) { contextMenuOpen = false; onRescheduleTomorrow() }
+            DesktopMenuItem("改期到明天", Icons.Filled.DateRange) { contextMenuOpen = false; onRescheduleTomorrow() }
             DesktopMenuItem("退回想法", IcIdea) { contextMenuOpen = false; onReturnToIdea() }
             DesktopMenuDivider()
             DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.danger) { contextMenuOpen = false; onDelete() }
