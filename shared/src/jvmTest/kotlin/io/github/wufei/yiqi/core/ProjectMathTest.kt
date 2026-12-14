@@ -1,13 +1,18 @@
+@file:OptIn(ExperimentalTime::class)
+
 package io.github.wufei.yiqi.core
 
 import io.github.wufei.yiqi.db.Projects
 import io.github.wufei.yiqi.db.Subs
 import io.github.wufei.yiqi.db.Tasks
+import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toInstant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.time.ExperimentalTime
 
 /**
  * 项目加权进度口径（双端共用）：
@@ -161,5 +166,27 @@ class ProjectMathTest {
         assertEquals(listOf(1L), ProjectMath.filterTasks(tasks, ProjectMath.TaskFilter.SCHEDULED).map { it._id })
         assertEquals(listOf(3L), ProjectMath.filterTasks(tasks, ProjectMath.TaskFilter.DONE).map { it._id })
         assertEquals(3, ProjectMath.filterTasks(tasks, ProjectMath.TaskFilter.ALL).size)
+    }
+
+    @Test fun `逾期判断使用本地自然日边界并兼容旧end为0`() {
+        val ny = TimeZone.of("America/New_York")
+        fun nyMs(year: Int, month: Int, day: Int, hour: Int, minute: Int): Long =
+            LocalDateTime(year, month, day, hour, minute).toInstant(ny).toEpochMilliseconds()
+        // 2026-03-08 是纽约夏令时春跳日（23 小时）
+        val dstNow = nyMs(2026, 3, 8, 0, 30)
+        val tasks = listOf(
+            task(1, due = nyMs(2026, 3, 7, 23, 30)), // 跨天逾期
+            task(2, due = nyMs(2026, 3, 8, 0, 15)), // 今天凌晨，不逾期
+            task(3, due = nyMs(2026, 3, 7, 23, 0)).copy(end = nyMs(2026, 3, 8, 1, 0)), // 结束跨到今天，不逾期
+            task(4, due = nyMs(2026, 3, 7, 23, 30)).copy(end = 0L), // end=0 兼容按 due 判定，逾期
+            task(5, done = 1L, due = nyMs(2026, 3, 7, 23, 30)), // 已完成不逾期
+        )
+        val summary = ProjectMath.summarizeProject(project(1), tasks, emptyMap(), ny, dstNow)
+        assertEquals(2, summary.overdueCount)
+        assertTrue(summary.tasks.first { it.task._id == 1L }.overdue)
+        assertFalse(summary.tasks.first { it.task._id == 2L }.overdue)
+        assertFalse(summary.tasks.first { it.task._id == 3L }.overdue)
+        assertTrue(summary.tasks.first { it.task._id == 4L }.overdue)
+        assertFalse(summary.tasks.first { it.task._id == 5L }.overdue)
     }
 }

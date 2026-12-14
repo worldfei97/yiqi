@@ -304,4 +304,75 @@ class ProjectActionsTest {
             db.driver.close()
         }
     }
+
+    @Test fun `已排期主任务改期保留持续时长与提醒偏移和UUID并清除snooze`() {
+        val db = memDb()
+        try {
+            val pid = ProjectActions.createProject(db, "改期项目", color = 1L, nowMillis = now)!!
+            val due = now + 100_000L
+            val duration = 90 * 60_000L
+            val end = due + duration
+            val t = ProjectActions.addMainTask(db, pid, "已排期", priority = 2L, due = due, end = end, nowMillis = now)!!
+            // 默认提醒替换为提前 15 分钟，并制造一个旧贪睡时间
+            Reminds.replace(db, t, listOf(15), now + 1)
+            val remBefore = db.yiqi.remindersQueries.selectForTask(t).executeAsList().single()
+            val oldSnooze = due - 15 * 60_000L + 600_000L
+            db.yiqi.remindersQueries.setSnooze(oldSnooze, now + 2, remBefore._id)
+            val totalRemindersBefore = db.yiqi.remindersQueries.selectAllReminders().executeAsList().size
+
+            val newDue = due + 86_400_000L
+            ProjectActions.scheduleMainTask(db, t, newDue, endMillis = null, nowMillis = now + 3)
+
+            val after = db.yiqi.tasksQueries.selectTaskById(t).executeAsOne()
+            assertEquals(newDue, after.due)
+            assertEquals(newDue + duration, after.end)
+            assertEquals(2L, after.priority)
+            assertEquals(pid, after.project_id)
+            val active = db.yiqi.remindersQueries.selectForTask(t).executeAsList()
+            assertEquals(1, active.size)
+            assertEquals(15L, active.single().minutes)
+            assertEquals(remBefore.uuid, active.single().uuid)
+            assertNull(active.single().snooze)
+            assertEquals(totalRemindersBefore, db.yiqi.remindersQueries.selectAllReminders().executeAsList().size)
+
+            // 调用方显式传有效结束时间时，以显式结束时间为准
+            val explicitEnd = newDue + 3_600_000L
+            ProjectActions.scheduleMainTask(db, t, newDue, endMillis = explicitEnd, nowMillis = now + 4)
+            assertEquals(explicitEnd, db.yiqi.tasksQueries.selectTaskById(t).executeAsOne().end)
+            assertEquals(totalRemindersBefore, db.yiqi.remindersQueries.selectAllReminders().executeAsList().size)
+        } finally {
+            db.driver.close()
+        }
+    }
+
+    @Test fun `已排期主任务改期不重新启用已关闭提醒且无有效时长保持无结束`() {
+        val db = memDb()
+        try {
+            val pid = ProjectActions.createProject(db, "关闭提醒项目", color = 1L, nowMillis = now)!!
+            val due = now + 200_000L
+            val t = ProjectActions.addMainTask(db, pid, "无提醒", due = due, end = null, nowMillis = now)!!
+            Reminds.replace(db, t, emptyList(), now + 1)
+            assertTrue(db.yiqi.remindersQueries.selectForTask(t).executeAsList().isEmpty())
+            val totalBefore = db.yiqi.remindersQueries.selectAllReminders().executeAsList().size
+
+            val newDue = due + 2 * 86_400_000L
+            ProjectActions.scheduleMainTask(db, t, newDue, nowMillis = now + 2)
+            val after = db.yiqi.tasksQueries.selectTaskById(t).executeAsOne()
+            assertEquals(newDue, after.due)
+            assertNull(after.end)
+            assertTrue(db.yiqi.remindersQueries.selectForTask(t).executeAsList().isEmpty(), "已关闭提醒不得被改期重新启用")
+            assertEquals(totalBefore, db.yiqi.remindersQueries.selectAllReminders().executeAsList().size)
+
+            // 旧数据 end = 0：无有效持续时长，改期后保持无结束时间，空提醒也不补默认提醒
+            db.yiqi.tasksQueries.insertOneOff("旧任务", "", 0L, 0L, now, due, 0L, null, "legacy-end-0", now)
+            val legacyId = db.yiqi.tasksQueries.selectTaskIdByUuid("legacy-end-0").executeAsOne()
+            ProjectActions.scheduleMainTask(db, legacyId, newDue, nowMillis = now + 3)
+            val legacy = db.yiqi.tasksQueries.selectTaskById(legacyId).executeAsOne()
+            assertEquals(newDue, legacy.due)
+            assertNull(legacy.end)
+            assertTrue(db.yiqi.remindersQueries.selectForTask(legacyId).executeAsList().isEmpty())
+        } finally {
+            db.driver.close()
+        }
+    }
 }

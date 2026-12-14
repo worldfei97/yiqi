@@ -237,7 +237,12 @@ object ProjectActions {
         }
     }
 
-    /** 快捷排期：写 due/end 并在无提醒时补默认提醒（准时）。 */
+    /**
+     * 快捷排期：
+     * - 首次排期（原 `due == null`）：写入 due/end，并仅在提醒为空时补默认准时提醒；
+     * - 已排期任务改期：未显式传入有效结束时间时自动保留原持续时长，清除旧 snooze；
+     *   绝不因提醒为空而重新启用已关闭的提醒。
+     */
     fun scheduleMainTask(
         db: Db,
         taskId: Long,
@@ -245,10 +250,25 @@ object ProjectActions {
         endMillis: Long? = null,
         nowMillis: Long,
     ) {
+        val existing = db.yiqi.tasksQueries.selectTaskById(taskId).executeAsOneOrNull() ?: return
+        val oldDue = existing.due
+        val oldEnd = existing.end
         db.yiqi.transaction {
-            db.yiqi.tasksQueries.setTaskDue(dueMillis, endMillis?.takeIf { it > 0L }, nowMillis, taskId)
-            if (Reminds.load(db, taskId).isEmpty()) {
-                Reminds.replace(db, taskId, listOf(0), nowMillis)
+            if (oldDue == null) {
+                db.yiqi.tasksQueries.setTaskDue(dueMillis, endMillis?.takeIf { it > 0L }, nowMillis, taskId)
+                if (Reminds.load(db, taskId).isEmpty()) {
+                    Reminds.replace(db, taskId, listOf(0), nowMillis)
+                }
+                db.yiqi.remindersQueries.clearSnoozeForTask(nowMillis, taskId)
+            } else {
+                val explicitEnd = endMillis?.takeIf { it > dueMillis }
+                val targetEnd = explicitEnd ?: if (oldEnd != null && oldEnd > oldDue) {
+                    TaskTime.shiftStartKeepingDuration(oldDue, oldEnd, dueMillis).end
+                } else {
+                    null
+                }
+                db.yiqi.tasksQueries.setTaskDue(dueMillis, targetEnd, nowMillis, taskId)
+                db.yiqi.remindersQueries.clearSnoozeForTask(nowMillis, taskId)
             }
         }
     }
