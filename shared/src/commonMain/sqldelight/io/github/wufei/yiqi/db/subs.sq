@@ -71,6 +71,12 @@ SELECT COUNT(*) FROM subs s LEFT JOIN tasks t ON t._id = s.task WHERE t._id IS N
 selectAllSubs:
 SELECT * FROM subs;
 
+selectAliveSubs:
+SELECT * FROM subs WHERE deleted = 0;
+
+selectAliveSubsForTasks:
+SELECT * FROM subs WHERE deleted = 0 AND task IN ? ORDER BY task, sort, _id;
+
 reparentSubToTask:
 UPDATE subs SET task = ?, parent_id = ?, sort = ?, updated_at = ? WHERE _id = ?;
 

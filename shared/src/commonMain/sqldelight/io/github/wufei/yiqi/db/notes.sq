@@ -57,5 +57,8 @@ DELETE FROM attachments WHERE note IN (SELECT _id FROM notes WHERE deleted <> 0)
 selectAllNotes:
 SELECT * FROM notes;
 
+selectAliveNotes:
+SELECT * FROM notes WHERE deleted = 0;
+
 selectNoteIdByUuid:
 SELECT _id FROM notes WHERE uuid = ?;

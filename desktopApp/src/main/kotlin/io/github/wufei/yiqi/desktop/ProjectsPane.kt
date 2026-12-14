@@ -171,19 +171,14 @@ fun ProjectsPane(
     onOpenNote: (Long) -> Unit = {},
 ) {
     val db = DesktopApp.db
-    val allProjects = remember(version) {
-        db.yiqi.projectsQueries.selectAllProjects().executeAsList()
-    }
-    val aliveProjects = remember(allProjects) { allProjects.filter { it.deleted == 0L } }
-    val aliveProjectIds = remember(aliveProjects) { aliveProjects.mapTo(HashSet()) { it._id } }
-    val allTasks = remember(version) {
-        db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L }
-    }
-    val allSubs = remember(version) {
-        db.yiqi.subsQueries.selectAllSubs().executeAsList().filter { it.deleted == 0L }
-    }
+    val snapshot = remember(version) { DesktopDataCache.getOrLoad(db, version) }
+    val allProjects = snapshot.allProjects
+    val aliveProjects = snapshot.aliveProjects
+    val aliveProjectIds = snapshot.aliveProjectIds
+    val allTasks = snapshot.aliveTasks
+    val allSubs = snapshot.aliveSubs
     val nowMs = System.currentTimeMillis()
-    val summaries = remember(allProjects, allTasks, allSubs, version) {
+    val summaries = remember(snapshot, version) {
         ExplicitProjectModel.summarizeProjects(allProjects, allTasks, allSubs, desktopZone, nowMs)
     }
     val statusCounts = remember(summaries) {

@@ -536,38 +536,22 @@ fun TasksPane(
     val dissolve = LocalDissolveController.current
     val listDensity = DesktopApp.taskListDensity.value
     val focusIds = DesktopApp.todayFocusIds.value
-    val remindersByTask = remember(version) {
-        db.yiqi.remindersQueries.selectAllReminders().executeAsList()
-            .filter { it.deleted == 0L }
-            .groupBy({ it.task }, { it.minutes.toInt() })
-            .mapValues { (_, mins) -> mins.distinct().sorted() }
-    }
-    val all = remember(version) {
-        db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L }
-    }
-    val lists = remember(version) {
-        db.yiqi.listsQueries.selectAllLists().executeAsList().filter { it.deleted == 0L }
-    }
-    val allSubs = remember(version) {
-        db.yiqi.subsQueries.selectAllSubs().executeAsList().filter { it.deleted == 0L }
-    }
-    val aliveProjects = remember(version) {
-        db.yiqi.projectsQueries.selectAliveProjects().executeAsList()
-    }
-    val aliveProjectIds = remember(aliveProjects) { aliveProjects.mapTo(HashSet()) { it._id } }
-    val projectsById = remember(aliveProjects) { aliveProjects.associateBy { it._id } }
+    val snapshot = remember(version) { DesktopDataCache.getOrLoad(db, version) }
+    val remindersByTask = snapshot.remindersByTask
+    val all = snapshot.aliveTasks
+    val lists = snapshot.aliveLists
+    val allSubs = snapshot.aliveSubs
+    val aliveProjects = snapshot.aliveProjects
+    val aliveProjectIds = snapshot.aliveProjectIds
+    val projectsById = snapshot.projectsById
     val activeProjectOptions = remember(aliveProjects) {
         aliveProjects.map { QuickAdd.ProjectOption(it._id, it.title) }
     }
-    val subtaskTaskIds = remember(allSubs) { ExplicitProjectModel.tasksWithSubtasksIds(allSubs) }
+    val subtaskTaskIds = snapshot.subtaskTaskIds
     val legacyCandidates = remember(all, allSubs, aliveProjectIds) {
         ExplicitProjectModel.findLegacySubtaskTasks(all, allSubs, aliveProjectIds)
     }
-    val subCountsByTask = remember(version) {
-        allSubs
-            .groupBy { it.task }
-            .mapValues { (_, list) -> list.count { it.done != 0L } to list.size }
-    }
+    val subCountsByTask = snapshot.subCountsByTask
 
     // 多选 / 焦点 / 折叠 / 分组 / 组合筛选
     var selectingMode by remember { mutableStateOf(false) }

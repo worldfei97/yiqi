@@ -1527,7 +1527,7 @@ fun ProjectCalendarView(
                         )
                     }
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.fillMaxWidth()) {
                     for (row in 0 until 6) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                             for (col in 0 until 7) {
@@ -1544,7 +1544,7 @@ fun ProjectCalendarView(
                                         else -> MaterialTheme.colorScheme.surfaceContainerLow
                                     },
                                     border = BorderStroke(if (selected) 1.6.dp else 1.dp, accentBorder),
-                                    modifier = Modifier.weight(1f).heightIn(min = 54.dp).clickable { selectedDate = date },
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).clickable { selectedDate = date },
                                 ) {
                                     Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 3.dp)) {
                                         Text(

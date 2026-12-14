@@ -1050,7 +1050,7 @@ fun ProjectTemplatePickerDialog(
                 Row(Modifier.fillMaxWidth().weight(1f, fill = false), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     // 左侧模板列表
                     Column(
-                        modifier = Modifier.width(290.dp).heightIn(max = 430.dp).verticalScroll(rememberScrollState()),
+                        modifier = Modifier.width(290.dp).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text("内置模板", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
@@ -1085,7 +1085,7 @@ fun ProjectTemplatePickerDialog(
                     Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)))
                     // 右侧编辑区
                     Column(
-                        modifier = Modifier.weight(1f).heightIn(max = 430.dp).verticalScroll(rememberScrollState()),
+                        modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(selected.title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)

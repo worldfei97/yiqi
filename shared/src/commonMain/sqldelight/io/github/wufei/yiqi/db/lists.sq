@@ -27,6 +27,9 @@ SELECT _id FROM lists WHERE uuid = ?;
 selectAllLists:
 SELECT * FROM lists;
 
+selectAliveLists:
+SELECT * FROM lists WHERE deleted = 0;
+
 tombstoneList:
 UPDATE lists SET deleted = ?, updated_at = ? WHERE _id = ?;
 

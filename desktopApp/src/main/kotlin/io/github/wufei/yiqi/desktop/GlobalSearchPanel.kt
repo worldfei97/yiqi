@@ -64,7 +64,9 @@ import io.github.wufei.yiqi.db.Projects
 import io.github.wufei.yiqi.db.Tasks
 import io.github.wufei.yiqi.notes.Markdown
 import io.github.wufei.yiqi.notes.NoteUtils
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 private sealed interface SearchRow {
     data class Header(val title: String, val count: Int) : SearchRow
@@ -108,51 +110,78 @@ fun DesktopGlobalSearchDialog(
         runCatching { focus.requestFocus() }
     }
     val q = query.text.trim()
-    val result = remember(q) {
-        if (q.isEmpty()) NoteUtils.GlobalSearchResult()
-        else NoteUtils.searchAcrossDomains(db, q, limitPerGroup = 20)
+    var result by remember { mutableStateOf(NoteUtils.GlobalSearchResult()) }
+    var subCountsByTask by remember { mutableStateOf(emptyMap<Long, Pair<Int, Int>>()) }
+    var projectResults by remember { mutableStateOf(emptyList<Projects>()) }
+    var completedQuery by remember { mutableStateOf("") }
+    var searching by remember { mutableStateOf(false) }
+
+    LaunchedEffect(q) {
+        if (q.isEmpty()) {
+            result = NoteUtils.GlobalSearchResult()
+            subCountsByTask = emptyMap()
+            projectResults = emptyList()
+            completedQuery = ""
+            searching = false
+            return@LaunchedEffect
+        }
+        searching = true
+        result = NoteUtils.GlobalSearchResult()
+        subCountsByTask = emptyMap()
+        projectResults = emptyList()
+        delay(100)
+        val loaded = withContext(Dispatchers.IO) {
+            val res = NoteUtils.searchAcrossDomains(db, q, limitPerGroup = 20)
+            val subCounts = if (res.tasks.isEmpty()) {
+                emptyMap()
+            } else {
+                db.yiqi.subsQueries.selectAliveSubsForTasks(res.tasks.map { it._id }).executeAsList()
+                    .groupBy { it.task }
+                    .mapValues { (_, list) -> list.count { it.done != 0L } to list.size }
+            }
+            val projects = db.yiqi.projectsQueries.selectAliveProjects().executeAsList().filter { p ->
+                p.title.contains(q, ignoreCase = true) || p.description.contains(q, ignoreCase = true)
+            }.let { ProjectMath.sortProjects(it) }
+            Triple(res, subCounts, projects)
+        }
+        result = loaded.first
+        subCountsByTask = loaded.second
+        projectResults = loaded.third
+        completedQuery = q
+        searching = false
     }
-    val subCountsByTask = remember(q) {
-        if (q.isEmpty()) emptyMap()
-        else db.yiqi.subsQueries.selectAllSubs().executeAsList()
-            .filter { it.deleted == 0L }
-            .groupBy { it.task }
-            .mapValues { (_, list) -> list.count { it.done != 0L } to list.size }
-    }
-    val projectResults = remember(q) {
-        if (q.isEmpty()) emptyList()
-        else db.yiqi.projectsQueries.selectAliveProjects().executeAsList().filter { p ->
-            p.title.contains(q, ignoreCase = true) || p.description.contains(q, ignoreCase = true)
-        }.let { ProjectMath.sortProjects(it) }
-    }
+    val searchPending = q.isNotEmpty() && (searching || completedQuery != q)
+    val effectiveResult = if (completedQuery == q) result else NoteUtils.GlobalSearchResult()
+    val effectiveSubCounts = if (completedQuery == q) subCountsByTask else emptyMap()
+    val effectiveProjectResults = if (completedQuery == q) projectResults else emptyList()
     val showIdeas = domainFilter == 0 || domainFilter == 1
     val showTasks = domainFilter == 0 || domainFilter == 2
     val showProjects = domainFilter == 0 || domainFilter == 5
     val showHabits = domainFilter == 0 || domainFilter == 3
     val showNotes = domainFilter == 0 || domainFilter == 4
 
-    val rows = remember(q, domainFilter, result, projectResults) {
+    val rows = remember(q, domainFilter, effectiveResult, effectiveProjectResults) {
         buildList {
             if (q.isEmpty()) return@buildList
-            if (showTasks && result.tasks.isNotEmpty()) {
-                add(SearchRow.Header("待办", result.tasks.size))
-                result.tasks.forEach { add(SearchRow.TaskRow(it)) }
+            if (showTasks && effectiveResult.tasks.isNotEmpty()) {
+                add(SearchRow.Header("待办", effectiveResult.tasks.size))
+                effectiveResult.tasks.forEach { add(SearchRow.TaskRow(it)) }
             }
-            if (showProjects && projectResults.isNotEmpty()) {
-                add(SearchRow.Header("项目", projectResults.size))
-                projectResults.forEach { add(SearchRow.ProjectRow(it)) }
+            if (showProjects && effectiveProjectResults.isNotEmpty()) {
+                add(SearchRow.Header("项目", effectiveProjectResults.size))
+                effectiveProjectResults.forEach { add(SearchRow.ProjectRow(it)) }
             }
-            if (showIdeas && result.ideas.isNotEmpty()) {
-                add(SearchRow.Header("想法", result.ideas.size))
-                result.ideas.forEach { add(SearchRow.IdeaRow(it)) }
+            if (showIdeas && effectiveResult.ideas.isNotEmpty()) {
+                add(SearchRow.Header("想法", effectiveResult.ideas.size))
+                effectiveResult.ideas.forEach { add(SearchRow.IdeaRow(it)) }
             }
-            if (showHabits && result.habits.isNotEmpty()) {
-                add(SearchRow.Header("习惯", result.habits.size))
-                result.habits.forEach { add(SearchRow.HabitRow(it)) }
+            if (showHabits && effectiveResult.habits.isNotEmpty()) {
+                add(SearchRow.Header("习惯", effectiveResult.habits.size))
+                effectiveResult.habits.forEach { add(SearchRow.HabitRow(it)) }
             }
-            if (showNotes && result.notes.isNotEmpty()) {
-                add(SearchRow.Header("记事", result.notes.size))
-                result.notes.forEach { add(SearchRow.NoteRow(it)) }
+            if (showNotes && effectiveResult.notes.isNotEmpty()) {
+                add(SearchRow.Header("记事", effectiveResult.notes.size))
+                effectiveResult.notes.forEach { add(SearchRow.NoteRow(it)) }
             }
         }
     }
@@ -245,11 +274,11 @@ fun DesktopGlobalSearchDialog(
                 ) {
                     listOf(
                         0 to "全部",
-                        1 to "想法${if (q.isNotEmpty()) " (${result.ideas.size})" else ""}",
-                        2 to "待办${if (q.isNotEmpty()) " (${result.tasks.size})" else ""}",
-                        5 to "项目${if (q.isNotEmpty()) " (${projectResults.size})" else ""}",
-                        3 to "习惯${if (q.isNotEmpty()) " (${result.habits.size})" else ""}",
-                        4 to "记事${if (q.isNotEmpty()) " (${result.notes.size})" else ""}",
+                        1 to "想法${if (q.isNotEmpty()) " (${effectiveResult.ideas.size})" else ""}",
+                        2 to "待办${if (q.isNotEmpty()) " (${effectiveResult.tasks.size})" else ""}",
+                        5 to "项目${if (q.isNotEmpty()) " (${effectiveProjectResults.size})" else ""}",
+                        3 to "习惯${if (q.isNotEmpty()) " (${effectiveResult.habits.size})" else ""}",
+                        4 to "记事${if (q.isNotEmpty()) " (${effectiveResult.notes.size})" else ""}",
                     ).forEach { (idx, label) ->
                         val active = domainFilter == idx
                         Box(
@@ -282,6 +311,13 @@ fun DesktopGlobalSearchDialog(
                             color = MaterialTheme.colorScheme.outline,
                             modifier = Modifier.padding(12.dp),
                         )
+                    } else if (searchPending) {
+                        Text(
+                            "搜索中…",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.padding(12.dp),
+                        )
                     } else if (rows.isEmpty()) {
                         EmptyMascotState("没有找到「$q」")
                     } else {
@@ -290,7 +326,15 @@ fun DesktopGlobalSearchDialog(
                             modifier = Modifier.fillMaxWidth().padding(end = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            itemsIndexed(rows) { _, row ->
+                            itemsIndexed(
+                                rows,
+                                key = { _, row ->
+                                    when (row) {
+                                        is SearchRow.Header -> "h-${row.title}"
+                                        else -> row.key()!!
+                                    }
+                                },
+                            ) { _, row ->
                                 when (row) {
                                     is SearchRow.Header -> Text(
                                         "${row.title} (${row.count})",
@@ -301,18 +345,18 @@ fun DesktopGlobalSearchDialog(
                                     )
                                     is SearchRow.TaskRow -> {
                                         val t = row.task
-                                        val subProg = subCountsByTask[t._id]
+                                        val subProg = effectiveSubCounts[t._id]
                                         SearchResultRow(
                                             selected = selectedKey == row.key(),
                                             onClick = { activate(row.key()) },
                                         ) {
-                                            Box(Modifier.size(8.dp).background(Pal.priority(t.priority), CircleShape))
+                                            Box(Modifier.size(8.dp).background(Pal.priorityColor(t.priority, dark), CircleShape))
                                             Spacer(Modifier.width(10.dp))
                                             Text(t.title, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             if (subProg != null && subProg.second > 0) {
                                                 Text(
                                                     "子任务 ${subProg.first}/${subProg.second}",
-                                                    fontSize = 11.sp,
+                                                    fontSize = 12.sp,
                                                     color = MaterialTheme.colorScheme.outline,
                                                     modifier = Modifier.padding(end = 8.dp),
                                                 )
@@ -329,11 +373,11 @@ fun DesktopGlobalSearchDialog(
                                                 )
                                                 Text(
                                                     badge.text,
-                                                    fontSize = 11.sp,
+                                                    fontSize = 12.sp,
                                                     color = when (badge.tone) {
-                                                        TaskTimeBadgeTone.DANGER -> Pal.danger
-                                                        TaskTimeBadgeTone.WARNING -> Pal.priorityMid
-                                                        TaskTimeBadgeTone.ACCENT -> Pal.accent
+                                                        TaskTimeBadgeTone.DANGER -> Pal.dangerColor(dark)
+                                                        TaskTimeBadgeTone.WARNING -> Pal.priorityColor(2L, dark)
+                                                        TaskTimeBadgeTone.ACCENT -> Candy.ink(DomainKind.TASK, dark)
                                                         TaskTimeBadgeTone.NORMAL, TaskTimeBadgeTone.MUTED -> MaterialTheme.colorScheme.outline
                                                     },
                                                     maxLines = 1,
@@ -359,14 +403,14 @@ fun DesktopGlobalSearchDialog(
                                             if (p.description.isNotBlank()) {
                                                 Text(
                                                     p.description,
-                                                    fontSize = 11.5.sp,
+                                                    fontSize = 12.sp,
                                                     color = MaterialTheme.colorScheme.outline,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.width(150.dp).padding(end = 8.dp),
                                                 )
                                             }
-                                            Text(statusText, fontSize = 11.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(end = 4.dp))
+                                            Text(statusText, fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(end = 4.dp))
                                         }
                                     }
                                     is SearchRow.IdeaRow -> {
@@ -391,7 +435,7 @@ fun DesktopGlobalSearchDialog(
                                             Spacer(Modifier.width(10.dp))
                                             Text(h.title, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             if (h.archived != 0L) {
-                                                Text("已归档", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                                                Text("已归档", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                                             }
                                         }
                                     }
@@ -415,7 +459,7 @@ fun DesktopGlobalSearchDialog(
                     DesktopVerticalScrollbar(listState)
                 }
                 Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
-                    Text("↑↓ 选择 · Enter 打开", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                    Text("↑↓ 选择 · Enter 打开", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = onClose) { Text("关闭", maxLines = 1, softWrap = false) }
                 }

@@ -143,12 +143,16 @@ object NoteUtils {
             return GlobalSearchResult()
         }
         val allIdeas = db.yiqi.ideasQueries.selectAliveIdeas().executeAsList()
-        val allTasks = db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L }
+        val allTasks = db.yiqi.tasksQueries.selectAliveTasks().executeAsList()
         val allHabits = db.yiqi.habitsQueries.selectAliveHabits().executeAsList()
-        val allNotes = db.yiqi.notesQueries.selectAllNotes().executeAsList().filter { it.deleted == 0L }
+        val allNotes = db.yiqi.notesQueries.selectAliveNotes().executeAsList()
         val allProjects = db.yiqi.projectsQueries.selectAliveProjects().executeAsList()
-        val allSubs = db.yiqi.subsQueries.selectAllSubs().executeAsList().filter { it.deleted == 0L }
-        val subTitlesByTask = allSubs.groupBy({ it.task }, { it.title })
+        val allSubs = db.yiqi.subsQueries.selectAliveSubs().executeAsList()
+        // 单趟扫描命中子任务，只记录命中的主任务 ID，避免 20k 子任务 groupBy 产生大量临时列表
+        val matchedSubTaskIds = HashSet<Long>()
+        for (sub in allSubs) {
+            if (sub.title.contains(q, ignoreCase = true)) matchedSubTaskIds.add(sub.task)
+        }
 
         val ideas = allIdeas
             .filter { it.content.contains(q, ignoreCase = true) }
@@ -171,7 +175,7 @@ object NoteUtils {
             .filter {
                 (it.due != null || it.done != 0L || it.project_id != null) && (
                     it.title.contains(q, true) || it.note.contains(q, true) ||
-                        subTitlesByTask[it._id].orEmpty().any { it.contains(q, true) }
+                        it._id in matchedSubTaskIds
                     )
             }
             .sortedWith(compareBy<Tasks> { it.done != 0L }.thenBy { it.due == null }.thenByDescending { it.due ?: 0L })
@@ -188,8 +192,9 @@ object NoteUtils {
         val notes = sortNotes(
             allNotes.filter { n ->
                 if (n.list_id == null) return@filter false
+                if (n.title.contains(q, true)) return@filter true
                 val searchableBody = if (n.body_format == Markdown.FORMAT) Markdown.plainText(n.body) else n.body
-                n.title.contains(q, true) || searchableBody.contains(q, true)
+                searchableBody.contains(q, true)
             },
             SORT_UPDATED,
         ).take(limitPerGroup)

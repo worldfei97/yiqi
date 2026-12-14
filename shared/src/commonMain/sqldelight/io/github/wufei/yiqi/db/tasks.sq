@@ -44,6 +44,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 selectAllTasks:
 SELECT * FROM tasks;
 
+selectAliveTasks:
+SELECT * FROM tasks WHERE deleted = 0;
+
 markCompleted:
 UPDATE tasks SET done = 1, completed = ?, exec_status = 3, updated_at = ? WHERE _id = ?;
 

@@ -182,6 +182,56 @@ internal class ReminderQueue {
     fun pendingCount(): Int = queue.size
 }
 
+/** 提醒巡检单 JOIN 查询映射后的轻量行模型（纯逻辑可单测）。 */
+internal data class ActiveReminderTick(
+    val reminderId: Long,
+    val taskId: Long,
+    val title: String,
+    val due: Long?,
+    val minutes: Long,
+    val snooze: Long?,
+) {
+    fun triggerOrNull(): Long? {
+        val anchor = due ?: return null
+        return snooze ?: (anchor - minutes * 60_000L)
+    }
+}
+
+internal data class ReminderTickOutcome(
+    val liveAlerts: List<ReminderAlert>,
+    val missedTitles: List<String>,
+)
+
+/**
+ * 提醒巡检纯判定：仅依赖存活未完成已排期提醒行，严格保留 30 分钟实时弹窗窗口、
+ * 已触发去重与休眠唤醒补发汇总规则。
+ */
+internal fun evaluateActiveReminderTicks(
+    rows: List<ActiveReminderTick>,
+    now: Long,
+    previousTick: Long,
+    sleptMs: Long,
+    fired: MutableMap<Long, Long>,
+): ReminderTickOutcome {
+    val activeIds = rows.mapTo(HashSet(rows.size)) { it.reminderId }
+    fired.keys.retainAll(activeIds)
+    val liveAlerts = ArrayList<ReminderAlert>()
+    val missed = ArrayList<String>()
+    for (r in rows) {
+        val trigger = r.triggerOrNull() ?: continue
+        if (fired[r.reminderId] == trigger) continue
+        if (trigger <= now) {
+            fired[r.reminderId] = trigger
+            if (trigger > now - 30 * 60_000L) {
+                liveAlerts += ReminderAlert(r.reminderId, r.taskId, r.title, r.due)
+            } else if (sleptMs > 30 * 60_000L && trigger > previousTick) {
+                missed += r.title
+            }
+        }
+    }
+    return ReminderTickOutcome(liveAlerts, missed)
+}
+
 enum class ToggleFocusResult { ADDED, REMOVED, LIMIT_REACHED }
 
 /**
@@ -532,6 +582,7 @@ object DesktopApp {
 
     fun bump() {
         dataVersion.value = dataVersion.value + 1
+        if (::db.isInitialized) DesktopDataCache.invalidate(db)
     }
 
     fun prefShowTitle(): Boolean = prefs.getProperty("show_title", "true").toBoolean()
@@ -625,6 +676,9 @@ object DesktopApp {
         return listOf(os, arch).filter { it.isNotBlank() }.joinToString(" ").take(128)
     }
 
+    private fun syncProducedChanges(r: SyncResult): Boolean =
+        r.pulled > 0 || r.pushed > 0 || r.rejected > 0 || r.uploadedMedia > 0 || r.downloadedMedia > 0
+
     /** 后台执行一次同步；与自动同步共享同一运行态计数，回调在主线程（Compose/Swing）收到结果。 */
     fun syncNowAsync(onDone: (Result<SyncResult>) -> Unit = {}) {
         activeSyncCount.incrementAndGet()
@@ -632,10 +686,20 @@ object DesktopApp {
         SwingUtilities.invokeLater { autoSyncRunningUi.value = true }
         syncExecutor.execute {
             var result: Result<SyncResult>? = null
+            var preloaded: Pair<Long, Long>? = null
             try {
                 result = runCatching { syncEngine.syncNow(preSyncBackupDir = backupsDir) }
                 if (result.isSuccess) {
                     ensureUnfiledList()
+                    val r = result.getOrNull()
+                    if (r != null && syncProducedChanges(r)) {
+                        // 在后台线程提前构建下一版本共享快照，避免切回主线程后 Compose/EDT 阻塞做全表扫描
+                        val baseVersion = dataVersion.value
+                        val nextVer = baseVersion + 1L
+                        if (runCatching { DesktopDataCache.preload(db, nextVer) }.isSuccess) {
+                            preloaded = baseVersion to nextVer
+                        }
+                    }
                 }
             } finally {
                 val stillRunning = activeSyncCount.decrementAndGet() > 0
@@ -648,8 +712,16 @@ object DesktopApp {
                         } else {
                             null
                         }
-                        if (r.pulled > 0 || r.pushed > 0 || r.rejected > 0 || r.uploadedMedia > 0 || r.downloadedMedia > 0) {
-                            bump()
+                        if (syncProducedChanges(r)) {
+                            val prepared = preloaded
+                            if (prepared != null && dataVersion.value == prepared.first) {
+                                // 期间无本地 bump：直接切换到已预加载好的 nextVer 快照
+                                dataVersion.value = prepared.second
+                            } else {
+                                // 期间发生本地写入：丢弃可能陈旧的预加载快照并推进版本强制重新读取
+                                DesktopDataCache.invalidate(db)
+                                dataVersion.value = dataVersion.value + 1L
+                            }
                         } else {
                             syncUiTick.value = syncUiTick.value + 1L
                         }
@@ -1189,22 +1261,20 @@ object DesktopApp {
             runCatching { refreshFocusDateIfNeeded(now) }
             SwingUtilities.invokeLater { bump() }
         }
-        val rows = db.yiqi.remindersQueries.selectAllReminders().executeAsList()
-        val activeIds = rows.mapTo(HashSet(rows.size)) { it._id }
-        fired.keys.retainAll(activeIds)
-        for (r in rows) {
-            val t = db.yiqi.tasksQueries.selectTaskById(r.task).executeAsOneOrNull() ?: continue
-            val trigger = ReminderScanner.triggerOf(t, r) ?: continue
-            if (fired[r._id] == trigger) continue
-            if (trigger <= now) {
-                fired[r._id] = trigger
-                if (trigger > now - 30 * 60_000L) {
-                    fireReminderUI(ReminderAlert(r._id, t._id, t.title, t.due))
-                } else if (sleptMs > 30 * 60_000L && trigger > previousTick) {
-                    missedTitles += t.title
-                }
+        val reminderRows = db.yiqi.remindersQueries.selectActiveRemindersWithTask().executeAsList()
+            .map { row ->
+                ActiveReminderTick(
+                    reminderId = row._id,
+                    taskId = row.task,
+                    title = row.task_title,
+                    due = row.task_due,
+                    minutes = row.minutes,
+                    snooze = row.snooze,
+                )
             }
-        }
+        val tickOutcome = evaluateActiveReminderTicks(reminderRows, now, previousTick, sleptMs, fired)
+        tickOutcome.liveAlerts.forEach { fireReminderUI(it) }
+        missedTitles += tickOutcome.missedTitles
 
         // 习惯未达标智能提醒：已归档、今日非打卡日、本周已达标或今日已达标一律静默跳过
         val todayLocal = HabitMath.todayDate(now, desktopZone)

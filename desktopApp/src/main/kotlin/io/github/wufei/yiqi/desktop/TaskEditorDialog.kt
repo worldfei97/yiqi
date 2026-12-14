@@ -149,14 +149,21 @@ internal fun orderedDraftTree(subs: List<SubDraft>): List<Pair<SubDraft, Int>> {
     val byParent = subs.groupBy { s -> effectiveParentKey(subs, s, keys) }
     val out = ArrayList<Pair<SubDraft, Int>>(subs.size)
     val visited = HashSet<String>()
-    fun walk(parentKey: String?, depth: Int) {
-        for (s in byParent[parentKey].orEmpty()) {
-            if (!visited.add(s.key)) continue
-            out += s to depth
-            walk(s.key, depth + 1)
+    // 严格迭代式前序遍历（ArrayDeque 栈），避免超深草稿子任务链递归栈溢出
+    val stack = ArrayDeque<Pair<SubDraft, Int>>()
+    val rootChildren = byParent[null].orEmpty()
+    for (i in rootChildren.indices.reversed()) {
+        stack.addLast(rootChildren[i] to 0)
+    }
+    while (stack.isNotEmpty()) {
+        val (s, depth) = stack.removeLast()
+        if (!visited.add(s.key)) continue
+        out += s to depth
+        val children = byParent[s.key].orEmpty()
+        for (i in children.indices.reversed()) {
+            stack.addLast(children[i] to (depth + 1))
         }
     }
-    walk(null, 0)
     // 防环兜底：若有孤立环节点未被访问，平铺追加
     for (s in subs) {
         if (visited.add(s.key)) out += s to 0
@@ -1855,6 +1862,7 @@ private fun saveTask(
     } else {
         val uuid = UUID.randomUUID().toString()
         db.yiqi.transaction {
+            val sanitizedReminders = if (due != null) reminders.distinct().sorted() else emptyList()
             val convertedId = if (sourceIdeaId != null) {
                 IdeaActions.convertIdeaToTask(
                     db = db,
@@ -1862,7 +1870,7 @@ private fun saveTask(
                     dueMillis = due,
                     endMillis = end,
                     priority = priority,
-                    reminders = reminders,
+                    reminders = sanitizedReminders,
                     allowDropAttachments = allowDropAttachments,
                     projectId = projectId,
                     nowMillis = now,
@@ -1870,9 +1878,9 @@ private fun saveTask(
                 )
             } else null
             if (convertedId != null) {
-                // 转换以编辑器里最终确认的标题/备注/清单/项目覆盖想法原文
+                // 转换以编辑器里最终确认的标题/备注/清单/项目覆盖想法原文；
+                // 提醒已在 convertIdeaToTask 内按 sanitizedReminders 一次落库，避免重复软删重建墓碑
                 db.yiqi.tasksQueries.updateTaskWithProject(title, note, priority, due, end, listId, projectId, now, convertedId)
-                Reminds.replace(db, convertedId, if (due != null) reminders else emptyList())
                 replaceSubs(convertedId)
             } else if (projectId != null) {
                 // 新建项目主任务：sort = max + 1；待排期（due = null）不写提醒

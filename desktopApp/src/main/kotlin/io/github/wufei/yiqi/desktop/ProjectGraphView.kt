@@ -194,6 +194,57 @@ object ProjectGraphLayout {
     const val BRANCH_V_GAP = 24f
     const val PAD = 40f
 
+    private class SubMeasureFrame(
+        val node: SubtaskNode,
+        val showAdd: Boolean,
+        val visibleChildren: List<SubtaskNode>,
+        val hasVisibleChildren: Boolean,
+        var nextIndex: Int = 0,
+        val childBlocks: ArrayList<Float> = ArrayList(),
+    )
+
+    private sealed interface PlaceItem {
+        class Sub(
+            val taskId: Long,
+            val taskDone: Boolean,
+            val parentNode: GraphNode,
+            val sNode: SubtaskNode,
+            val boxTopY: Float,
+            val x: Float,
+        ) : PlaceItem
+
+        class Add(
+            val parentNode: GraphNode,
+            val projectTaskId: Long,
+            val parentSubId: Long,
+            val priority: Long,
+            val completed: Boolean,
+            val x: Float,
+            val y: Float,
+        ) : PlaceItem
+    }
+
+    private class HierarchyConvertFrame(
+        val node: SubtaskNode,
+        val hNode: HierarchyNode,
+        val children: List<SubtaskNode>,
+        val pendingAdd: Boolean,
+        var nextChildIndex: Int = 0,
+    )
+
+    private class HierarchyMeasureFrame(
+        val node: HierarchyNode,
+        var nextChildIndex: Int = 0,
+        val childHeights: ArrayList<Float> = ArrayList(),
+    )
+
+    private class HierarchyPlaceFrame(
+        val node: HierarchyNode,
+        val parent: GraphNode?,
+        val depth: Int,
+        val boxTop: Float,
+    )
+
     fun compute(
         items: List<ProjectTaskItem>,
         collapsedNodeIds: Set<String>,
@@ -211,28 +262,39 @@ object ProjectGraphLayout {
 
         val subHeights = HashMap<Long, Float>()
 
-        fun measureSub(node: SubtaskNode): Float {
-            val nodeId = "s-${node.sub._id}"
-            val collapsed = nodeId in collapsedNodeIds
-            val showAdd = addingUnderNodeId == nodeId
-            val hasVisibleChildren = (!collapsed && node.children.isNotEmpty()) || showAdd
-            if (!hasVisibleChildren) {
-                subHeights[node.sub._id] = SUB_H
-                return SUB_H
+        fun measureSub(root: SubtaskNode): Float {
+            fun newFrame(node: SubtaskNode): SubMeasureFrame {
+                val nodeId = "s-${node.sub._id}"
+                val collapsed = nodeId in collapsedNodeIds
+                val showAdd = addingUnderNodeId == nodeId
+                val hasVisibleChildren = (!collapsed && node.children.isNotEmpty()) || showAdd
+                val visibleChildren = if (!collapsed && node.children.isNotEmpty()) node.children else emptyList()
+                return SubMeasureFrame(node, showAdd, visibleChildren, hasVisibleChildren)
             }
-            val childBlocks = ArrayList<Float>()
-            if (!collapsed) {
-                for (child in node.children) {
-                    childBlocks += measureSub(child)
+            // 严格迭代式后序测量
+            val stack = ArrayDeque<SubMeasureFrame>()
+            stack.addLast(newFrame(root))
+            while (stack.isNotEmpty()) {
+                val top = stack.last()
+                if (!top.hasVisibleChildren) {
+                    subHeights[top.node.sub._id] = SUB_H
+                    stack.removeLast()
+                    if (stack.isNotEmpty()) stack.last().childBlocks += SUB_H
+                    continue
+                }
+                if (top.nextIndex < top.visibleChildren.size) {
+                    val child = top.visibleChildren[top.nextIndex++]
+                    stack.addLast(newFrame(child))
+                } else {
+                    if (top.showAdd) top.childBlocks += ADD_H
+                    val childrenSpan = top.childBlocks.sum() + (top.childBlocks.size - 1).coerceAtLeast(0) * SUB_V_GAP
+                    val h = max(SUB_H, childrenSpan)
+                    subHeights[top.node.sub._id] = h
+                    stack.removeLast()
+                    if (stack.isNotEmpty()) stack.last().childBlocks += h
                 }
             }
-            if (showAdd) {
-                childBlocks += ADD_H
-            }
-            val childrenSpan = childBlocks.sum() + (childBlocks.size - 1).coerceAtLeast(0) * SUB_V_GAP
-            val h = max(SUB_H, childrenSpan)
-            subHeights[node.sub._id] = h
-            return h
+            return subHeights[root.sub._id] ?: SUB_H
         }
 
         val branchHeights = visibleItems.map { item ->
@@ -278,64 +340,90 @@ object ProjectGraphLayout {
             boxTopY: Float,
             x: Float,
         ) {
-            val boxH = subHeights[sNode.sub._id] ?: SUB_H
-            val subY = boxTopY + (boxH - SUB_H) / 2f
-            val id = "s-${sNode.sub._id}"
-            val gNode = GraphNode(
-                id = id,
-                kind = GraphNodeKind.SUBTASK,
-                x = x,
-                y = subY,
-                width = SUB_W,
-                height = SUB_H,
-                projectTaskId = taskId,
-                subId = sNode.sub._id,
-                parentSubId = sNode.sub.parent_id,
-            )
-            nodes += gNode
-            maxRight = max(maxRight, gNode.x + gNode.width)
-            edges += makeEdge(
-                from = parentNode,
-                to = gNode,
-                projectTaskId = taskId,
-                priority = sNode.sub.priority,
-                completed = taskDone || sNode.sub.done != 0L,
-            )
+            // 严格迭代式前序放置（显式 ArrayDeque 栈）
+            val stack = ArrayDeque<PlaceItem>()
+            stack.addLast(PlaceItem.Sub(taskId, taskDone, parentNode, sNode, boxTopY, x))
+            while (stack.isNotEmpty()) {
+                when (val item = stack.removeLast()) {
+                    is PlaceItem.Sub -> {
+                        val s = item.sNode
+                        val boxH = subHeights[s.sub._id] ?: SUB_H
+                        val subY = item.boxTopY + (boxH - SUB_H) / 2f
+                        val id = "s-${s.sub._id}"
+                        val gNode = GraphNode(
+                            id = id,
+                            kind = GraphNodeKind.SUBTASK,
+                            x = item.x,
+                            y = subY,
+                            width = SUB_W,
+                            height = SUB_H,
+                            projectTaskId = item.taskId,
+                            subId = s.sub._id,
+                            parentSubId = s.sub.parent_id,
+                        )
+                        nodes += gNode
+                        maxRight = max(maxRight, gNode.x + gNode.width)
+                        edges += makeEdge(
+                            from = item.parentNode,
+                            to = gNode,
+                            projectTaskId = item.taskId,
+                            priority = s.sub.priority,
+                            completed = item.taskDone || s.sub.done != 0L,
+                        )
 
-            val collapsed = id in collapsedNodeIds
-            val showAdd = addingUnderNodeId == id
-            val visibleChildren = if (!collapsed) sNode.children else emptyList()
-            if (visibleChildren.isNotEmpty() || showAdd) {
-                val childHeights = visibleChildren.map { subHeights[it.sub._id] ?: SUB_H } +
-                    (if (showAdd) listOf(ADD_H) else emptyList())
-                val childrenSpan = childHeights.sum() + (childHeights.size - 1).coerceAtLeast(0) * SUB_V_GAP
-                var childTopY = boxTopY + (boxH - childrenSpan) / 2f
-                val childX = x + SUB_W + H_GAP
-                visibleChildren.forEachIndexed { cIdx, child ->
-                    val ch = childHeights[cIdx]
-                    placeSubtree(taskId, taskDone, gNode, child, childTopY, childX)
-                    childTopY += ch + SUB_V_GAP
-                }
-                if (showAdd) {
-                    val addNode = GraphNode(
-                        id = "add-$id",
-                        kind = GraphNodeKind.ADD_SUBTASK,
-                        x = childX,
-                        y = childTopY,
-                        width = ADD_W,
-                        height = ADD_H,
-                        projectTaskId = taskId,
-                        parentSubId = sNode.sub._id,
-                    )
-                    nodes += addNode
-                    maxRight = max(maxRight, addNode.x + addNode.width)
-                    edges += makeEdge(
-                        from = gNode,
-                        to = addNode,
-                        projectTaskId = taskId,
-                        priority = sNode.sub.priority,
-                        completed = taskDone || sNode.sub.done != 0L,
-                    )
+                        val collapsed = id in collapsedNodeIds
+                        val showAdd = addingUnderNodeId == id
+                        val visibleChildren = if (!collapsed) s.children else emptyList()
+                        if (visibleChildren.isNotEmpty() || showAdd) {
+                            val childHeights = visibleChildren.map { subHeights[it.sub._id] ?: SUB_H } +
+                                (if (showAdd) listOf(ADD_H) else emptyList())
+                            val childrenSpan = childHeights.sum() +
+                                (childHeights.size - 1).coerceAtLeast(0) * SUB_V_GAP
+                            var childTopY = item.boxTopY + (boxH - childrenSpan) / 2f
+                            val childX = item.x + SUB_W + H_GAP
+                            val childItems = ArrayList<PlaceItem.Sub>(visibleChildren.size)
+                            visibleChildren.forEachIndexed { cIdx, child ->
+                                val ch = childHeights[cIdx]
+                                childItems += PlaceItem.Sub(item.taskId, item.taskDone, gNode, child, childTopY, childX)
+                                childTopY += ch + SUB_V_GAP
+                            }
+                            if (showAdd) {
+                                stack.addLast(
+                                    PlaceItem.Add(
+                                        parentNode = gNode,
+                                        projectTaskId = item.taskId,
+                                        parentSubId = s.sub._id,
+                                        priority = s.sub.priority,
+                                        completed = item.taskDone || s.sub.done != 0L,
+                                        x = childX,
+                                        y = childTopY,
+                                    ),
+                                )
+                            }
+                            for (i in childItems.indices.reversed()) stack.addLast(childItems[i])
+                        }
+                    }
+                    is PlaceItem.Add -> {
+                        val addNode = GraphNode(
+                            id = "add-${item.parentNode.id}",
+                            kind = GraphNodeKind.ADD_SUBTASK,
+                            x = item.x,
+                            y = item.y,
+                            width = ADD_W,
+                            height = ADD_H,
+                            projectTaskId = item.projectTaskId,
+                            parentSubId = item.parentSubId,
+                        )
+                        nodes += addNode
+                        maxRight = max(maxRight, addNode.x + addNode.width)
+                        edges += makeEdge(
+                            from = item.parentNode,
+                            to = addNode,
+                            projectTaskId = item.projectTaskId,
+                            priority = item.priority,
+                            completed = item.completed,
+                        )
+                    }
                 }
             }
         }
@@ -445,11 +533,10 @@ object ProjectGraphLayout {
         } else null
 
         fun buildSubNodes(taskId: Long, subs: List<Subs>): List<HierarchyNode> {
-            fun convert(node: SubtaskNode): HierarchyNode {
+            fun makeHNode(node: SubtaskNode): HierarchyNode {
                 val subId = node.sub._id
-                val id = "s-$subId"
-                val hNode = HierarchyNode(
-                    id = id,
+                return HierarchyNode(
+                    id = "s-$subId",
                     kind = GraphNodeKind.SUBTASK,
                     width = SUB_W,
                     height = SUB_H,
@@ -461,25 +548,53 @@ object ProjectGraphLayout {
                     priority = node.sub.priority,
                     completed = node.sub.done != 0L,
                 )
-                if (id !in collapsedNodeIds) {
-                    node.children.forEach { hNode.children += convert(it) }
-                    if (addingUnderNodeId == id) {
-                        hNode.children += HierarchyNode(
-                            id = "add-$id",
-                            kind = GraphNodeKind.ADD_SUBTASK,
-                            width = ADD_W,
-                            height = ADD_H,
-                            projectTaskId = taskId,
-                            parentSubId = subId,
-                            taskId = taskId,
-                            priority = node.sub.priority,
-                            completed = node.sub.done != 0L,
-                        )
+            }
+            val roots = ProjectTaskModel.buildSubTree(subs)
+            val out = ArrayList<HierarchyNode>(roots.size)
+            for (root in roots) {
+                val rootH = makeHNode(root)
+                out += rootH
+                fun frameFor(node: SubtaskNode, hNode: HierarchyNode): HierarchyConvertFrame {
+                    val id = "s-${node.sub._id}"
+                    val expanded = id !in collapsedNodeIds
+                    return HierarchyConvertFrame(
+                        node = node,
+                        hNode = hNode,
+                        children = if (expanded) node.children else emptyList(),
+                        pendingAdd = expanded && addingUnderNodeId == id,
+                    )
+                }
+                // 严格迭代式转换（显式栈），保持原有子节点与「+ 添加子任务」顺序
+                val stack = ArrayDeque<HierarchyConvertFrame>()
+                stack.addLast(frameFor(root, rootH))
+                while (stack.isNotEmpty()) {
+                    val top = stack.last()
+                    if (top.nextChildIndex < top.children.size) {
+                        val child = top.children[top.nextChildIndex++]
+                        val childH = makeHNode(child)
+                        top.hNode.children += childH
+                        stack.addLast(frameFor(child, childH))
+                    } else {
+                        if (top.pendingAdd) {
+                            val subId = top.node.sub._id
+                            val id = "s-$subId"
+                            top.hNode.children += HierarchyNode(
+                                id = "add-$id",
+                                kind = GraphNodeKind.ADD_SUBTASK,
+                                width = ADD_W,
+                                height = ADD_H,
+                                projectTaskId = taskId,
+                                parentSubId = subId,
+                                taskId = taskId,
+                                priority = top.node.sub.priority,
+                                completed = top.node.sub.done != 0L,
+                            )
+                        }
+                        stack.removeLast()
                     }
                 }
-                return hNode
             }
-            return ProjectTaskModel.buildSubTree(subs).map { convert(it) }
+            return out
         }
 
         visibleProjects.forEach { p ->
@@ -536,11 +651,14 @@ object ProjectGraphLayout {
         if (rootNode != null) roots += rootNode
 
         val maxWidthByDepth = HashMap<Int, Float>()
-        fun collectWidths(node: HierarchyNode, depth: Int) {
+        // 严格迭代式按深度收集最大列宽
+        val widthStack = ArrayDeque<Pair<HierarchyNode, Int>>()
+        for (i in roots.indices.reversed()) widthStack.addLast(roots[i] to 0)
+        while (widthStack.isNotEmpty()) {
+            val (node, depth) = widthStack.removeLast()
             maxWidthByDepth[depth] = max(maxWidthByDepth[depth] ?: 0f, node.width)
-            node.children.forEach { collectWidths(it, depth + 1) }
+            for (i in node.children.indices.reversed()) widthStack.addLast(node.children[i] to (depth + 1))
         }
-        roots.forEach { collectWidths(it, 0) }
         val maxDepth = maxWidthByDepth.keys.maxOrNull() ?: 0
         val columnX = FloatArray(maxDepth + 1)
         columnX[0] = PAD
@@ -549,14 +667,27 @@ object ProjectGraphLayout {
         }
 
         val subtreeHeights = HashMap<String, Float>()
-        fun measure(node: HierarchyNode): Float {
-            val childHeights = node.children.map { measure(it) }
-            val childrenSpan = if (childHeights.isEmpty()) 0f else {
-                childHeights.sum() + (childHeights.size - 1) * SUB_V_GAP
+        fun measure(root: HierarchyNode): Float {
+            // 严格迭代式后序测量
+            val stack = ArrayDeque<HierarchyMeasureFrame>()
+            stack.addLast(HierarchyMeasureFrame(root))
+            while (stack.isNotEmpty()) {
+                val top = stack.last()
+                if (top.nextChildIndex < top.node.children.size) {
+                    val child = top.node.children[top.nextChildIndex++]
+                    stack.addLast(HierarchyMeasureFrame(child))
+                } else {
+                    val childHeights = top.childHeights
+                    val childrenSpan = if (childHeights.isEmpty()) 0f else {
+                        childHeights.sum() + (childHeights.size - 1) * SUB_V_GAP
+                    }
+                    val h = max(top.node.height, childrenSpan)
+                    subtreeHeights[top.node.id] = h
+                    stack.removeLast()
+                    if (stack.isNotEmpty()) stack.last().childHeights += h
+                }
             }
-            val h = max(node.height, childrenSpan)
-            subtreeHeights[node.id] = h
-            return h
+            return subtreeHeights[root.id] ?: root.height
         }
         val forestHeights = roots.map { measure(it) }
         val totalH = if (forestHeights.isEmpty()) 0f else {
@@ -567,43 +698,52 @@ object ProjectGraphLayout {
         val edges = ArrayList<GraphEdge>()
         var maxRight = 0f
 
-        fun place(node: HierarchyNode, parent: GraphNode?, depth: Int, boxTop: Float) {
-            val boxH = subtreeHeights[node.id] ?: node.height
-            val x = columnX[depth]
-            val y = boxTop + (boxH - node.height) / 2f
-            val gNode = GraphNode(
-                id = node.id,
-                kind = node.kind,
-                x = x,
-                y = y,
-                width = node.width,
-                height = node.height,
-                projectTaskId = node.projectTaskId,
-                subId = node.subId,
-                parentSubId = node.parentSubId,
-                projectId = node.projectId,
-                taskId = node.taskId,
-                accentColor = node.accentColor,
-            )
-            nodes += gNode
-            maxRight = max(maxRight, gNode.x + gNode.width)
-            if (parent != null) {
-                edges += makeEdge(
-                    from = parent,
-                    to = gNode,
-                    projectTaskId = node.projectTaskId ?: 0L,
-                    priority = node.priority,
-                    completed = node.completed,
+        fun place(root: HierarchyNode, rootParent: GraphNode?, rootDepth: Int, rootBoxTop: Float) {
+            // 严格迭代式前序放置
+            val stack = ArrayDeque<HierarchyPlaceFrame>()
+            stack.addLast(HierarchyPlaceFrame(root, rootParent, rootDepth, rootBoxTop))
+            while (stack.isNotEmpty()) {
+                val item = stack.removeLast()
+                val node = item.node
+                val boxH = subtreeHeights[node.id] ?: node.height
+                val x = columnX[item.depth]
+                val y = item.boxTop + (boxH - node.height) / 2f
+                val gNode = GraphNode(
+                    id = node.id,
+                    kind = node.kind,
+                    x = x,
+                    y = y,
+                    width = node.width,
+                    height = node.height,
+                    projectTaskId = node.projectTaskId,
+                    subId = node.subId,
+                    parentSubId = node.parentSubId,
+                    projectId = node.projectId,
+                    taskId = node.taskId,
+                    accentColor = node.accentColor,
                 )
-            }
-            if (node.children.isNotEmpty()) {
-                val childHeights = node.children.map { subtreeHeights[it.id] ?: it.height }
-                val childrenSpan = childHeights.sum() + (childHeights.size - 1) * SUB_V_GAP
-                var childTop = boxTop + (boxH - childrenSpan) / 2f
-                node.children.forEachIndexed { idx, child ->
-                    val ch = childHeights[idx]
-                    place(child, gNode, depth + 1, childTop)
-                    childTop += ch + SUB_V_GAP
+                nodes += gNode
+                maxRight = max(maxRight, gNode.x + gNode.width)
+                if (item.parent != null) {
+                    edges += makeEdge(
+                        from = item.parent,
+                        to = gNode,
+                        projectTaskId = node.projectTaskId ?: 0L,
+                        priority = node.priority,
+                        completed = node.completed,
+                    )
+                }
+                if (node.children.isNotEmpty()) {
+                    val childHeights = node.children.map { subtreeHeights[it.id] ?: it.height }
+                    val childrenSpan = childHeights.sum() + (childHeights.size - 1) * SUB_V_GAP
+                    var childTop = item.boxTop + (boxH - childrenSpan) / 2f
+                    val childFrames = ArrayList<HierarchyPlaceFrame>(node.children.size)
+                    node.children.forEachIndexed { idx, child ->
+                        val ch = childHeights[idx]
+                        childFrames += HierarchyPlaceFrame(child, gNode, item.depth + 1, childTop)
+                        childTop += ch + SUB_V_GAP
+                    }
+                    for (i in childFrames.indices.reversed()) stack.addLast(childFrames[i])
                 }
             }
         }

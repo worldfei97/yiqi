@@ -1508,12 +1508,9 @@ private fun Sidebar(
 ) {
     val db = DesktopApp.db
     val density = LocalDensity.current
-    val lists = remember(version) {
-        db.yiqi.listsQueries.selectAllLists().executeAsList().filter { it.deleted == 0L }
-    }
-    val allTasks = remember(version) {
-        db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L }
-    }
+    val snapshot = remember(version) { DesktopDataCache.getOrLoad(db, version) }
+    val lists = snapshot.aliveLists
+    val allTasks = snapshot.aliveTasks
     val smartCounts = remember(version, allTasks) {
         TaskGrouper.counts(
             allTasks,
@@ -1521,9 +1518,7 @@ private fun Sidebar(
             System.currentTimeMillis(),
         )
     }
-    val aliveProjects = remember(version) {
-        db.yiqi.projectsQueries.selectAliveProjects().executeAsList()
-    }
+    val aliveProjects = snapshot.aliveProjects
     val activeProjectCount = remember(aliveProjects) {
         ExplicitProjectModel.countActiveProjects(aliveProjects)
     }

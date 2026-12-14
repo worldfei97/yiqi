@@ -107,6 +107,14 @@ object ProjectTaskModel {
      * - 孤儿 parent_id（指向已删除/不存在的节点，或形成环的节点）安全回落为根节点（depth = 0），绝不丢数据；
      * - 同级按 sort ASC, _id ASC 排序。
      */
+    private class SubtaskBuildFrame(
+        val sub: Subs,
+        val depth: Int,
+        val children: List<Subs>,
+        var nextChildIndex: Int = 0,
+        val builtChildren: MutableList<SubtaskNode> = ArrayList(),
+    )
+
     fun buildSubTree(subs: List<Subs>): List<SubtaskNode> {
         if (subs.isEmpty()) return emptyList()
         val sorted = subs.sortedWith(compareBy<Subs> { it.sort }.thenBy { it._id })
@@ -119,24 +127,31 @@ object ProjectTaskModel {
             parentMap[s._id] = if (pid != null && pid != s._id && pid in aliveIds) pid else null
         }
 
-        val childrenByParent = HashMap<Long?, MutableList<Subs>>()
-        val roots = ArrayList<Subs>()
-        val visiting = HashSet<Long>()
-        val safeRootIds = HashSet<Long>()
-
-        fun hasCycle(id: Long): Boolean {
-            visiting.clear()
-            var cur: Long? = id
-            while (cur != null) {
-                if (!visiting.add(cur)) return true
+        // O(N) 三色状态记忆化：0/缺省=未访问，1=当前遍历栈中，2=无环，3=有环（或祖先入环）
+        val cycleState = HashMap<Long, Int>()
+        for (s in sorted) {
+            if (cycleState[s._id] != null) continue
+            val path = ArrayList<Long>()
+            var cur: Long? = s._id
+            while (cur != null && cycleState[cur] == null) {
+                cycleState[cur] = 1
+                path.add(cur)
                 cur = parentMap[cur]
             }
-            return false
+            val outcome = when {
+                cur == null -> 2
+                cycleState[cur] == 2 -> 2
+                else -> 3
+            }
+            for (id in path) cycleState[id] = outcome
         }
 
+        val childrenByParent = HashMap<Long?, MutableList<Subs>>()
+        val roots = ArrayList<Subs>()
+        val safeRootIds = HashSet<Long>()
         for (s in sorted) {
             val pid = parentMap[s._id]
-            if (pid == null || hasCycle(s._id)) {
+            if (pid == null || cycleState[s._id] == 3) {
                 safeRootIds += s._id
                 roots += s
             } else {
@@ -145,38 +160,56 @@ object ProjectTaskModel {
         }
 
         val visited = HashSet<Long>()
-        fun buildNode(sub: Subs, depth: Int): SubtaskNode {
+        fun frameFor(sub: Subs, depth: Int): SubtaskBuildFrame {
             visited += sub._id
             val rawChildren = childrenByParent[sub._id].orEmpty()
                 .filter { it._id !in visited && it._id !in safeRootIds }
-            val childNodes = rawChildren.map { buildNode(it, depth + 1) }
-            val descCount = childNodes.sumOf { 1 + it.descendantCount }
-            val doneDescCount = childNodes.sumOf { (if (it.sub.done != 0L) 1 else 0) + it.doneDescendantCount }
-            return SubtaskNode(
-                sub = sub,
-                depth = depth,
-                children = childNodes,
-                descendantCount = descCount,
-                doneDescendantCount = doneDescCount,
-            )
+            return SubtaskBuildFrame(sub, depth, rawChildren)
         }
 
-        return roots.map { buildNode(it, 0) }
+        // 严格迭代式后序遍历构树，自底向上汇总 children / descendantCount / doneDescendantCount
+        val rootNodes = ArrayList<SubtaskNode>(roots.size)
+        for (root in roots) {
+            val stack = ArrayDeque<SubtaskBuildFrame>()
+            stack.addLast(frameFor(root, 0))
+            while (stack.isNotEmpty()) {
+                val top = stack.last()
+                if (top.nextChildIndex < top.children.size) {
+                    val child = top.children[top.nextChildIndex++]
+                    stack.addLast(frameFor(child, top.depth + 1))
+                } else {
+                    val descCount = top.builtChildren.sumOf { 1 + it.descendantCount }
+                    val doneDescCount = top.builtChildren.sumOf {
+                        (if (it.sub.done != 0L) 1 else 0) + it.doneDescendantCount
+                    }
+                    val node = SubtaskNode(
+                        sub = top.sub,
+                        depth = top.depth,
+                        children = top.builtChildren,
+                        descendantCount = descCount,
+                        doneDescendantCount = doneDescCount,
+                    )
+                    stack.removeLast()
+                    if (stack.isEmpty()) rootNodes += node else stack.last().builtChildren += node
+                }
+            }
+        }
+        return rootNodes
     }
 
     /** 按前序展开列表视图可见子任务节点（跳过已折叠分支的后代）。 */
     fun flattenVisibleSubTree(nodes: List<SubtaskNode>, collapsedSubIds: Set<Long>): List<SubtaskNode> {
         if (nodes.isEmpty()) return emptyList()
         val out = ArrayList<SubtaskNode>()
-        fun walk(list: List<SubtaskNode>) {
-            for (n in list) {
-                out += n
-                if (n.sub._id !in collapsedSubIds && n.children.isNotEmpty()) {
-                    walk(n.children)
-                }
+        val stack = ArrayDeque<SubtaskNode>()
+        for (i in nodes.indices.reversed()) stack.addLast(nodes[i])
+        while (stack.isNotEmpty()) {
+            val n = stack.removeLast()
+            out += n
+            if (n.sub._id !in collapsedSubIds && n.children.isNotEmpty()) {
+                for (i in n.children.indices.reversed()) stack.addLast(n.children[i])
             }
         }
-        walk(nodes)
         return out
     }
 
@@ -269,22 +302,24 @@ object ProjectTaskModel {
         }
         val flat = ArrayList<SubtaskQuadrantItem>()
         for (item in sourceItems) {
-            fun walk(nodes: List<SubtaskNode>, path: List<String>) {
-                for (n in nodes) {
-                    flat += SubtaskQuadrantItem(
-                        sub = n.sub,
-                        task = item.task,
-                        breadcrumb = path,
-                        depth = n.depth,
-                        descendantCount = n.descendantCount,
-                        quadrant = TaskGrouper.quadrantOf(n.sub.priority),
-                    )
-                    if (n.children.isNotEmpty()) {
-                        walk(n.children, path + n.sub.title)
-                    }
+            val rootPath = listOf(item.task.title)
+            val stack = ArrayDeque<Pair<SubtaskNode, List<String>>>()
+            for (i in item.subTree.indices.reversed()) stack.addLast(item.subTree[i] to rootPath)
+            while (stack.isNotEmpty()) {
+                val (n, path) = stack.removeLast()
+                flat += SubtaskQuadrantItem(
+                    sub = n.sub,
+                    task = item.task,
+                    breadcrumb = path,
+                    depth = n.depth,
+                    descendantCount = n.descendantCount,
+                    quadrant = TaskGrouper.quadrantOf(n.sub.priority),
+                )
+                if (n.children.isNotEmpty()) {
+                    val childPath = path + n.sub.title
+                    for (i in n.children.indices.reversed()) stack.addLast(n.children[i] to childPath)
                 }
             }
-            walk(item.subTree, listOf(item.task.title))
         }
         val grouped = flat.groupBy { it.quadrant }
         return listOf(

@@ -37,6 +37,16 @@ SELECT * FROM reminders WHERE task = ? AND deleted = 0 ORDER BY minutes;
 selectAllReminders:
 SELECT * FROM reminders;
 
+selectAliveReminders:
+SELECT * FROM reminders WHERE deleted = 0;
+
+selectActiveRemindersWithTask:
+SELECT r._id, r.task, r.minutes, r.snooze, r.deleted, r.uuid, r.updated_at,
+       t.title AS task_title, t.due AS task_due, t.end AS task_end, t.done AS task_done, t.deleted AS task_deleted
+FROM reminders r
+JOIN tasks t ON t._id = r.task
+WHERE r.deleted = 0 AND t.deleted = 0 AND t.done = 0 AND t.due IS NOT NULL;
+
 selectMinutesForTask:
 SELECT minutes FROM reminders WHERE task = ? AND deleted = 0 ORDER BY minutes;
 

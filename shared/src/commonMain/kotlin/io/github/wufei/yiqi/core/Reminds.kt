@@ -13,24 +13,49 @@ object Reminds {
         db.yiqi.remindersQueries.selectMinutesForTask(task).executeAsList().map { it.toInt() }
 
     /** 整组替换提醒偏移（编辑器保存路径）：软删旧行保留墓碑，新行补齐 UUID 与时间戳。 */
+    /**
+     * 整组替换提醒偏移（编辑器保存路径）：
+     * - 输入统一规范化（过滤负数、去重、升序）；
+     * - 与现有存活提醒完全一致且无重复时直接返回，保留原 UUID 与 snooze，不制造墓碑；
+     * - 否则在单事务内增量对齐：保留每个分钟值首条存活行，软删多余/不再需要的行，补插新增分钟。
+     */
     fun replace(
         db: Db,
         task: Long,
         minutes: List<Int>,
         nowMillis: Long = currentTimeMillis(),
     ) {
+        val normalized = minutes.filter { it >= 0 }.distinct().sorted()
         val yiqi = db.yiqi
         yiqi.transaction {
-            yiqi.remindersQueries.softDeleteForTask(nowMillis, nowMillis, task)
-            minutes.forEach {
-                yiqi.remindersQueries.insertReminderFull(
-                    task = task,
-                    minutes = it.toLong(),
-                    snooze = null,
-                    deleted = 0L,
-                    uuid = randomUuid(),
-                    updated_at = nowMillis,
-                )
+            val existing = yiqi.remindersQueries.selectForTask(task).executeAsList()
+            val existingMinutes = existing.map { it.minutes.toInt() }
+            val hasDuplicateMinutes = existingMinutes.size != existingMinutes.toSet().size
+            if (!hasDuplicateMinutes && existingMinutes.sorted() == normalized) return@transaction
+
+            val normalizedSet = normalized.toHashSet()
+            val keptMinutes = HashSet<Int>()
+            val existingMinuteSet = HashSet<Int>()
+            for (row in existing) {
+                val minute = row.minutes.toInt()
+                existingMinuteSet += minute
+                if (minute in normalizedSet && keptMinutes.add(minute)) {
+                    // 保留该分钟值首条存活行（保留原 UUID / snooze）
+                } else {
+                    yiqi.remindersQueries.softDeleteReminder(nowMillis, nowMillis, row._id)
+                }
+            }
+            for (minute in normalized) {
+                if (minute !in existingMinuteSet) {
+                    yiqi.remindersQueries.insertReminderFull(
+                        task = task,
+                        minutes = minute.toLong(),
+                        snooze = null,
+                        deleted = 0L,
+                        uuid = randomUuid(),
+                        updated_at = nowMillis,
+                    )
+                }
             }
         }
     }
