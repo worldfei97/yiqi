@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -30,10 +31,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -69,6 +72,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
@@ -93,6 +97,7 @@ import io.github.wufei.yiqi.core.TaskReschedule
 import io.github.wufei.yiqi.core.TaskTime
 import io.github.wufei.yiqi.db.Subs
 import io.github.wufei.yiqi.db.Tasks
+import kotlinx.coroutines.delay
 import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
@@ -204,17 +209,96 @@ fun ProjectsPane(
     }
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        Column(
+        BoxWithConstraints(
             Modifier
                 .widthIn(max = if (viewMode == ProjectViewMode.LIST) 1180.dp else 1560.dp)
                 .fillMaxSize()
                 .padding(horizontal = 24.dp, vertical = 20.dp),
         ) {
+            val compactBar = maxWidth < 720.dp
+            var compactSearchExpanded by remember { mutableStateOf(false) }
+            LaunchedEffect(compactBar, searchQuery) {
+                if (compactBar && searchQuery.isNotBlank()) compactSearchExpanded = true
+            }
+            LaunchedEffect(compactSearchExpanded) {
+                if (compactBar && compactSearchExpanded) {
+                    delay(30)
+                    runCatching { searchFocus.requestFocus() }
+                }
+            }
+            Column(Modifier.fillMaxSize()) {
             // 顶部标题栏 + 三视图切换 + 搜索 + 新建项目待办
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text("项目", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.width(14.dp))
-                SingleChoiceSegmentedButtonRow(Modifier.width(234.dp)) {
+                Text("项目", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                if (!compactBar) {
+                    Spacer(Modifier.width(14.dp))
+                    SingleChoiceSegmentedButtonRow(Modifier.width(234.dp)) {
+                        listOf(
+                            ProjectViewMode.LIST to "列表",
+                            ProjectViewMode.QUADRANTS to "三象图",
+                            ProjectViewMode.GRAPH to "连接图",
+                        ).forEachIndexed { idx, (mode, label) ->
+                            SegmentedButton(
+                                selected = viewMode == mode,
+                                onClick = { viewMode = mode },
+                                icon = {},
+                                shape = SegmentedButtonDefaults.itemShape(idx, 3),
+                            ) { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                        }
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                val showSearchBox = !compactBar || compactSearchExpanded || searchQuery.isNotBlank()
+                if (showSearchBox) {
+                    DesktopSearchBox(
+                        value = searchQuery,
+                        onValueChange = onSearchChange,
+                        placeholder = if (compactBar) "搜索项目" else "搜索项目与子任务 (Ctrl+F)",
+                        focusRequester = searchFocus,
+                        modifier = Modifier.widthIn(min = 140.dp, max = if (compactBar) 174.dp else 230.dp)
+                            .width(if (compactBar) 170.dp else 230.dp),
+                    )
+                    if (compactBar) {
+                        Spacer(Modifier.width(2.dp))
+                        DesktopTooltip("收起搜索") {
+                            IconButton(
+                                onClick = {
+                                    if (searchQuery.isNotEmpty()) onSearchChange("")
+                                    compactSearchExpanded = false
+                                },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(Icons.Filled.Close, "收起搜索", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.width(if (compactBar) 2.dp else 8.dp))
+                } else {
+                    DesktopTooltip("搜索项目与子任务 (Ctrl+F)") {
+                        IconButton(
+                            onClick = { compactSearchExpanded = true },
+                            modifier = Modifier.size(36.dp)
+                                .focusRequester(searchFocus)
+                                .onFocusChanged { if (it.isFocused) compactSearchExpanded = true },
+                        ) {
+                            Icon(Icons.Filled.Search, "搜索项目", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    Spacer(Modifier.width(4.dp))
+                }
+                Button(
+                    onClick = { onEditTask(-1L, null, null, true) },
+                    shape = RoundedCornerShape(Pal.radiusCapsule),
+                ) {
+                    Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("新建项目待办", maxLines = 1, softWrap = false)
+                }
+            }
+
+            if (compactBar) {
+                Spacer(Modifier.height(8.dp))
+                SingleChoiceSegmentedButtonRow(Modifier.widthIn(max = 234.dp).fillMaxWidth()) {
                     listOf(
                         ProjectViewMode.LIST to "列表",
                         ProjectViewMode.QUADRANTS to "三象图",
@@ -228,28 +312,15 @@ fun ProjectsPane(
                         ) { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
                     }
                 }
-                Spacer(Modifier.weight(1f))
-                DesktopSearchBox(
-                    value = searchQuery,
-                    onValueChange = onSearchChange,
-                    placeholder = "搜索项目与子任务 (Ctrl+F)",
-                    focusRequester = searchFocus,
-                    modifier = Modifier.width(230.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Button(
-                    onClick = { onEditTask(-1L, null, null, true) },
-                    shape = RoundedCornerShape(Pal.radiusCapsule),
-                ) {
-                    Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("新建项目待办")
-                }
             }
 
             Spacer(Modifier.height(10.dp))
-            // 二级过滤条 + 视图模式副切换
+            // 二级过滤条 + 视图模式副切换：筛选区可横向滚动，右侧「全部展开」始终保留在可视区
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                ) {
                 listOf(
                     ProjectStatusFilter.ACTIVE to if (activeCount > 0) "进行中 $activeCount" else "进行中",
                     ProjectStatusFilter.ALL to "全部",
@@ -291,6 +362,7 @@ fun ProjectsPane(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
+                                .widthIn(max = 240.dp)
                                 .clip(RoundedCornerShape(Pal.radiusCapsule))
                                 .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f))
                                 .clickable { onFocusTaskChange(null) }
@@ -306,8 +378,8 @@ fun ProjectsPane(
                         }
                     }
                 }
-
-                Spacer(Modifier.weight(1f))
+                Spacer(Modifier.width(6.dp))
+                }
                 if (viewMode == ProjectViewMode.LIST && visibleItems.isNotEmpty()) {
                     TextButton(onClick = {
                         expandedIds = if (expandedIds.isEmpty()) {
@@ -315,7 +387,7 @@ fun ProjectsPane(
                         } else {
                             emptySet()
                         }
-                    }) { Text(if (expandedIds.isEmpty()) "全部展开" else "全部收起") }
+                    }) { Text(if (expandedIds.isEmpty()) "全部展开" else "全部收起", maxLines = 1, softWrap = false) }
                 }
             }
 
@@ -496,6 +568,7 @@ fun ProjectsPane(
                         }
                     }
                 }
+            }
             }
         }
     }

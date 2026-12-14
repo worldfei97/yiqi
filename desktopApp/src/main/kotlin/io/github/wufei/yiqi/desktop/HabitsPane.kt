@@ -83,6 +83,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1032,7 +1033,15 @@ fun HabitEditorDialog(
 
 /** 习惯详情：Streak、可选月补打日历、近 53 周热力图。 */
 @Composable
-fun HabitDetailDialog(dark: Boolean, habitId: Long, onEdit: () -> Unit, onClose: () -> Unit, drawer: Boolean = false) {
+fun HabitDetailDialog(
+    dark: Boolean,
+    habitId: Long,
+    onEdit: () -> Unit,
+    onClose: () -> Unit,
+    drawer: Boolean = false,
+    drawerWidth: Dp = 420.dp,
+    drawerOverlay: Boolean = false,
+) {
     val db = DesktopApp.db
     val habit = remember(habitId) { db.yiqi.habitsQueries.selectHabitById(habitId).executeAsOneOrNull() }
     if (habit == null || habit.deleted != 0L) {
@@ -1058,11 +1067,12 @@ fun HabitDetailDialog(dark: Boolean, habitId: Long, onEdit: () -> Unit, onClose:
     }
 
     @Composable
-    fun Panel(surfaceModifier: Modifier) {
+    fun Panel(surfaceModifier: Modifier, shadowElevation: Dp = 0.dp) {
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
             border = Pal.softCardBorder(MaterialTheme.colorScheme),
+            shadowElevation = shadowElevation,
             modifier = surfaceModifier,
         ) {
             Column(Modifier.fillMaxSize().padding(20.dp)) {
@@ -1211,10 +1221,18 @@ fun HabitDetailDialog(dark: Boolean, habitId: Long, onEdit: () -> Unit, onClose:
     }
 
     if (drawer) {
-        Panel(Modifier.fillMaxHeight().width(520.dp).padding(vertical = 10.dp))
+        Box(
+            modifier = Modifier.fillMaxHeight().fillMaxWidth(),
+            contentAlignment = Alignment.CenterEnd,
+        ) {
+            Panel(
+                Modifier.fillMaxHeight().width(drawerWidth).padding(vertical = 10.dp),
+                shadowElevation = if (drawerOverlay) 16.dp else 6.dp,
+            )
+        }
     } else {
         Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Panel(Modifier.widthIn(max = 720.dp).fillMaxHeight(0.92f))
+            Panel(Modifier.widthIn(max = 720.dp).fillMaxHeight(0.92f).padding(horizontal = 12.dp))
         }
     }
 }
