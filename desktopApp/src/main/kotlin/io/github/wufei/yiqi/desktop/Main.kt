@@ -813,9 +813,12 @@ fun MainRoot(
                         editorController = noteEditorController,
                         onModalStateChange = { paneModalOpen = it },
                     )
-                    "calendar" -> CalendarPane(dark, version) { id, pre ->
-                        openTaskEditor(id, pre, null)
-                    }
+                    "calendar" -> CalendarPane(
+                        dark = dark,
+                        version = version,
+                        onEdit = { id, pre -> openTaskEditor(id, pre, null) },
+                        onModalStateChange = { paneModalOpen = it },
+                    )
                     "projects" -> ProjectsPane(
                         dark = dark,
                         version = version,
@@ -833,8 +836,17 @@ fun MainRoot(
                         onCreateProjectTask = { pid, due, prio, focusSub ->
                             openTaskEditor(-1L, due, prio, focusSub, projectId = pid)
                         },
-                        onCreateProjectTaskDetailed = { pid, due, prio, title, onSaved ->
-                            openTaskEditor(-1L, due, prio, false, title = title, onSaved = onSaved, projectId = pid)
+                        onCreateProjectTaskDetailed = { pid, due, prio, title, endMillis, onSaved, onCancel ->
+                            openTaskEditor(
+                                id = -1L,
+                                prefillDueMs = due,
+                                priority = prio,
+                                title = title,
+                                endMillis = endMillis,
+                                onSaved = onSaved,
+                                onCancel = onCancel,
+                                projectId = pid,
+                            )
                         },
                     )
                     "settings" -> SettingsPane(onModalStateChange = { paneModalOpen = it })
@@ -917,6 +929,7 @@ fun MainRoot(
                     prefillPriority = prefillPriority,
                     prefillEnd = prefillEnd,
                     prefillProjectId = prefillProjectId,
+                    dark = dark,
                     focusSubtaskInput = editingFocusSubtask,
                     sourceIdeaId = sourceIdea?._id,
                     allowDropAttachments = conversionAllowDrop,
@@ -1582,7 +1595,6 @@ private fun Sidebar(
                                 val pHovered by pInteraction.collectIsHoveredAsState()
                                 var pMenuOpen by remember(p._id) { mutableStateOf(false) }
                                 var pMenuOffset by remember(p._id) { mutableStateOf(DpOffset(120.dp, 0.dp)) }
-                                val tint = projectTint(p, false)
                                 Box(Modifier.fillMaxWidth()) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -1685,7 +1697,7 @@ private fun Sidebar(
                             ) {
                                 Icon(Icons.Filled.Add, null, Modifier.size(12.dp), tint = Candy.main(DomainKind.TASK))
                                 Spacer(Modifier.width(5.dp))
-                                Text("+ 新建项目", fontSize = 11.5.sp, color = Candy.ink(DomainKind.TASK, dark).copy(alpha = 0.85f))
+                                Text("新建项目", fontSize = 11.5.sp, color = Candy.ink(DomainKind.TASK, dark).copy(alpha = 0.85f))
                             }
                         }
                     }

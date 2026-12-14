@@ -596,7 +596,7 @@ private fun PlanQuadrantTaskCard(
                                 .clip(RoundedCornerShape(Pal.radiusCapsule))
                                 .background(MaterialTheme.colorScheme.surfaceContainerLow)
                                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), RoundedCornerShape(Pal.radiusCapsule))
-                                .clickable { onOpenProjectTask(task._id) }
+                                .clickable { onEdit() }
                                 .padding(horizontal = 7.dp, vertical = 1.dp),
                         ) {
                             Text(

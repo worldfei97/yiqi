@@ -45,6 +45,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -72,6 +73,7 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import io.github.wufei.yiqi.core.ProjectActions
 import io.github.wufei.yiqi.core.TaskReschedule
 import io.github.wufei.yiqi.core.TaskTime
 import io.github.wufei.yiqi.core.TimelineDragMath
@@ -90,7 +92,12 @@ import kotlin.time.ExperimentalTime
 
 /** 日历页：支持 月（宽屏左右分栏）/ 周（7列时间轴）/ 日（单日时间轴）三态切换，周/日时间轴支持鼠标上下拖拽改时间与缩放时长。 */
 @Composable
-fun CalendarPane(dark: Boolean, version: Long, onEdit: (Long, Long?) -> Unit) {
+fun CalendarPane(
+    dark: Boolean,
+    version: Long,
+    onEdit: (Long, Long?) -> Unit,
+    onModalStateChange: (Boolean) -> Unit = {},
+) {
     val db = DesktopApp.db
     val today = remember(version) { local(System.currentTimeMillis()).date }
     var mode by remember { mutableIntStateOf(1) } // 0 月 1 周（默认） 2 日
@@ -102,6 +109,10 @@ fun CalendarPane(dark: Boolean, version: Long, onEdit: (Long, Long?) -> Unit) {
         db.yiqi.projectsQueries.selectAliveProjects().executeAsList().associateBy { it._id }
     }
     var moveTaskIds by remember { mutableStateOf<List<Long>?>(null) }
+    var undoBanner by remember { mutableStateOf<DesktopUndoBanner?>(null) }
+    val calendarModalOpen = moveTaskIds != null
+    LaunchedEffect(calendarModalOpen) { onModalStateChange(calendarModalOpen) }
+    DisposableEffect(Unit) { onDispose { onModalStateChange(false) } }
     // 月/周/日视图统一保留已完成任务（月视图右侧列表带删除线，与周/日时间轴一致）
     val allTasks = remember(tasks) { tasks.filter { it.due != null } }
 
@@ -216,9 +227,18 @@ fun CalendarPane(dark: Boolean, version: Long, onEdit: (Long, Long?) -> Unit) {
                 }) {
                     Icon(Icons.Filled.Add, null, Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("+ 新建待办", maxLines = 1, softWrap = false)
+                    Text("新建待办", maxLines = 1, softWrap = false)
                 }
             }
+        }
+        undoBanner?.let { banner ->
+            Spacer(Modifier.height(10.dp))
+            UndoNoticeBanner(
+                banner = banner,
+                dark = dark,
+                onDismiss = { undoBanner = null },
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
         Spacer(Modifier.height(12.dp))
 
@@ -261,7 +281,35 @@ fun CalendarPane(dark: Boolean, version: Long, onEdit: (Long, Long?) -> Unit) {
         }
     }
     moveTaskIds?.let { ids ->
-        MoveTasksToProjectDialog(taskIds = ids, onClose = { moveTaskIds = null })
+        MoveTasksToProjectDialog(
+            taskIds = ids,
+            dark = dark,
+            onClose = { moveTaskIds = null },
+            onApplied = { snapshot ->
+                val targetName = snapshot.targetProjectId?.let { pid ->
+                    db.yiqi.projectsQueries.selectProjectById(pid).executeAsOneOrNull()?.title
+                }
+                val movedCount = snapshot.entries.size
+                val skipped = snapshot.skippedUnscheduledTaskIds
+                val message = when {
+                    movedCount > 0 && targetName != null -> "已将 $movedCount 条待办移至项目「$targetName」"
+                    movedCount > 0 -> "已将 $movedCount 条待办移出项目，转为普通待办"
+                    else -> "未移动任何待办"
+                }
+                undoBanner = DesktopUndoBanner(
+                    message = message,
+                    warning = if (skipped.isNotEmpty()) {
+                        "有 ${skipped.size} 条待规划待办尚未设置日期，已跳过移出；请先设日期后再移出项目"
+                    } else null,
+                    onUndo = if (snapshot.entries.isNotEmpty()) {
+                        {
+                            ProjectActions.undoMoveTasksToProject(db, snapshot, System.currentTimeMillis())
+                            DesktopApp.bump()
+                        }
+                    } else null,
+                )
+            },
+        )
     }
 }
 
@@ -368,7 +416,7 @@ private fun MonthSplitView(
                     }) {
                         Icon(Icons.Filled.Add, null, Modifier.size(15.dp))
                         Spacer(Modifier.width(3.dp))
-                        Text("+ 添加这一天的待办", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                        Text("添加这一天的待办", fontSize = 12.sp, maxLines = 1, softWrap = false)
                     }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 10.dp))

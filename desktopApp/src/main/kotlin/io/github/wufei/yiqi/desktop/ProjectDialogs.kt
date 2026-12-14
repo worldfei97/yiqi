@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.wufei.yiqi.core.ProjectActions
+import io.github.wufei.yiqi.core.ProjectMath
 import io.github.wufei.yiqi.core.TaskTime
 import io.github.wufei.yiqi.db.Projects
 import io.github.wufei.yiqi.db.Subs
@@ -505,6 +506,7 @@ fun DeleteProjectDialog(
 @Composable
 fun MoveTasksToProjectDialog(
     taskIds: List<Long>,
+    dark: Boolean = false,
     onClose: () -> Unit,
     onApplied: (ProjectActions.TaskProjectMoveSnapshot) -> Unit = {},
 ) {
@@ -545,13 +547,13 @@ fun MoveTasksToProjectDialog(
                             Text("待规划且未完成的任务会跳过，请先设置日期", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
                         }
                     }
-                    projects.sortedWith(compareByDescending<Projects> { it.pin }.thenBy { it.sort }).forEach { p ->
+                    ProjectMath.sortProjects(projects).forEach { p ->
                         val openCount = allTasks.count { it.project_id == p._id && it.done == 0L }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { applyMove(p._id) }.padding(horizontal = 8.dp, vertical = 9.dp),
                         ) {
-                            Box(Modifier.size(10.dp).clip(CircleShape).background(projectTint(p, false)))
+                            Box(Modifier.size(10.dp).clip(CircleShape).background(projectTint(p, dark)))
                             Spacer(Modifier.width(8.dp))
                             Text(p.title, fontSize = 13.5.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("未完成 $openCount", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
@@ -563,7 +565,7 @@ fun MoveTasksToProjectDialog(
                     ) {
                         Icon(Icons.Filled.Add, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(6.dp))
-                        Text("+ 新建项目并移入", fontSize = 13.5.sp, color = MaterialTheme.colorScheme.primary)
+                        Text("新建项目并移入", fontSize = 13.5.sp, color = MaterialTheme.colorScheme.primary)
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -577,7 +579,7 @@ fun MoveTasksToProjectDialog(
     if (showNewProject) {
         ProjectEditorDialog(
             projectId = null,
-            dark = false,
+            dark = dark,
             onSaved = { newId ->
                 showNewProject = false
                 applyMove(newId)
@@ -603,10 +605,16 @@ fun PromoteSubtaskDialog(
     }
     val descendantCount = remember(sub._id) { ProjectActions.countSubtaskDescendants(db, sub._id) }
     val today = remember { local(System.currentTimeMillis()).date }
+    val defaultTodayMillis = remember { TaskTime.defaultTodayDueMillis(System.currentTimeMillis(), desktopZone) }
+    val defaultTodayTime = remember(defaultTodayMillis) {
+        local(defaultTodayMillis).let { LocalTime(it.hour, it.minute) }
+    }
     var dueDate by remember(sub._id) {
         mutableStateOf(if (inheritedProject == null) today else null)
     }
-    var startTime by remember(sub._id) { mutableStateOf(LocalTime(9, 0)) }
+    var startTime by remember(sub._id) {
+        mutableStateOf(if (inheritedProject == null) defaultTodayTime else LocalTime(9, 0))
+    }
     var endTime by remember(sub._id) { mutableStateOf<LocalTime?>(null) }
     var reminders by remember(sub._id) { mutableStateOf(listOf(0)) }
     var showDatePick by remember { mutableStateOf(false) }
@@ -619,7 +627,10 @@ fun PromoteSubtaskDialog(
     val endMillis = if (dueMillis != null && endTime != null) {
         val et = endTime!!
         var end = dueDate!!.atTime(et.hour, et.minute).toInstant(desktopZone).toEpochMilliseconds()
-        if (end <= dueMillis) end += 86_400_000L
+        if (end <= dueMillis) {
+            end = dueDate!!.plus(DatePeriod(days = 1)).atTime(et.hour, et.minute)
+                .toInstant(desktopZone).toEpochMilliseconds()
+        }
         end
     } else null
     val canConfirm = inheritedProject != null || dueDate != null
@@ -644,7 +655,11 @@ fun PromoteSubtaskDialog(
                             Box(
                                 Modifier.clip(RoundedCornerShape(Pal.radiusCapsule))
                                     .background(if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow)
-                                    .clickable { dueDate = date; if (date == null) endTime = null }
+                                    .clickable {
+                                        dueDate = date
+                                        if (date == null) endTime = null
+                                        if (date == today) startTime = defaultTodayTime
+                                    }
                                     .padding(horizontal = 10.dp, vertical = 4.dp),
                             ) { Text(label, fontSize = 12.sp, color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant) }
                         }
@@ -665,7 +680,10 @@ fun PromoteSubtaskDialog(
                             Box(
                                 Modifier.clip(RoundedCornerShape(Pal.radiusCapsule))
                                     .background(if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow)
-                                    .clickable { dueDate = date }
+                                    .clickable {
+                                        dueDate = date
+                                        if (date == today) startTime = defaultTodayTime
+                                    }
                                     .padding(horizontal = 10.dp, vertical = 4.dp),
                             ) { Text(label, fontSize = 12.sp, color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant) }
                         }
@@ -734,7 +752,9 @@ fun PromoteSubtaskDialog(
                 TextButton(onClick = {
                     state.selectedDateMillis?.let { picked ->
                         val ld = JavaInstant.ofEpochMilli(picked).atZone(ZoneOffset.UTC).toLocalDate()
-                        dueDate = LocalDate(ld.year, ld.monthValue, ld.dayOfMonth)
+                        val pickedDate = LocalDate(ld.year, ld.monthValue, ld.dayOfMonth)
+                        dueDate = pickedDate
+                        if (pickedDate == today) startTime = defaultTodayTime
                     }
                     showDatePick = false
                 }) { Text("确定") }

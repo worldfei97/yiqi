@@ -165,7 +165,7 @@ fun ProjectsPane(
     onCreateProjectTask: (projectId: Long, prefillDue: Long?, prefillPriority: Long?, focusSubtask: Boolean) -> Unit = { pid, due, prio, focus ->
         onEditTask(-1L, due, prio, focus)
     },
-    onCreateProjectTaskDetailed: ((projectId: Long, prefillDue: Long?, prefillPriority: Long?, prefillTitle: String?, onSaved: () -> Unit) -> Unit)? = null,
+    onCreateProjectTaskDetailed: ((projectId: Long, prefillDue: Long?, prefillPriority: Long?, prefillTitle: String?, prefillEnd: Long?, onSaved: () -> Unit, onCancel: () -> Unit) -> Unit)? = null,
 ) {
     val db = DesktopApp.db
     val allProjects = remember(version) {
@@ -366,7 +366,7 @@ fun ProjectsPane(
                         Button(onClick = { showNewProject = true }, shape = RoundedCornerShape(Pal.radiusCapsule)) {
                             Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("+ 新建项目", maxLines = 1, softWrap = false)
+                            Text("新建项目", maxLines = 1, softWrap = false)
                         }
                     }
                     Spacer(Modifier.height(10.dp))
@@ -412,7 +412,7 @@ fun ProjectsPane(
                                 else -> "还没有项目"
                             },
                             kind = DomainKind.TASK,
-                            hint = if (legacyCandidates.isNotEmpty()) "也可以点击上方「旧版待办转项目」手动选择转换带子任务的旧版待办" else "点击右上角「+ 新建项目」开始组织多条待办",
+                            hint = if (legacyCandidates.isNotEmpty()) "也可以点击上方「旧版待办转项目」手动选择转换带子任务的旧版待办" else "点击右上角「新建项目」开始组织多条待办",
                         )
                     } else {
                         val listState = rememberLazyListState()
@@ -562,7 +562,7 @@ fun ProjectsPane(
                                 ) {
                                     Icon(Icons.Filled.Add, null, Modifier.size(17.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("+ 新建待办", maxLines = 1, softWrap = false)
+                                    Text("新建待办", maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -584,10 +584,22 @@ fun ProjectsPane(
                                 quickText = TextFieldValue("")
                                 quickMode = 0
                             }
+                            val cancel = {
+                                quickMode = 0
+                            }
                             if (onCreateProjectTaskDetailed != null) {
-                                onCreateProjectTaskDetailed(proj._id, draft.due, draft.priority.toLong().takeIf { it > 0L }, draft.title.ifBlank { null }, clear)
+                                onCreateProjectTaskDetailed(
+                                    proj._id,
+                                    draft.due,
+                                    draft.priority.toLong().takeIf { it > 0L },
+                                    draft.title.ifBlank { null },
+                                    draft.end,
+                                    clear,
+                                    cancel,
+                                )
                             } else {
                                 onCreateProjectTask(proj._id, draft.due, draft.priority.toLong().takeIf { it > 0L }, false)
+                                quickMode = 0
                                 clear()
                             }
                         }
@@ -649,16 +661,55 @@ fun ProjectsPane(
                                     }
                                 },
                             )
-                            listOf(
-                                0 to "待规划",
-                                1 to "今天",
-                                2 to "明天",
-                            ).forEach { (mode, label) ->
-                                ProjectQuickPill(label = label, selected = quickMode == mode, dark = dark, onClick = { quickMode = mode })
+                            if (compactDetail) {
+                                var quickPresetMenuOpen by remember(proj._id) { mutableStateOf(false) }
+                                Box {
+                                    ProjectQuickPill(
+                                        label = when (quickMode) {
+                                            1 -> "今天"
+                                            2 -> "明天"
+                                            3 -> "选日期…"
+                                            else -> "待规划"
+                                        },
+                                        selected = true,
+                                        dark = dark,
+                                        onClick = { quickPresetMenuOpen = true },
+                                    )
+                                    DropdownMenu(expanded = quickPresetMenuOpen, onDismissRequest = { quickPresetMenuOpen = false }) {
+                                        listOf(
+                                            0 to "待规划",
+                                            1 to "今天",
+                                            2 to "明天",
+                                            3 to "选日期…",
+                                        ).forEach { (mode, label) ->
+                                            DropdownMenuItem(
+                                                text = { Text(label, maxLines = 1, softWrap = false) },
+                                                onClick = {
+                                                    quickPresetMenuOpen = false
+                                                    if (mode == 3) {
+                                                        quickMode = 3
+                                                        openQuickEditor()
+                                                    } else {
+                                                        quickMode = mode
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.width(4.dp))
+                            } else {
+                                listOf(
+                                    0 to "待规划",
+                                    1 to "今天",
+                                    2 to "明天",
+                                ).forEach { (mode, label) ->
+                                    ProjectQuickPill(label = label, selected = quickMode == mode, dark = dark, onClick = { quickMode = mode })
+                                    Spacer(Modifier.width(4.dp))
+                                }
+                                ProjectQuickPill(label = "选日期…", selected = quickMode == 3, dark = dark, onClick = { quickMode = 3; openQuickEditor() })
                                 Spacer(Modifier.width(4.dp))
                             }
-                            ProjectQuickPill(label = "选日期…", selected = quickMode == 3, dark = dark, onClick = { quickMode = 3; openQuickEditor() })
-                            Spacer(Modifier.width(4.dp))
                             Box(
                                 Modifier.size(30.dp).clip(CircleShape).background(tint).clickable { submitQuick() },
                                 contentAlignment = Alignment.Center,
@@ -706,7 +757,13 @@ fun ProjectsPane(
                                         onEdit = { onEditTask(t._id, null, null, false) },
                                         onChangePriority = { p -> updatePriority(t, p) },
                                         onSchedule = { date ->
-                                            ProjectActions.scheduleMainTask(db, t._id, TaskTime.defaultDateDueMillis(date, desktopZone), null, System.currentTimeMillis())
+                                            val now = System.currentTimeMillis()
+                                            val dueMillis = if (date == local(now).date) {
+                                                TaskTime.defaultTodayDueMillis(now, desktopZone)
+                                            } else {
+                                                TaskTime.defaultDateDueMillis(date, desktopZone)
+                                            }
+                                            ProjectActions.scheduleMainTask(db, t._id, dueMillis, null, now)
                                             bump()
                                         },
                                         onUnschedule = null,
@@ -745,8 +802,17 @@ fun ProjectsPane(
                                         onEdit = { onEditTask(t._id, null, null, false) },
                                         onChangePriority = { p -> updatePriority(t, p) },
                                         onSchedule = { date ->
-                                            if (t.due == null) ProjectActions.scheduleMainTask(db, t._id, TaskTime.defaultDateDueMillis(date, desktopZone), null, System.currentTimeMillis())
-                                            else TaskReschedule.rescheduleTaskToDate(db, t._id, date, desktopZone, System.currentTimeMillis())
+                                            if (t.due == null) {
+                                                val now = System.currentTimeMillis()
+                                                val dueMillis = if (date == local(now).date) {
+                                                    TaskTime.defaultTodayDueMillis(now, desktopZone)
+                                                } else {
+                                                    TaskTime.defaultDateDueMillis(date, desktopZone)
+                                                }
+                                                ProjectActions.scheduleMainTask(db, t._id, dueMillis, null, now)
+                                            } else {
+                                                TaskReschedule.rescheduleTaskToDate(db, t._id, date, desktopZone, System.currentTimeMillis())
+                                            }
                                             bump()
                                         },
                                         onUnschedule = { ProjectActions.unscheduleMainTask(db, t._id, System.currentTimeMillis()); bump() },
@@ -908,6 +974,7 @@ fun ProjectsPane(
     moveTaskIds?.let { ids ->
         MoveTasksToProjectDialog(
             taskIds = ids,
+            dark = dark,
             onClose = { moveTaskIds = null },
             onApplied = { snapshot ->
                 val targetName = snapshot.targetProjectId?.let { pid ->

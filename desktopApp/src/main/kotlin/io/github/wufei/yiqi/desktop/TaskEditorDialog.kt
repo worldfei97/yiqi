@@ -177,6 +177,7 @@ fun EditorDialog(
     prefillPriority: Long? = null,
     prefillEnd: Long? = null,
     prefillProjectId: Long? = null,
+    dark: Boolean = false,
     focusSubtaskInput: Boolean = false,
     sourceIdeaId: Long? = null,
     allowDropAttachments: Boolean = true,
@@ -494,14 +495,11 @@ fun EditorDialog(
                                         }
                                     },
                                 )
-                                projectOptions.sortedWith(
-                                    compareByDescending<io.github.wufei.yiqi.db.Projects> { it.pin }
-                                        .thenBy { it.sort },
-                                ).forEach { p ->
+                                ProjectMath.sortProjects(projectOptions).forEach { p ->
                                     DropdownMenuItem(
                                         text = {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Box(Modifier.size(9.dp).clip(CircleShape).background(projectTint(p, false)))
+                                                Box(Modifier.size(9.dp).clip(CircleShape).background(projectTint(p, dark)))
                                                 Spacer(Modifier.width(7.dp))
                                                 Text(p.title, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 if (p.status != ProjectMath.ProjectStatus.ACTIVE) {
@@ -1091,6 +1089,7 @@ fun EditorDialog(
     if (showNewProjectDialog) {
         ProjectEditorDialog(
             projectId = null,
+            dark = dark,
             onSaved = { newId ->
                 projectOptions = db.yiqi.projectsQueries.selectAliveProjects().executeAsList()
                 projectId = newId

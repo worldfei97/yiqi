@@ -379,6 +379,37 @@ fun TasksPane(
         if (includeSubtasks) searchFiltered.filter { it._id in subtaskTaskIds } else searchFiltered
     }
 
+    val isPlanBoard = listKey == "plan" && planBoardMode
+    // 「包含子任务」计数口径：当前视图（含搜索）未开启该筛选前实际展示的任务集合
+    val visibleTaskIdsBeforeSubtaskFilter = remember(searchFiltered, listKey, version, searchQuery, isPlanBoard) {
+        val nowMs = System.currentTimeMillis()
+        val visibleGroups = if (searchQuery.isNotBlank()) {
+            buildList {
+                val active = searchFiltered.filter { it.done == 0L }
+                val done = searchFiltered.filter { it.done != 0L }
+                if (active.isNotEmpty()) add("搜索结果" to active)
+                if (done.isNotEmpty()) add("已完成" to done)
+            }
+        } else {
+            when (listKey) {
+                "today" -> DesktopTaskFilters.todayGroupsWithCompleted(searchFiltered, desktopZone, nowMs)
+                "plan" -> DesktopTaskFilters.planListGroupsWithCompletedToday(searchFiltered, desktopZone, nowMs)
+                else -> TaskGrouper.group(searchFiltered, listKey, desktopZone, nowMs)
+            }
+        }
+        val listIds = visibleGroups.flatMap { it.second }.map { it._id }
+        val boardIds = if (isPlanBoard) {
+            DesktopTaskFilters.planQuadrantsWithCompletedToday(searchFiltered, desktopZone, nowMs)
+                .flatMap { it.tasks }.map { it._id }
+        } else {
+            emptyList()
+        }
+        (listIds + boardIds).toSet()
+    }
+    val subtaskMatchCount = remember(visibleTaskIdsBeforeSubtaskFilter, subtaskTaskIds) {
+        visibleTaskIdsBeforeSubtaskFilter.count { it in subtaskTaskIds }
+    }
+
     val groups = remember(filteredTasks, listKey, version, searchQuery) {
         val nowMs = System.currentTimeMillis()
         if (searchQuery.isNotBlank()) {
@@ -397,7 +428,6 @@ fun TasksPane(
         }
     }
 
-    val isPlanBoard = listKey == "plan" && planBoardMode
     val planBuckets = remember(filteredTasks, version, searchQuery, isPlanBoard) {
         if (isPlanBoard) {
             DesktopTaskFilters.planQuadrantsWithCompletedToday(filteredTasks, desktopZone, System.currentTimeMillis())
@@ -668,11 +698,11 @@ fun TasksPane(
                             text = { Text("无项目") },
                             onClick = { quickProjectMenuOpen = false; quickProjectId = null },
                         )
-                        aliveProjects.sortedWith(compareByDescending<Projects> { it.pin }.thenBy { it.sort }).forEach { p ->
+                        ProjectMath.sortProjects(aliveProjects).forEach { p ->
                             DropdownMenuItem(
                                 text = {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Box(Modifier.size(9.dp).clip(CircleShape).background(projectTint(p, false)))
+                                        Box(Modifier.size(9.dp).clip(CircleShape).background(projectTint(p, dark)))
                                         Spacer(Modifier.width(7.dp))
                                         Text(p.title, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         if (p.status != ProjectMath.ProjectStatus.ACTIVE) {
@@ -699,10 +729,11 @@ fun TasksPane(
                     Icon(Icons.Filled.Check, "添加待办", Modifier.size(17.dp), tint = Color(0xFF083344))
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            }
+            Spacer(Modifier.height(if (isPlanBoard) 8.dp else 0.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = if (isPlanBoard) 2.dp else 8.dp, bottom = 2.dp)) {
                 QuickDatePill(
-                    label = "包含子任务 (${searchFiltered.count { it._id in subtaskTaskIds }})",
+                    label = "包含子任务 ($subtaskMatchCount)",
                     selected = includeSubtasks,
                     dark = dark,
                     onClick = { includeSubtasks = !includeSubtasks },
@@ -719,7 +750,6 @@ fun TasksPane(
                         onClick = { legacyConvertInitial = legacyCandidates.first()._id },
                     )
                 }
-            }
             }
 
             undoBanner?.let { banner ->
@@ -1052,6 +1082,7 @@ fun TasksPane(
     moveTaskIds?.let { ids ->
         MoveTasksToProjectDialog(
             taskIds = ids,
+            dark = dark,
             onClose = { moveTaskIds = null },
             onApplied = { snapshot ->
                 val targetName = snapshot.targetProjectId?.let { pid ->
