@@ -956,6 +956,7 @@ fun MainRoot(
                             }
                         },
                         onModalStateChange = { paneModalOpen = it },
+                        selectedTaskId = editing?.takeIf { it > 0 },
                     )
                 }
             }
@@ -1024,6 +1025,17 @@ fun MainRoot(
                         editingFocusSubtask = false
                         convertingIdea = null
                         conversionAllowDrop = false
+                    },
+                    onOpenNote = { noteId ->
+                        val goNote = {
+                            guardedNavigate {
+                                editing = null
+                                pane = "notes"
+                                listKey = "note:all"
+                                noteEditing = noteId
+                            }
+                        }
+                        if (taskDrawerDirty) pendingTaskSwitch = goNote else goNote()
                     },
                 )
             }
@@ -2262,7 +2274,7 @@ private fun SidebarRailItem(
     val tooltip = if (count != null && count > 0) "$label ($count)" else label
     DesktopTooltip(tooltip) {
         Box(
-            modifier = Modifier.size(40.dp)
+            modifier = Modifier.size(44.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(
                     when {
@@ -2284,10 +2296,10 @@ private fun SidebarRailItem(
             if (count != null && count > 0) {
                 Box(
                     Modifier.align(Alignment.TopEnd)
-                        .padding(3.dp)
+                        .padding(1.dp)
                         .clip(RoundedCornerShape(50))
                         .background(Candy.badgeBg(kind, dark))
-                        .padding(horizontal = 4.dp, vertical = 0.5.dp),
+                        .padding(horizontal = 4.dp, vertical = 0.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(

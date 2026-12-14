@@ -6,11 +6,9 @@ import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import io.github.wufei.yiqi.core.ProjectActions
 import io.github.wufei.yiqi.core.ProjectMath
 import io.github.wufei.yiqi.db.SchemaMigrations
-import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.ExperimentalTime
 
@@ -150,58 +148,50 @@ class Phase3ShellLayoutTest {
     }
 
     @Test
-    fun desktopAppLayoutPreferencesAndProjectReorderConsistency() {
-        val settingsFile = File(DesktopApp.dataDir, "settings.properties")
-        val originalBytes = if (settingsFile.exists()) settingsFile.readBytes() else null
-        val savedSidebar = DesktopApp.sidebarWidthOverrideDp.value
-        val savedDrawer = DesktopApp.drawerWidthOverrideDp.value
-        val savedCollapsed = DesktopApp.sidebarCollapsedState.value
-        try {
-            DesktopApp.setSidebarWidthDp(250f)
-            assertEquals(250f, DesktopApp.sidebarWidthOverrideDp.value)
-            DesktopApp.setSidebarWidthDp(999f)
-            assertEquals(320f, DesktopApp.sidebarWidthOverrideDp.value)
-            DesktopApp.setSidebarWidthDp(10f)
-            assertEquals(180f, DesktopApp.sidebarWidthOverrideDp.value)
-            DesktopApp.setDrawerWidthDp(400f)
-            assertEquals(400f, DesktopApp.drawerWidthOverrideDp.value)
-            DesktopApp.setDrawerWidthDp(999f)
-            assertEquals(540f, DesktopApp.drawerWidthOverrideDp.value)
-            DesktopApp.setDrawerWidthDp(10f)
-            assertEquals(320f, DesktopApp.drawerWidthOverrideDp.value)
-            DesktopApp.setSidebarCollapsed(true)
-            assertTrue(DesktopApp.sidebarCollapsedState.value)
+    fun layoutOverridesResetAndProjectReorderConsistency() {
+        // 自定义宽度越界钳制（纯函数校验，不触碰真实用户配置文件）
+        val customWide = computeAdaptiveShellLayout(
+            windowWidthDp = 1280f,
+            userCollapsedSidebar = false,
+            drawerOpen = true,
+            sidebarWidthOverrideDp = 999f,
+            drawerWidthOverrideDp = 999f,
+        )
+        assertEquals(320, customWide.sidebarWidthDp)
+        assertEquals(540, customWide.drawerWidthDp)
+        val customNarrow = computeAdaptiveShellLayout(
+            windowWidthDp = 1280f,
+            userCollapsedSidebar = false,
+            drawerOpen = true,
+            sidebarWidthOverrideDp = 10f,
+            drawerWidthOverrideDp = 10f,
+        )
+        assertEquals(180, customNarrow.sidebarWidthDp)
+        assertEquals(320, customNarrow.drawerWidthDp)
 
-            val custom = computeAdaptiveShellLayout(
-                windowWidthDp = 1280f,
-                userCollapsedSidebar = DesktopApp.sidebarCollapsedState.value,
-                drawerOpen = true,
-                sidebarWidthOverrideDp = DesktopApp.sidebarWidthOverrideDp.value,
-                drawerWidthOverrideDp = DesktopApp.drawerWidthOverrideDp.value,
-            )
-            assertEquals(64, custom.sidebarWidthDp)
-
-            DesktopApp.resetLayoutDefaults()
-            assertNull(DesktopApp.sidebarWidthOverrideDp.value)
-            assertNull(DesktopApp.drawerWidthOverrideDp.value)
-            assertFalse(DesktopApp.sidebarCollapsedState.value)
-            val restored = computeAdaptiveShellLayout(
-                windowWidthDp = 1440f,
-                userCollapsedSidebar = DesktopApp.sidebarCollapsedState.value,
-                drawerOpen = true,
-                sidebarWidthOverrideDp = DesktopApp.sidebarWidthOverrideDp.value,
-                drawerWidthOverrideDp = DesktopApp.drawerWidthOverrideDp.value,
-            )
-            assertEquals(220, restored.sidebarWidthDp)
-            assertEquals(420, restored.drawerWidthDp)
-            assertFalse(restored.drawerOverlay)
-            assertEquals(800, restored.contentWidthDp)
-        } finally {
-            DesktopApp.sidebarWidthOverrideDp.value = savedSidebar
-            DesktopApp.drawerWidthOverrideDp.value = savedDrawer
-            DesktopApp.sidebarCollapsedState.value = savedCollapsed
-            if (originalBytes != null) settingsFile.writeBytes(originalBytes) else settingsFile.delete()
-        }
+        // 清除覆盖（重置为 null）后恢复各断点默认宽度
+        val restored1280 = computeAdaptiveShellLayout(
+            windowWidthDp = 1280f,
+            userCollapsedSidebar = false,
+            drawerOpen = true,
+            sidebarWidthOverrideDp = null,
+            drawerWidthOverrideDp = null,
+        )
+        assertEquals(200, restored1280.sidebarWidthDp)
+        assertEquals(360, restored1280.drawerWidthDp)
+        assertFalse(restored1280.drawerOverlay)
+        assertEquals(720, restored1280.contentWidthDp)
+        val restored1440 = computeAdaptiveShellLayout(
+            windowWidthDp = 1440f,
+            userCollapsedSidebar = false,
+            drawerOpen = true,
+            sidebarWidthOverrideDp = null,
+            drawerWidthOverrideDp = null,
+        )
+        assertEquals(220, restored1440.sidebarWidthDp)
+        assertEquals(420, restored1440.drawerWidthDp)
+        assertFalse(restored1440.drawerOverlay)
+        assertEquals(800, restored1440.contentWidthDp)
 
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         try {
