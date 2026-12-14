@@ -235,7 +235,7 @@ class HabitAndMigrationDesktopTest {
             assertEquals(1, notes.size)
             assertEquals("归档记事", notes.single().title)
 
-            // 3. 插入一条无 uuid 的 habit_logs 并再次运行 backfillUuids，验证 9 张同步表全量有 uuid
+            // 3. 插入一条无 uuid 的 habit_logs 并再次运行 backfillUuids，验证 10 张同步表全量有 uuid
             db.yiqi.habit_logsQueries.insertLog(
                 habit = habits.single()._id,
                 habit_uuid = "",
@@ -249,6 +249,7 @@ class HabitAndMigrationDesktopTest {
             assertEquals(1, SchemaMigrations.backfillUuids(db, now + 100L))
 
             val syncedTables = listOf(
+                "projects",
                 "lists",
                 "ideas",
                 "tasks",

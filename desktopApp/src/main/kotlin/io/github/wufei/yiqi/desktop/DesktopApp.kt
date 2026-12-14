@@ -16,12 +16,14 @@ import com.sun.jna.platform.win32.WinUser
 import io.github.wufei.yiqi.backup.AutoBackup
 import io.github.wufei.yiqi.backup.Backup
 import io.github.wufei.yiqi.core.HabitMath
+import io.github.wufei.yiqi.core.ProjectActions
 import io.github.wufei.yiqi.core.ReminderScanner
 import io.github.wufei.yiqi.core.TrashAutoPurge
 import io.github.wufei.yiqi.db.Db
 import io.github.wufei.yiqi.db.Habits
+import io.github.wufei.yiqi.db.Projects
 import io.github.wufei.yiqi.db.SchemaMigrations
-import io.github.wufei.yiqi.notes.IdeaActions
+import io.github.wufei.yiqi.db.Tasks
 import io.github.wufei.yiqi.sync.SyncEngine
 import io.github.wufei.yiqi.sync.SyncResult
 import kotlinx.datetime.atTime
@@ -364,7 +366,6 @@ object DesktopApp {
         val driver = JdbcSqliteDriver("jdbc:sqlite:" + dbFile.absolutePath, connProps)
         val initNow = System.currentTimeMillis()
         db = SchemaMigrations.openAndMigrate(driver, initNow, runDataMigration = true)
-        cleanupLegacyProjects(db, initNow)
         ensureUnfiledList()
         prefsFile().takeIf { it.exists() }?.inputStream()?.use { prefs.load(it) }
         loadFiredHabitsFromPrefs()
@@ -1330,33 +1331,91 @@ private const val HOTKEY_ID = 1
 private const val VK_Y = 0x59
 
 
+/** 回收站中的可选恢复项目：仅做只读诊断，绝不自动恢复或推断归属。 */
+data class DeletedProjectCandidate(
+    val project: Projects,
+    val coDeletedTaskCount: Int,
+)
+
+data class ProjectRecoveryReport(
+    val aliveProjectCount: Int,
+    val deletedProjects: List<DeletedProjectCandidate>,
+    val unlinkedAliveTasks: List<Tasks>,
+)
+
 /**
- * 桌面端启动幂等清理旧版显式 `projects` 表：
- * - 将未删除旧项目名下任务解绑 `project_id = NULL`；
- * - 对未完成且既无日期又无子任务的孤立任务，安全退回「想法」避免隐身；
- * - 软删旧 `projects` 记录。
+ * 只读诊断已软删项目与当前失去项目归属的存活待办：
+ * - 列出所有软删项目及其同毫秒墓碑被删的任务数量；
+ * - 列出当前存活且 `project_id == null` 的待办供用户自行选择；
+ * - 不修改任何数据，也不推断这些无归属任务原本属于哪个项目。
  */
-internal fun cleanupLegacyProjects(db: Db, nowMillis: Long): Int {
-    val aliveProjects = db.yiqi.projectsQueries.selectAliveProjects().executeAsList()
-    if (aliveProjects.isEmpty()) return 0
-    var cleaned = 0
+internal fun inspectProjectRecovery(db: Db): ProjectRecoveryReport {
+    val allTasks = db.yiqi.tasksQueries.selectAllTasks().executeAsList()
+    val aliveProjectCount = db.yiqi.projectsQueries.selectAliveProjects().executeAsList().size
+    val deletedProjects = db.yiqi.projectsQueries.selectAllProjects().executeAsList()
+        .filter { it.deleted != 0L }
+        .sortedByDescending { it.deleted }
+        .map { p ->
+            DeletedProjectCandidate(
+                project = p,
+                coDeletedTaskCount = allTasks.count { it.project_id == p._id && it.deleted == p.deleted },
+            )
+        }
+    val unlinkedAliveTasks = allTasks
+        .filter { it.deleted == 0L && it.project_id == null }
+        .sortedWith(
+            compareBy<Tasks> { it.done }
+                .thenBy { it.due ?: Long.MAX_VALUE }
+                .thenBy { it._id },
+        )
+    return ProjectRecoveryReport(aliveProjectCount, deletedProjects, unlinkedAliveTasks)
+}
+
+/**
+ * 仅在用户明确勾选项目时恢复对应软删项目（保留原 UUID）。
+ * 复用 [ProjectActions.restoreProject]；绝不一键恢复全部软删记录。
+ */
+internal fun restoreSelectedProjects(
+    db: Db,
+    projectIds: Collection<Long>,
+    restoreCoDeletedTasks: Boolean,
+    nowMillis: Long,
+): Int {
+    if (projectIds.isEmpty()) return 0
+    var restored = 0
     db.yiqi.transaction {
-        val taskIdsWithSubs = db.yiqi.subsQueries.selectAllSubs().executeAsList()
-            .asSequence()
-            .filter { it.deleted == 0L }
-            .map { it.task }
-            .toHashSet()
-        for (p in aliveProjects) {
-            val tasks = db.yiqi.tasksQueries.selectTasksByProject(p._id).executeAsList()
-            db.yiqi.tasksQueries.unassignProjectTasks(nowMillis, p._id)
-            for (t in tasks) {
-                if (t.done == 0L && t.due == null && t._id !in taskIdsWithSubs) {
-                    IdeaActions.returnTaskToIdea(db, t._id, nowMillis)
-                }
-            }
-            db.yiqi.projectsQueries.softDeleteProject(nowMillis, nowMillis, p._id)
-            cleaned++
+        for (id in projectIds.distinct()) {
+            val project = db.yiqi.projectsQueries.selectProjectById(id).executeAsOneOrNull() ?: continue
+            if (project.deleted == 0L) continue
+            ProjectActions.restoreProject(db, id, restoreCoDeletedTasks, nowMillis)
+            restored++
         }
     }
-    return cleaned
+    return restored
+}
+
+/**
+ * 仅在用户明确选择任务与目标存活项目时恢复归属关系。
+ * 不修改 UUID / due / end / priority / 子任务 / created / 提醒；目标项目不存在或已删除时返回 0 且不写入。
+ */
+internal fun relinkSelectedTasksToProject(
+    db: Db,
+    taskIds: Collection<Long>,
+    targetProjectId: Long,
+    nowMillis: Long,
+): Int {
+    if (taskIds.isEmpty()) return 0
+    var relinked = 0
+    db.yiqi.transaction {
+        val target = db.yiqi.projectsQueries.selectProjectById(targetProjectId).executeAsOneOrNull()
+        if (target == null || target.deleted != 0L) return@transaction
+        for (id in taskIds.distinct()) {
+            val task = db.yiqi.tasksQueries.selectTaskById(id).executeAsOneOrNull() ?: continue
+            if (task.deleted != 0L) continue
+            if (task.project_id == targetProjectId) continue
+            ProjectActions.assignTaskToProject(db, id, targetProjectId, nowMillis)
+            relinked++
+        }
+    }
+    return relinked
 }

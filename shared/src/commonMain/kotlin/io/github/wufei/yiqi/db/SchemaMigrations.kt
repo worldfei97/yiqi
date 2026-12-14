@@ -5,9 +5,9 @@ import app.cash.sqldelight.db.SqlDriver
 
 /**
  * 统一数据库 Schema 版本管理（Android `AndroidSqliteDriver` 与桌面 `JdbcSqliteDriver` 共用口径）：
- * - 新建库：直接 `Schema.create` 并写入 `PRAGMA user_version = 6`；
- * - 历史桌面库（`user_version == 0` 但表已存在）：按 `sqlite_master` / `PRAGMA table_info` 渐进补齐缺失列与 `4.sqm`/`5.sqm`；
- * - 常规版本号库（`0 < user_version < 6`）：走 `YiqiDatabase.Schema.migrate`；
+ * - 新建库：直接 `Schema.create` 并写入 `PRAGMA user_version = 7`；
+ * - 历史桌面库（`user_version == 0` 但表已存在）：按 `sqlite_master` / `PRAGMA table_info` 渐进补齐缺失列与 `4.sqm`/`5.sqm`/`6.sqm`；
+ * - 常规版本号库（`0 < user_version < 7`）：走 `YiqiDatabase.Schema.migrate`；
  * - 补齐 10 张同步事实表的 `uuid` 与 `habit_logs.habit_uuid`。
  */
 object SchemaMigrations {
@@ -68,9 +68,9 @@ object SchemaMigrations {
         ).value
 
     /**
-     * 打开并升级到 v6：
-     * - 幂等处理 `user_version == 0`（新建 vs 历史未打版本号桌面库）、`1..5 -> 6`；
-     * - 校验并拒绝 `user_version > 6`；
+     * 打开并升级到 v7：
+     * - 幂等处理 `user_version == 0`（新建 vs 历史未打版本号桌面库）、`1..6 -> 7`；
+     * - 校验并拒绝 `user_version > 7`；
      * - 可选执行 `DataMigrator.migrate`（默认开启）或仅执行 `backfillUuids`。
      */
     fun openAndMigrate(
@@ -80,6 +80,7 @@ object SchemaMigrations {
     ): Db {
         val userVersion = readUserVersion(driver)
         val hasTasks = tableExists(driver, "tasks")
+        val hadProjectsBefore = tableExists(driver, "projects")
 
         when {
             userVersion > CURRENT_VERSION -> {
@@ -123,7 +124,10 @@ object SchemaMigrations {
         val db = Db(driver)
         if (tableExists(driver, "tasks")) normalizeTaskEnds(driver)
         if (runDataMigration) {
-            DataMigrator.migrate(db, nowMillis)
+            // 旧版 v0.2/v4 首次升级仍按既有契约把无日期清单迁入想法；
+            // 已升级到 v5+/v7（含已有 projects 表的历史桌面库）的重复启动必须保护带未删子任务的任务，防止二次启动硬删。
+            val preserveUndatedWithSubs = userVersion >= 5L || (userVersion == 0L && (!hasTasks || hadProjectsBefore))
+            DataMigrator.migrate(db, nowMillis, preserveUndatedTasksWithSubs = preserveUndatedWithSubs)
         } else {
             backfillUuids(db, nowMillis)
         }

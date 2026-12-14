@@ -90,6 +90,7 @@ class SyncService(
             badRequest("Field 'device_id' must not be blank")
         }
         val changesArr = JsonHelpers.run { body.reqArray("changes") }
+        val protocolVersion = JsonHelpers.run { body.optLong("protocol_version", 1L) }
         val items = ArrayList<PushItem>(changesArr.size)
         for (el in changesArr) {
             val obj = el as? JsonObject ?: badRequest("Each item in 'changes' must be a JSON object")
@@ -101,11 +102,12 @@ class SyncService(
         val rejected = ArrayList<JsonObject>()
 
         val latestSeq = db.inWriteTx { conn ->
+            val legacyWindowsClient = isLegacyWindowsClient(conn, auth, protocolVersion)
             for (item in items) {
                 if (item.spec.name == "habit_logs") {
                     processHabitLogPush(conn, auth.accountId, item, accepted, rejected)
                 } else {
-                    processStandardPush(conn, auth.accountId, item, accepted, rejected)
+                    processStandardPush(conn, auth.accountId, item, accepted, rejected, legacyWindowsClient)
                 }
             }
             conn.prepareStatement(
@@ -159,15 +161,50 @@ class SyncService(
         }
     }
 
+    /**
+     * 旧版 Windows 客户端（协议 < 2 且设备 ID 以 windows- 开头或设备名含 windows）启动时会清理项目并解绑任务，
+     * 服务端据此拒绝其通过 LWW 传播项目墓碑与任务 project_uuid 置空，避免污染其他客户端。
+     */
+    private fun isLegacyWindowsClient(conn: Connection, auth: AuthContext, protocolVersion: Long): Boolean {
+        if (protocolVersion >= 2L) return false
+        if (auth.deviceId.startsWith("windows-", ignoreCase = true)) return true
+        var deviceName = ""
+        conn.prepareStatement(
+            "SELECT device_name FROM devices WHERE account_id = ? AND device_id = ?"
+        ).use { ps ->
+            ps.setString(1, auth.accountId)
+            ps.setString(2, auth.deviceId)
+            ps.executeQuery().use { rs ->
+                if (rs.next()) deviceName = rs.getString(1).orEmpty()
+            }
+        }
+        return deviceName.contains("windows", ignoreCase = true)
+    }
+
     private fun processStandardPush(
         conn: Connection,
         accountId: String,
         item: PushItem,
         accepted: MutableList<JsonObject>,
         rejected: MutableList<JsonObject>,
+        legacyWindowsClient: Boolean = false,
     ) {
         val spec = item.spec
         val existing = selectStandardRow(conn, spec, accountId, item.uuid)
+        if (legacyWindowsClient) {
+            if (spec.name == "projects" && item.deleted > 0L && existing != null && existing.deleted == 0L) {
+                rejected += rejectedJson(spec.name, existing)
+                return
+            }
+            if (spec.name == "tasks" && existing != null) {
+                val existingProjectUuid = existing.data.nonBlankStringOrNull("project_uuid")
+                val incomingProjectUuid = item.normalizedData.nonBlankStringOrNull("project_uuid")
+                if (existingProjectUuid != null && incomingProjectUuid == null) {
+                    rejected += rejectedJson(spec.name, existing)
+                    return
+                }
+            }
+        }
         if (spec.name == "lists" && item.uuid == UNFILED_LIST_UUID && item.deleted > 0L) {
             if (existing == null) {
                 val newSeq = db.nextSeq(conn, accountId)
@@ -592,6 +629,13 @@ class SyncService(
             idx++
         }
         return idx
+    }
+
+    private fun JsonObject.nonBlankStringOrNull(key: String): String? {
+        val el = this[key] ?: return null
+        if (el is JsonNull) return null
+        val prim = el as? JsonPrimitive ?: return null
+        return prim.content.takeIf { it.isNotBlank() }
     }
 
     private fun canonicalPayload(deleted: Long, normalizedData: JsonObject): String {

@@ -312,6 +312,7 @@ class SyncEngine(
             val batchRevisions = batch.associate { "${it.table}:${it.uuid}" to it.updatedAt }
             val payload = buildJsonObject {
                 put("device_id", current.deviceId)
+                put("protocol_version", SYNC_PROTOCOL_VERSION)
                 put("changes", buildJsonArray { batch.forEach { add(it.toJson()) } })
             }
             val obj = ensureOk(request(current.serverUrl, current, "POST", "/api/v1/sync/push", payload))
@@ -1493,6 +1494,9 @@ class SyncEngine(
 
     companion object {
         private const val PUSH_BATCH = 200
+
+        /** 同步推送协议版本：2 起表示客户端已具备项目保护能力（不再在启动时清理项目）。 */
+        const val SYNC_PROTOCOL_VERSION = 2L
 
         /** 会话类错误（未登录/设备被注销）不进入失败退避，避免无效重试与误报。 */
         private val NON_RETRYABLE_ERRORS = setOf("not_logged_in", "device_revoked")
