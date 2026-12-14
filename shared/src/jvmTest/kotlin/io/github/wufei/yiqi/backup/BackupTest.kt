@@ -1,6 +1,9 @@
 package io.github.wufei.yiqi.backup
 
+import io.github.wufei.yiqi.core.ProjectActions
 import io.github.wufei.yiqi.core.ProjectMath
+import io.github.wufei.yiqi.core.Reminds
+import io.github.wufei.yiqi.db.Db
 import io.github.wufei.yiqi.db.memDb
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -451,6 +454,139 @@ class BackupTest {
             assertEquals(0L, t.sort)
         } finally {
             mediaDir.deleteRecursively()
+        }
+    }
+
+    private data class BackupProjection(
+        val projects: Map<String, String>,
+        val tasks: Map<String, String>,
+        val subs: Map<String, String>,
+        val reminders: Map<String, String>,
+    )
+
+    private fun projectSnapshot(db: Db): BackupProjection {
+        val projects = db.yiqi.projectsQueries.selectAllProjects().executeAsList()
+        val projectUuidById = projects.associate { it._id to (it.uuid ?: "") }
+        val tasks = db.yiqi.tasksQueries.selectAllTasks().executeAsList()
+        val taskUuidById = tasks.associate { it._id to (it.uuid ?: "") }
+        val subs = db.yiqi.subsQueries.selectAllSubs().executeAsList()
+        val subUuidById = subs.associate { it._id to (it.uuid ?: "") }
+        return BackupProjection(
+            projects = projects.associate { p ->
+                (p.uuid ?: "") to listOf(
+                    p.title, p.description, p.color, p.icon, p.target_date, p.status, p.pin, p.sort,
+                    p.created, p.deleted, p.updated_at,
+                ).joinToString("|")
+            },
+            tasks = tasks.associate { t ->
+                (t.uuid ?: "") to listOf(
+                    t.title, t.done, t.created, t.due, t.end, t.note, t.priority, t.completed,
+                    t.list_id, t.project_id?.let { projectUuidById[it] }, t.sort, t.deleted, t.updated_at,
+                ).joinToString("|")
+            },
+            subs = subs.associate { s ->
+                (s.uuid ?: "") to listOf(
+                    taskUuidById[s.task], s.parent_id?.let { subUuidById[it] }, s.title, s.done,
+                    s.priority, s.sort, s.deleted, s.updated_at,
+                ).joinToString("|")
+            },
+            reminders = db.yiqi.remindersQueries.selectAllReminders().executeAsList().associate { r ->
+                (r.uuid ?: "") to listOf(
+                    taskUuidById[r.task], r.minutes, r.snooze, r.deleted, r.updated_at,
+                ).joinToString("|")
+            },
+        )
+    }
+
+    @Test fun `v16多项目ZIP往返-项目UUID任务归属多级子任务优先级与提醒完全一致`() {
+        val db = memDb()
+        try {
+            val projectIds = ArrayList<Long>()
+            for (i in 1..5) {
+                val pid = ProjectActions.createProject(
+                    db,
+                    title = "备份项目$i",
+                    description = "项目描述$i",
+                    color = 0xFF100000L + i,
+                    icon = i.toLong(),
+                    targetDate = 20261231L + i,
+                    pin = if (i == 1) 1L else 0L,
+                    nowMillis = now + i,
+                )!!
+                projectIds += pid
+                val scheduled = ProjectActions.addMainTask(
+                    db, pid, "已排期任务$i", note = "备注$i", priority = (i % 3).toLong(),
+                    due = now + i * 86_400_000L, end = now + i * 86_400_000L + 1_800_000L,
+                    nowMillis = now + 100 + i,
+                )!!
+                val unscheduled = ProjectActions.addMainTask(
+                    db, pid, "待规划任务$i", priority = 1L, nowMillis = now + 200 + i,
+                )!!
+                Reminds.replace(db, scheduled, listOf(5, 30 + i), now + 300 + i)
+                val level1 = ProjectActions.addSubtask(
+                    db, scheduled, "一级子任务$i", nowMillis = now + 400 + i, priority = 2L,
+                )!!
+                ProjectActions.addSubtask(
+                    db, scheduled, "二级子任务$i", nowMillis = now + 500 + i, parentId = level1, priority = 3L,
+                )
+                ProjectActions.addSubtask(db, unscheduled, "待规划子任务$i", nowMillis = now + 600 + i)
+            }
+
+            // 提升项目1中带下级子树的子任务为独立待办
+            val p1Scheduled = db.yiqi.tasksQueries.selectTasksByProject(projectIds[0]).executeAsList()
+                .first { it.uuid?.startsWith("noop") != true && it.title == "已排期任务1" }
+            val rootSub = db.yiqi.subsQueries.selectForTask(p1Scheduled._id).executeAsList()
+                .first { it.title == "一级子任务1" }
+            val promoted = ProjectActions.promoteSubtaskToTask(
+                db, rootSub._id, due = now + 900_000L, end = now + 1_800_000L,
+                reminders = listOf(10, 60), nowMillis = now + 10_000,
+            )!!
+            // 让三级树更深一层，覆盖多级 parent_id 往返
+            val child = db.yiqi.subsQueries.selectForTask(promoted.newTaskId).executeAsList()
+                .first { it.parent_id == null }
+            ProjectActions.addSubtask(
+                db, promoted.newTaskId, "三级深层子任务", nowMillis = now + 11_000, parentId = child._id, priority = 2L,
+            )
+
+            // 跨项目移动一条任务，覆盖项目归属与 sort
+            val movedTask = db.yiqi.tasksQueries.selectTasksByProject(projectIds[1]).executeAsList()
+                .first { it.due != null }
+            ProjectActions.moveTasksToProject(db, listOf(movedTask._id), projectIds[3], now + 12_000)
+
+            // 无项目普通待办与带提醒
+            db.yiqi.tasksQueries.insertOneOff(
+                "普通待办", "普通备注", 1L, 0L, now + 13_000, now + 86_400_000L, null, null,
+                "backup-plain-task", now + 13_000,
+            )
+            val plainId = db.yiqi.tasksQueries.selectTaskIdByUuid("backup-plain-task").executeAsOne()
+            Reminds.replace(db, plainId, listOf(1440), now + 14_000)
+            ProjectActions.addSubtask(db, plainId, "普通待办子任务", nowMillis = now + 15_000)
+
+            val before = projectSnapshot(db)
+            assertTrue(before.projects.size >= 5)
+            assertTrue(before.subs.values.any { it.contains("三级深层子任务") })
+
+            val out = ByteArrayOutputStream()
+            Backup.exportTo(out, db)
+
+            val db2 = memDb()
+            val mediaDir = tmpDir()
+            try {
+                val res = Backup.importFrom(out.toByteArray(), db2, mediaDir)
+                val aliveProjects = db.yiqi.projectsQueries.selectAliveProjects().executeAsList().size
+                assertEquals(aliveProjects, res.projects)
+                assertTrue(res.projects >= 5)
+                val after = projectSnapshot(db2)
+                assertEquals(before.projects, after.projects, "项目 UUID 与全部字段应一致")
+                assertEquals(before.tasks, after.tasks, "任务归属/日期/优先级/完成态/UUID 应一致")
+                assertEquals(before.subs, after.subs, "多级 parent_id/priority/UUID 应一致")
+                assertEquals(before.reminders, after.reminders, "提醒与墓碑应一致")
+            } finally {
+                mediaDir.deleteRecursively()
+                db2.driver.close()
+            }
+        } finally {
+            db.driver.close()
         }
     }
 }

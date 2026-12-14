@@ -88,6 +88,433 @@ object ProjectActions {
         db.yiqi.projectsQueries.selectProjectById(projectId).executeAsOneOrNull()
 
     // ------------------------------------------------------------------
+    // 项目手动排序（2.2）
+    // ------------------------------------------------------------------
+
+    /**
+     * 项目上移/下移：在「同状态且同置顶桶（pin 是否非零）」内按 `ProjectMath.sortProjects`
+     * 视觉顺序与相邻项交换并重排 sort，单事务完成；绝不跨置顶/未置顶边界交换或污染对方 sort。
+     */
+    fun moveProject(db: Db, projectId: Long, up: Boolean, nowMillis: Long) {
+        db.yiqi.transaction {
+            val target = db.yiqi.projectsQueries.selectProjectById(projectId).executeAsOneOrNull()
+                ?: return@transaction
+            if (target.deleted != 0L) return@transaction
+            val targetPinned = target.pin != 0L
+            val group = ProjectMath.sortProjects(
+                db.yiqi.projectsQueries.selectAliveProjects().executeAsList()
+                    .filter { it.status == target.status && (it.pin != 0L) == targetPinned },
+            )
+            val index = group.indexOfFirst { it._id == projectId }
+            if (index < 0) return@transaction
+            val neighbor = if (up) index - 1 else index + 1
+            if (neighbor < 0 || neighbor >= group.size) return@transaction
+            val reordered = group.toMutableList()
+            reordered[index] = group[neighbor]
+            reordered[neighbor] = group[index]
+            reordered.forEachIndexed { idx, p ->
+                val newSort = (idx + 1).toLong()
+                if (p.sort != newSort || p._id == projectId || p._id == group[neighbor]._id) {
+                    db.yiqi.projectsQueries.setProjectSort(newSort, nowMillis, p._id)
+                }
+            }
+        }
+    }
+
+    /** 按给定顺序重排项目 `sort = 1..N`（桌面端拖拽重排），单事务完成。 */
+    fun reorderProjects(db: Db, orderedProjectIds: List<Long>, nowMillis: Long) {
+        db.yiqi.transaction {
+            val seen = HashSet<Long>()
+            var nextSort = 1L
+            for (id in orderedProjectIds) {
+                if (!seen.add(id)) continue
+                val project = db.yiqi.projectsQueries.selectProjectById(id).executeAsOneOrNull() ?: continue
+                if (project.deleted != 0L) continue
+                db.yiqi.projectsQueries.setProjectSort(nextSort, nowMillis, id)
+                nextSort++
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 项目归档影响检查与显式归档（2.2）
+    // ------------------------------------------------------------------
+
+    data class ArchiveProjectImpact(
+        val incompleteTaskCount: Int,
+        val activeReminderTaskCount: Int,
+        val unscheduledTaskCount: Int,
+    )
+
+    /** 只读统计项目归档影响：未完成主任务数、带有效提醒的未完成主任务数、待规划未完成任务数。 */
+    fun inspectArchiveProjectImpact(db: Db, projectId: Long): ArchiveProjectImpact {
+        val tasks = db.yiqi.tasksQueries.selectTasksByProject(projectId).executeAsList()
+            .filter { it.done == 0L }
+        val activeReminder = tasks.count { Reminds.load(db, it._id).isNotEmpty() }
+        val unscheduled = tasks.count { it.due == null }
+        return ArchiveProjectImpact(
+            incompleteTaskCount = tasks.size,
+            activeReminderTaskCount = activeReminder,
+            unscheduledTaskCount = unscheduled,
+        )
+    }
+
+    /**
+     * 归档项目。默认 `disableIncompleteTaskReminders = false`，绝不隐式取消未完成任务提醒；
+     * 仅当调用方在用户明确确认后传入 `true` 时，才软删未完成任务的提醒（保留墓碑供同步）。
+     */
+    fun archiveProject(
+        db: Db,
+        projectId: Long,
+        disableIncompleteTaskReminders: Boolean = false,
+        nowMillis: Long,
+    ) {
+        db.yiqi.transaction {
+            val project = db.yiqi.projectsQueries.selectProjectById(projectId).executeAsOneOrNull()
+            if (project == null || project.deleted != 0L) return@transaction
+            db.yiqi.projectsQueries.setProjectStatus(ProjectMath.ProjectStatus.ARCHIVED, nowMillis, projectId)
+            if (disableIncompleteTaskReminders) {
+                val incomplete = db.yiqi.tasksQueries.selectTasksByProject(projectId).executeAsList()
+                    .filter { it.done == 0L }
+                for (task in incomplete) {
+                    db.yiqi.remindersQueries.softDeleteForTask(nowMillis, nowMillis, task._id)
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 待办归属批量移动与撤销（2.4）
+    // ------------------------------------------------------------------
+
+    data class TaskProjectMoveEntry(
+        val taskId: Long,
+        val previousProjectId: Long?,
+        val previousSort: Long,
+    )
+
+    data class TaskProjectMoveSnapshot(
+        val targetProjectId: Long?,
+        val entries: List<TaskProjectMoveEntry>,
+        val skippedUnscheduledTaskIds: List<Long> = emptyList(),
+    )
+
+    /**
+     * 批量移动待办归属：仅修改 `project_id` / `sort` / `updated_at`，绝不触碰日期、优先级、子任务、
+     * 提醒、UUID、创建时间、完成态与清单。挂入目标项目时按 `maxSort + 1` 递增；移出项目时 sort 归零。
+     * 未完成待规划任务（`due == null && done == 0`）移向 `targetProjectId == null` 会成为孤儿，
+     * 因此跳过写入并记入 `skippedUnscheduledTaskIds`（绝不静默补今天日期）。
+     */
+    fun moveTasksToProject(
+        db: Db,
+        taskIds: Collection<Long>,
+        targetProjectId: Long?,
+        nowMillis: Long,
+    ): TaskProjectMoveSnapshot {
+        if (targetProjectId != null) {
+            val project = db.yiqi.projectsQueries.selectProjectById(targetProjectId).executeAsOneOrNull()
+            if (project == null || project.deleted != 0L) {
+                return TaskProjectMoveSnapshot(targetProjectId, emptyList())
+            }
+        }
+        val entries = ArrayList<TaskProjectMoveEntry>()
+        val skippedUnscheduled = ArrayList<Long>()
+        db.yiqi.transaction {
+            var nextSort = if (targetProjectId != null) {
+                (db.yiqi.tasksQueries.selectMaxSortInProject(targetProjectId).executeAsOneOrNull()?.MAX ?: 0L) + 1L
+            } else {
+                0L
+            }
+            val seen = HashSet<Long>()
+            for (taskId in taskIds) {
+                if (!seen.add(taskId)) continue
+                val task = db.yiqi.tasksQueries.selectTaskById(taskId).executeAsOneOrNull() ?: continue
+                if (task.deleted != 0L) continue
+                if (task.project_id == targetProjectId) continue
+                if (targetProjectId == null && task.due == null && task.done == 0L) {
+                    skippedUnscheduled += task._id
+                    continue
+                }
+                entries += TaskProjectMoveEntry(
+                    taskId = task._id,
+                    previousProjectId = task.project_id,
+                    previousSort = task.sort,
+                )
+                val newSort = if (targetProjectId != null) nextSort++ else 0L
+                db.yiqi.tasksQueries.setTaskProject(targetProjectId, nowMillis, task._id)
+                db.yiqi.tasksQueries.setTaskSort(newSort, nowMillis, task._id)
+            }
+        }
+        return TaskProjectMoveSnapshot(targetProjectId, entries, skippedUnscheduled)
+    }
+
+    /** 撤销批量移动：恢复仍存活任务的原项目与原 sort；若原项目已被删除或会还原成无日期孤儿则跳过。 */
+    fun undoMoveTasksToProject(
+        db: Db,
+        snapshot: TaskProjectMoveSnapshot,
+        nowMillis: Long,
+    ): Int {
+        var restored = 0
+        db.yiqi.transaction {
+            for (entry in snapshot.entries) {
+                val previousProjectId = entry.previousProjectId
+                if (previousProjectId != null) {
+                    val project = db.yiqi.projectsQueries.selectProjectById(previousProjectId).executeAsOneOrNull()
+                    if (project == null || project.deleted != 0L) continue
+                }
+                val task = db.yiqi.tasksQueries.selectTaskById(entry.taskId).executeAsOneOrNull() ?: continue
+                if (task.deleted != 0L) continue
+                if (previousProjectId == null && task.due == null && task.done == 0L) continue
+                db.yiqi.tasksQueries.setTaskProject(previousProjectId, nowMillis, task._id)
+                db.yiqi.tasksQueries.setTaskSort(entry.previousSort, nowMillis, task._id)
+                restored++
+            }
+        }
+        return restored
+    }
+
+    // ------------------------------------------------------------------
+    // 子任务提升为独立待办与原子撤销（2.5）
+    // ------------------------------------------------------------------
+
+    data class PromotedSubtaskSnapshot(
+        val promotedSubId: Long,
+        val originalTaskId: Long,
+        val originalParentId: Long?,
+        val originalSort: Long,
+        val newTaskId: Long,
+        val movedDescendantSubIds: List<Long>,
+        val directChildSubIds: List<Long>,
+    )
+
+    /**
+     * 将子任务原子提升为独立主任务：
+     * - 继承父任务项目（无项目且未指定日期时拒绝，维持普通待办必带日期口径）；
+     * - 保留标题/优先级/完成态，生成全新 UUID，迁移全部后代子树并保留其 UUID/优先级/完成态；
+     * - 原原子任务软删保留同步墓碑，避免重复记录。
+     */
+    fun promoteSubtaskToTask(
+        db: Db,
+        subId: Long,
+        due: Long?,
+        end: Long? = null,
+        reminders: List<Int> = emptyList(),
+        nowMillis: Long,
+    ): PromotedSubtaskSnapshot? {
+        var snapshot: PromotedSubtaskSnapshot? = null
+        db.yiqi.transaction {
+            val sub = db.yiqi.subsQueries.selectSubById(subId).executeAsOneOrNull() ?: return@transaction
+            if (sub.deleted != 0L) return@transaction
+            val parentTask = db.yiqi.tasksQueries.selectTaskById(sub.task).executeAsOneOrNull() ?: return@transaction
+            if (parentTask.deleted != 0L) return@transaction
+            val inheritedProjectId = parentTask.project_id?.takeIf { pid ->
+                val project = db.yiqi.projectsQueries.selectProjectById(pid).executeAsOneOrNull()
+                project != null && project.deleted == 0L
+            }
+            if (inheritedProjectId == null && due == null) return@transaction
+            val normalizedEnd = if (due != null) end?.takeIf { it > due } else null
+
+            val newUuid = UUID.randomUUID().toString()
+            val newSort = if (inheritedProjectId != null) {
+                (db.yiqi.tasksQueries.selectMaxSortInProject(inheritedProjectId).executeAsOneOrNull()?.MAX ?: 0L) + 1L
+            } else {
+                0L
+            }
+            db.yiqi.tasksQueries.insertProjectTask(
+                title = sub.title,
+                note = "",
+                priority = sub.priority,
+                created = nowMillis,
+                due = due,
+                end = normalizedEnd,
+                project_id = inheritedProjectId,
+                sort = newSort,
+                uuid = newUuid,
+                updated_at = nowMillis,
+            )
+            val newTaskId = db.yiqi.tasksQueries.selectTaskIdByUuid(newUuid).executeAsOne()
+            if (sub.done != 0L) {
+                db.yiqi.tasksQueries.markCompleted(nowMillis, nowMillis, newTaskId)
+            }
+            if (due != null && reminders.isNotEmpty()) {
+                Reminds.replace(db, newTaskId, reminders.distinct().sorted(), nowMillis)
+            }
+
+            val allSubs = db.yiqi.subsQueries.selectForTask(parentTask._id).executeAsList()
+            val byId = allSubs.associateBy { it._id }
+            val descendantIds = collectSubtreeIds(db, parentTask._id, subId)
+                .filter { it != subId && byId.containsKey(it) }
+            val directChildren = descendantIds.filter { byId[it]?.parent_id == subId }
+            for (descId in descendantIds) {
+                val desc = byId[descId] ?: continue
+                val newParentId = if (desc.parent_id == subId) null else desc.parent_id
+                db.yiqi.subsQueries.reparentSubToTask(
+                    task = newTaskId,
+                    parent_id = newParentId,
+                    sort = desc.sort,
+                    updated_at = nowMillis,
+                    _id = desc._id,
+                )
+            }
+            db.yiqi.subsQueries.softDeleteSub(nowMillis, nowMillis, subId)
+            snapshot = PromotedSubtaskSnapshot(
+                promotedSubId = subId,
+                originalTaskId = parentTask._id,
+                originalParentId = sub.parent_id,
+                originalSort = sub.sort,
+                newTaskId = newTaskId,
+                movedDescendantSubIds = descendantIds,
+                directChildSubIds = directChildren,
+            )
+        }
+        return snapshot
+    }
+
+    /**
+     * 撤销子任务提升：将后代子树迁回原任务并还原直系子节点 parent_id，恢复原子任务，
+     * 软删提升生成的新任务及其提醒。
+     */
+    fun undoPromoteSubtask(
+        db: Db,
+        snapshot: PromotedSubtaskSnapshot,
+        nowMillis: Long,
+    ): Boolean {
+        var ok = false
+        db.yiqi.transaction {
+            val original = db.yiqi.tasksQueries.selectTaskById(snapshot.originalTaskId).executeAsOneOrNull()
+                ?: return@transaction
+            val created = db.yiqi.tasksQueries.selectTaskById(snapshot.newTaskId).executeAsOneOrNull()
+                ?: return@transaction
+            if (original.deleted != 0L || created.deleted != 0L) return@transaction
+            val directChildren = snapshot.directChildSubIds.toHashSet()
+            for (descId in snapshot.movedDescendantSubIds) {
+                val desc = db.yiqi.subsQueries.selectSubById(descId).executeAsOneOrNull() ?: continue
+                val restoredParentId = if (descId in directChildren) snapshot.promotedSubId else desc.parent_id
+                db.yiqi.subsQueries.reparentSubToTask(
+                    task = snapshot.originalTaskId,
+                    parent_id = restoredParentId,
+                    sort = desc.sort,
+                    updated_at = nowMillis,
+                    _id = desc._id,
+                )
+            }
+            db.yiqi.subsQueries.restoreSub(nowMillis, snapshot.promotedSubId)
+            softDeleteMainTask(db, snapshot.newTaskId, nowMillis)
+            ok = true
+        }
+        return ok
+    }
+
+    // ------------------------------------------------------------------
+    // 旧版「有子任务即项目」待办转换为正式项目（2.6）
+    // ------------------------------------------------------------------
+
+    data class LegacyTaskProjectPreview(
+        val taskId: Long,
+        val title: String,
+        val alreadyInProject: Boolean,
+        val subtaskCount: Int,
+        val completedSubtaskCount: Int,
+        val hasReminders: Boolean,
+        val taskDone: Boolean,
+    )
+
+    /** 只读预览旧版待办转换为项目的结果，供用户在转换前确认范围。 */
+    fun previewLegacyTasksToProjects(
+        db: Db,
+        taskIds: Collection<Long>,
+    ): List<LegacyTaskProjectPreview> {
+        val result = ArrayList<LegacyTaskProjectPreview>()
+        val seen = HashSet<Long>()
+        for (taskId in taskIds) {
+            if (!seen.add(taskId)) continue
+            val task = db.yiqi.tasksQueries.selectTaskById(taskId).executeAsOneOrNull() ?: continue
+            if (task.deleted != 0L) continue
+            val project = task.project_id?.let {
+                db.yiqi.projectsQueries.selectProjectById(it).executeAsOneOrNull()
+            }
+            val alreadyInProject = project != null && project.deleted == 0L
+            val subs = db.yiqi.subsQueries.selectForTask(task._id).executeAsList()
+            result += LegacyTaskProjectPreview(
+                taskId = task._id,
+                title = task.title,
+                alreadyInProject = alreadyInProject,
+                subtaskCount = subs.size,
+                completedSubtaskCount = subs.count { it.done != 0L },
+                hasReminders = Reminds.load(db, task._id).isNotEmpty(),
+                taskDone = task.done != 0L,
+            )
+        }
+        return result
+    }
+
+    data class LegacyConversionResult(
+        val createdProjectIds: List<Long>,
+        val convertedTaskIds: List<Long>,
+        val skippedTaskIds: List<Long>,
+    )
+
+    /**
+     * 将旧版「有子任务即项目」的待办转换为正式项目（单事务、严格幂等）：
+     * 已归属存活项目、不存在或已软删的任务进入 `skippedTaskIds`；绝不改动完成记录、日期、优先级、
+     * 提醒与 UUID，也不产生重复提醒。
+     */
+    fun convertLegacyTasksToProjects(
+        db: Db,
+        taskIds: Collection<Long>,
+        defaultColor: Long = 0xFF4778E8L,
+        nowMillis: Long,
+    ): LegacyConversionResult {
+        val createdProjects = ArrayList<Long>()
+        val convertedTasks = ArrayList<Long>()
+        val skippedTasks = ArrayList<Long>()
+        db.yiqi.transaction {
+            val seen = HashSet<Long>()
+            for (taskId in taskIds) {
+                if (!seen.add(taskId)) continue
+                val task = db.yiqi.tasksQueries.selectTaskById(taskId).executeAsOneOrNull()
+                if (task == null || task.deleted != 0L) {
+                    skippedTasks += taskId
+                    continue
+                }
+                val existingProjectId = task.project_id
+                if (existingProjectId != null) {
+                    val project = db.yiqi.projectsQueries.selectProjectById(existingProjectId).executeAsOneOrNull()
+                    if (project != null && project.deleted == 0L) {
+                        skippedTasks += taskId
+                        continue
+                    }
+                }
+                val newUuid = UUID.randomUUID().toString()
+                val sort = (db.yiqi.projectsQueries.maxProjectSort().executeAsOneOrNull()?.MAX ?: 0L) + 1L
+                db.yiqi.projectsQueries.insertProject(
+                    title = task.title,
+                    description = "",
+                    color = defaultColor,
+                    icon = 0L,
+                    target_date = null,
+                    status = ProjectMath.ProjectStatus.ACTIVE,
+                    pin = 0L,
+                    sort = sort,
+                    created = nowMillis,
+                    uuid = newUuid,
+                    updated_at = nowMillis,
+                )
+                val newProjectId = db.yiqi.projectsQueries.selectProjectIdByUuid(newUuid).executeAsOne()
+                db.yiqi.tasksQueries.setTaskProject(newProjectId, nowMillis, taskId)
+                db.yiqi.tasksQueries.setTaskSort(1L, nowMillis, taskId)
+                createdProjects += newProjectId
+                convertedTasks += taskId
+            }
+        }
+        return LegacyConversionResult(
+            createdProjectIds = createdProjects,
+            convertedTaskIds = convertedTasks,
+            skippedTaskIds = skippedTasks,
+        )
+    }
+
+    // ------------------------------------------------------------------
     // 删除与恢复（双策略）
     // ------------------------------------------------------------------
 

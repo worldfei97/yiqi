@@ -1318,6 +1318,226 @@ class SyncEngineTest {
         }
     }
 
+    @Test
+    fun multiProjectMoveAndPromotedSubtaskTreeSyncAcrossTwoDevices() {
+        val root = Files.createTempDirectory("yiqi-sync-p2-projects-").toFile()
+        val serverData = File(root, "server").apply { mkdirs() }
+        val server = YiqiServer(
+            ServerConfig(host = "127.0.0.1", port = 0, dataDir = serverData.toPath()),
+        ).start()
+        val baseUrl = "http://127.0.0.1:${server.port}"
+        val now = 1_765_000_000_000L
+        val a = openDevice(root, "device-a", "dev-a", now)
+        val b = openDevice(root, "device-b", "dev-b", now)
+        try {
+            // ---- 设备 A：多项目 + 任务 + 多级子任务 ----
+            val p1 = ProjectActions.createProject(
+                a.db, "项目一", "含子树", 0xFF111111L, uuid = "sync-p1", nowMillis = now,
+            )!!
+            val p2 = ProjectActions.createProject(
+                a.db, "项目二", "目标项目", 0xFF222222L, uuid = "sync-p2", nowMillis = now + 1,
+            )!!
+            val p3 = ProjectActions.createProject(
+                a.db, "项目三", "空项目", 0xFF333333L, uuid = "sync-p3", nowMillis = now + 2,
+            )!!
+            val due = now + 86_400_000L
+            val parentTask = ProjectActions.addMainTask(
+                a.db, p1, "原父任务", note = "父备注", priority = 1L,
+                due = due, end = due + 3_600_000L, nowMillis = now + 10,
+                uuid = "sync-parent-task",
+            )!!
+            val siblingSub = ProjectActions.addSubtask(
+                a.db, parentTask, "兄弟子任务", nowMillis = now + 11, uuid = "sync-sub-sibling",
+            )!!
+            val rootSub = ProjectActions.addSubtask(
+                a.db, parentTask, "提升根子任务", nowMillis = now + 12, uuid = "sync-sub-root", priority = 2L,
+            )!!
+            val childA = ProjectActions.addSubtask(
+                a.db, parentTask, "一级A", nowMillis = now + 13, uuid = "sync-sub-child-a",
+                parentId = rootSub, priority = 3L,
+            )!!
+            val childB = ProjectActions.addSubtask(
+                a.db, parentTask, "一级B", nowMillis = now + 14, uuid = "sync-sub-child-b",
+                parentId = rootSub, priority = 2L,
+            )!!
+            val grandA = ProjectActions.addSubtask(
+                a.db, parentTask, "二级A1", nowMillis = now + 15, uuid = "sync-sub-grand-a",
+                parentId = childA, priority = 2L,
+            )!!
+            val greatA = ProjectActions.addSubtask(
+                a.db, parentTask, "三级A1a", nowMillis = now + 16, uuid = "sync-sub-great-a",
+                parentId = grandA, priority = 0L,
+            )!!
+            ProjectActions.toggleSubtask(a.db, childA, true, now + 17)
+            ProjectActions.toggleSubtask(a.db, greatA, true, now + 18)
+            ProjectActions.toggleSubtask(a.db, rootSub, true, now + 19)
+
+            val moveTask = ProjectActions.addMainTask(
+                a.db, p1, "待移动任务", priority = 2L,
+                due = due + 60_000L, end = due + 120_000L, nowMillis = now + 20,
+                uuid = "sync-move-task",
+            )!!
+            ProjectActions.addSubtask(a.db, moveTask, "移动任务子任务", nowMillis = now + 21, uuid = "sync-move-sub")
+
+            // ---- 设备 A：初始多项目与 3 级子任务树全量推送 ----
+            a.engine.register(baseUrl, "p2-projects@example.com", "secret123")
+            a.engine.syncNow(includeMedia = false)
+
+            // ---- 设备 B：首次全量同步建立本地记录 ----
+            b.engine.login(baseUrl, "p2-projects@example.com", "secret123")
+            b.engine.syncNow(includeMedia = false)
+
+            val projectsB = b.db.yiqi.projectsQueries.selectAliveProjects().executeAsList()
+            assertEquals(3, projectsB.size)
+            val p1B = projectsB.single { it.uuid == "sync-p1" }
+            val p2B = projectsB.single { it.uuid == "sync-p2" }
+            val p3B = projectsB.single { it.uuid == "sync-p3" }
+            assertEquals("项目一", p1B.title)
+            assertEquals("项目二", p2B.title)
+            assertEquals("项目三", p3B.title)
+            assertTrue(p3B._id != 0L)
+
+            fun subB(uuid: String) = b.db.yiqi.subsQueries.selectAllSubs().executeAsList().single { it.uuid == uuid }
+            val parentTaskB = b.db.yiqi.tasksQueries.selectAllTasks().executeAsList()
+                .single { it.uuid == "sync-parent-task" }
+            assertEquals(2, b.db.yiqi.tasksQueries.selectAllTasks().executeAsList().size)
+            val initialMoveB = b.db.yiqi.tasksQueries.selectAllTasks().executeAsList()
+                .single { it.uuid == "sync-move-task" }
+            assertEquals(p1B._id, initialMoveB.project_id, "增量推送前任务归属仍在原项目")
+            val initialSubsB = b.db.yiqi.subsQueries.selectForTask(parentTaskB._id).executeAsList()
+            assertEquals(6, initialSubsB.size, "初始父任务下应有兄弟 + 3 级子树共 6 条活跃子任务")
+            val initialRootB = subB("sync-sub-root")
+            val initialChildAB = subB("sync-sub-child-a")
+            val initialGrandAB = subB("sync-sub-grand-a")
+            assertEquals(parentTaskB._id, initialRootB.task)
+            assertEquals(0L, initialRootB.deleted)
+            assertEquals(initialRootB._id, initialChildAB.parent_id)
+            assertEquals(initialChildAB._id, initialGrandAB.parent_id)
+            assertEquals(initialGrandAB._id, subB("sync-sub-great-a").parent_id)
+
+            // ---- 设备 A 增量操作：移动任务归属 + 提升子任务（含下级子树）----
+            val moveSnap = ProjectActions.moveTasksToProject(a.db, listOf(moveTask), p2, now + 30)
+            assertEquals(1, moveSnap.entries.size)
+
+            val promoted = ProjectActions.promoteSubtaskToTask(
+                a.db, rootSub, due = due + 300_000L, end = due + 600_000L,
+                reminders = listOf(30, 5, 30), nowMillis = now + 40,
+            )!!
+            assertEquals(setOf("sync-sub-child-a", "sync-sub-child-b", "sync-sub-grand-a", "sync-sub-great-a"),
+                promoted.movedDescendantSubIds.map { id ->
+                    a.db.yiqi.subsQueries.selectSubById(id).executeAsOne().uuid
+                }.toSet())
+            val newTaskUuidA = a.db.yiqi.tasksQueries.selectTaskById(promoted.newTaskId).executeAsOne().uuid!!
+
+            a.engine.syncNow(includeMedia = false)
+
+            // ---- 设备 B：增量拉取（覆盖 applySubs 的 UPDATE 重挂已有后代子树与墓碑同步）----
+            val incrementalB = b.engine.syncNow(includeMedia = false)
+            assertTrue(incrementalB.pulled >= 6, "B 应增量拉取任务/提醒/子任务更新，实际 ${incrementalB.pulled}")
+
+            // 任务归属移动结果跨端一致，其他属性不丢
+            val movedB = b.db.yiqi.tasksQueries.selectAllTasks().executeAsList()
+                .single { it.uuid == "sync-move-task" }
+            assertEquals(p2B._id, movedB.project_id)
+            assertEquals(1L, movedB.sort)
+            assertEquals(due + 60_000L, movedB.due)
+            assertEquals(due + 120_000L, movedB.end)
+            assertEquals(2L, movedB.priority)
+
+            // 提升后的新独立任务：继承项目、标题/优先级/日期/提醒完整
+            val newTaskB = b.db.yiqi.tasksQueries.selectAllTasks().executeAsList()
+                .single { it.uuid == newTaskUuidA }
+            assertEquals(p1B._id, newTaskB.project_id)
+            assertEquals("提升根子任务", newTaskB.title)
+            assertEquals(2L, newTaskB.priority)
+            assertEquals(1L, newTaskB.done)
+            assertEquals(now + 40, newTaskB.completed)
+            assertEquals(due + 300_000L, newTaskB.due)
+            assertEquals(due + 600_000L, newTaskB.end)
+            assertEquals(listOf(5, 30), Reminds.load(b.db, newTaskB._id))
+            assertEquals(2, b.db.yiqi.remindersQueries.selectForTask(newTaskB._id).executeAsList().size)
+
+            // 迁走的下级子任务树：同一本地行被 UPDATE 重挂到新任务，直接子节点 parent_id 为空，深层结构保留
+            val childAB = subB("sync-sub-child-a")
+            val childBB = subB("sync-sub-child-b")
+            val grandAB = subB("sync-sub-grand-a")
+            val greatAB = subB("sync-sub-great-a")
+            assertEquals(initialChildAB._id, childAB._id, "增量同步应更新既有子任务行而非插入重复记录")
+            assertEquals(newTaskB._id, childAB.task)
+            assertEquals(newTaskB._id, childBB.task)
+            assertEquals(newTaskB._id, grandAB.task)
+            assertEquals(newTaskB._id, greatAB.task)
+            assertNull(childAB.parent_id)
+            assertNull(childBB.parent_id)
+            assertEquals(childAB._id, grandAB.parent_id)
+            assertEquals(grandAB._id, greatAB.parent_id)
+            assertEquals(3L, childAB.priority)
+            assertEquals(2L, childBB.priority)
+            assertEquals(2L, grandAB.priority)
+            assertEquals(0L, greatAB.priority)
+            assertEquals(1L, childAB.done)
+            assertEquals(1L, greatAB.done)
+            assertEquals(0L, childBB.done)
+
+            // 原子任务墓碑跨端一致（已有行 UPDATE 为墓碑），且原父任务下只剩兄弟子任务
+            val rootSubB = subB("sync-sub-root")
+            assertEquals(initialRootB._id, rootSubB._id)
+            assertEquals(now + 40, rootSubB.deleted)
+            assertTrue(rootSubB.deleted > 0L)
+            assertEquals(listOf("sync-sub-sibling"), b.db.yiqi.subsQueries.selectForTask(parentTaskB._id).executeAsList().map { it.uuid })
+            assertEquals("sync-sub-sibling", subB("sync-sub-sibling").uuid)
+            val siblingB = subB("sync-sub-sibling")
+            assertEquals(parentTaskB._id, siblingB.task)
+            assertEquals(0L, siblingB.deleted)
+
+            // 无重复记录：活动子任务总数与新任务子树一致；两端任务/子任务/项目/提醒数量一致
+            assertEquals(4, b.db.yiqi.subsQueries.selectForTask(newTaskB._id).executeAsList().size)
+            assertEquals(1, b.db.yiqi.tasksQueries.selectAllTasks().executeAsList().count { it.title == "提升根子任务" })
+            assertEquals(
+                a.db.yiqi.tasksQueries.selectAllTasks().executeAsList().size,
+                b.db.yiqi.tasksQueries.selectAllTasks().executeAsList().size,
+            )
+            assertEquals(
+                a.db.yiqi.subsQueries.selectAllSubs().executeAsList().size,
+                b.db.yiqi.subsQueries.selectAllSubs().executeAsList().size,
+            )
+            assertEquals(
+                a.db.yiqi.projectsQueries.selectAllProjects().executeAsList().size,
+                b.db.yiqi.projectsQueries.selectAllProjects().executeAsList().size,
+            )
+            assertEquals(
+                a.db.yiqi.remindersQueries.selectAllReminders().executeAsList().size,
+                b.db.yiqi.remindersQueries.selectAllReminders().executeAsList().size,
+            )
+            // 两端全部子任务行（含墓碑）的结构/优先级/完成态/UUID/parent 关系完全一致
+            fun subProjection(device: Device): Map<String, String> {
+                val subs = device.db.yiqi.subsQueries.selectAllSubs().executeAsList()
+                val taskUuidById = device.db.yiqi.tasksQueries.selectAllTasks().executeAsList()
+                    .associate { it._id to (it.uuid ?: "") }
+                val subUuidById = subs.associate { it._id to (it.uuid ?: "") }
+                return subs.associate { s ->
+                    (s.uuid ?: "") to listOf(
+                        taskUuidById[s.task], s.parent_id?.let { subUuidById[it] }, s.title,
+                        s.done, s.priority, s.sort, s.deleted, s.updated_at,
+                    ).joinToString("|")
+                }
+            }
+            assertEquals(subProjection(a), subProjection(b), "两端子任务树与墓碑应逐字段一致")
+            // 再同步一轮无重复推拉
+            val loopA = a.engine.syncNow(includeMedia = false)
+            val loopB = b.engine.syncNow(includeMedia = false)
+            assertEquals(0, loopA.pushed)
+            assertEquals(0, loopB.pushed)
+            assertNotNull(p1)
+            assertNotNull(p3)
+        } finally {
+            runCatching { a.db.driver.close() }
+            runCatching { b.db.driver.close() }
+            runCatching { server.stop() }
+            root.deleteRecursively()
+        }
+    }
+
     private fun respondJson(ex: com.sun.net.httpserver.HttpExchange, status: Int, jsonBody: String) {
         val bytes = jsonBody.toByteArray(StandardCharsets.UTF_8)
         ex.responseHeaders.add("Content-Type", "application/json")
