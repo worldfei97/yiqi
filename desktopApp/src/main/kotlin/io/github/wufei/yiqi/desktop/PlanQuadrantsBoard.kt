@@ -95,24 +95,14 @@ private data class QuadrantVisualStyle(
 )
 
 @Composable
-private fun quadrantVisualStyle(quadrant: TaskGrouper.PlanQuadrant, dark: Boolean): QuadrantVisualStyle =
-    when (quadrant) {
-        TaskGrouper.PlanQuadrant.HIGH -> QuadrantVisualStyle(
-            accent = Pal.priorityHigh,
-            headerTint = Pal.priorityHigh.copy(alpha = if (dark) 0.16f else 0.09f),
-            border = Pal.priorityHigh.copy(alpha = if (dark) 0.42f else 0.28f),
-        )
-        TaskGrouper.PlanQuadrant.MEDIUM -> QuadrantVisualStyle(
-            accent = Pal.priorityMid,
-            headerTint = Pal.priorityMid.copy(alpha = if (dark) 0.16f else 0.09f),
-            border = Pal.priorityMid.copy(alpha = if (dark) 0.42f else 0.28f),
-        )
-        TaskGrouper.PlanQuadrant.LOW -> QuadrantVisualStyle(
-            accent = if (dark) Pal.priorityLowDark else Pal.priorityLow,
-            headerTint = (if (dark) Pal.priorityLowDark else Pal.priorityLow).copy(alpha = if (dark) 0.16f else 0.09f),
-            border = (if (dark) Pal.priorityLowDark else Pal.priorityLow).copy(alpha = if (dark) 0.42f else 0.28f),
-        )
-    }
+private fun quadrantVisualStyle(quadrant: TaskGrouper.PlanQuadrant, dark: Boolean): QuadrantVisualStyle {
+    val accent = Pal.priorityColor(quadrant.priorityValue, dark)
+    return QuadrantVisualStyle(
+        accent = accent,
+        headerTint = Pal.prioritySoftBg(quadrant.priorityValue, dark),
+        border = accent.copy(alpha = if (dark) 0.42f else 0.28f),
+    )
+}
 
 /**
  * 「计划」高 / 中 / 低三象限独立窗口看板：
@@ -246,7 +236,7 @@ private fun PlanQuadrantWindow(
 
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(DesignTokens.panel),
         color = Pal.cardColor(dark),
         border = BorderStroke(1.dp, style.border),
         shadowElevation = 1.dp,
@@ -266,7 +256,7 @@ private fun PlanQuadrantWindow(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             quadrant.title,
-                            fontSize = 14.5.sp,
+                            fontSize = DesignTokens.taskTitle,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
@@ -280,7 +270,7 @@ private fun PlanQuadrantWindow(
                         ) {
                             Text(
                                 bucket.tasks.size.toString(),
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (dark) style.accent else MaterialTheme.colorScheme.onSurface,
                             )
@@ -288,7 +278,7 @@ private fun PlanQuadrantWindow(
                     }
                     Text(
                         quadrant.subtitle,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -315,9 +305,9 @@ private fun PlanQuadrantWindow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 10.dp, vertical = 8.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(DesignTokens.card))
                     .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), RoundedCornerShape(DesignTokens.card))
                     .padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
             ) {
                 BasicTextField(
@@ -325,7 +315,7 @@ private fun PlanQuadrantWindow(
                     onValueChange = { quickText = it },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = 12.5.sp,
+                        fontSize = DesignTokens.body,
                         color = MaterialTheme.colorScheme.onSurface,
                     ),
                     cursorBrush = SolidColor(style.accent),
@@ -344,7 +334,7 @@ private fun PlanQuadrantWindow(
                             if (quickText.text.isEmpty()) {
                                 Text(
                                     "回车添加${quadrant.shortTitle}（默认明天 09:00）",
-                                    fontSize = 11.5.sp,
+                                    fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.outline,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -370,14 +360,14 @@ private fun PlanQuadrantWindow(
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 "暂无${quadrant.title}",
-                                fontSize = 13.sp,
+                                fontSize = DesignTokens.body,
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.outline,
                             )
                             Text(
                                 "上方输入回车即可加入",
-                                fontSize = 11.5.sp,
-                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.78f),
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.outline,
                             )
                         }
                     }
@@ -478,13 +468,15 @@ private fun PlanQuadrantTaskCard(
                         }
                     }
                 },
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(DesignTokens.card),
             color = when {
-                selected -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+                selected -> Pal.selectedBgColor(dark)
                 hovered -> MaterialTheme.colorScheme.surfaceContainerLow
                 else -> MaterialTheme.colorScheme.surface
             },
-            border = if ((hovered || focused) && !selected) {
+            border = if (selected) {
+                BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+            } else if (hovered || focused) {
                 BorderStroke(1.dp, accent.copy(alpha = 0.45f))
             } else {
                 Pal.softCardBorder(MaterialTheme.colorScheme)
@@ -504,27 +496,28 @@ private fun PlanQuadrantTaskCard(
                         if (selectingMode) {
                             Checkbox(checked = selected, onCheckedChange = { onToggleSelect() }, modifier = Modifier.size(18.dp))
                         } else {
+                            val checkColor = Pal.successColor(dark)
                             Box(
                                 Modifier
                                     .size(18.dp)
-                                    .background(if (done) Pal.accent else Color.Transparent, CircleShape)
+                                    .background(if (done) checkColor else Color.Transparent, CircleShape)
                                     .border(
                                         width = if (task.priority == 3L) 2.5.dp else 2.dp,
-                                        color = if (done) Pal.accent else Pal.priorityRing(task.priority, dark),
+                                        color = if (done) checkColor else Pal.priorityColor(task.priority, dark),
                                         shape = CircleShape,
                                     )
                                     .clickable { onToggleDone() },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                if (done) Icon(Icons.Filled.Check, null, Modifier.size(11.dp), tint = Color.White)
+                                if (done) Icon(Icons.Filled.Check, null, Modifier.size(11.dp), tint = Pal.onAccent(checkColor))
                             }
                         }
                     }
                     Spacer(Modifier.width(8.dp))
                     Text(
                         task.title,
-                        fontSize = 13.5.sp,
-                        lineHeight = 19.sp,
+                        fontSize = DesignTokens.taskTitle,
+                        lineHeight = 20.sp,
                         fontWeight = FontWeight.Medium,
                         textDecoration = if (done) TextDecoration.LineThrough else null,
                         color = if (done) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
@@ -532,20 +525,20 @@ private fun PlanQuadrantTaskCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    if (!selectingMode && (hovered || focused || moveMenuOpen || contextMenuOpen)) {
+                    if (!selectingMode) {
                         Box {
                             DesktopTooltip("移动象限 / 操作") {
-                                IconButton(onClick = { moveMenuOpen = true }, modifier = Modifier.size(22.dp)) {
-                                    Icon(Icons.Filled.MoreVert, "更多", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.outline)
+                                IconButton(onClick = { moveMenuOpen = true }, modifier = Modifier.size(24.dp)) {
+                                    Icon(Icons.Filled.MoreVert, "更多", modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                             DesktopContextMenu(
                                 expanded = moveMenuOpen,
-                                offset = DpOffset.Zero,
+                                offset = DpOffset((-160).dp, 4.dp),
                                 onDismissRequest = { moveMenuOpen = false },
                             ) {
                                 otherQuadrants.forEach { target ->
-                                    DesktopMenuItem("移至${Pal.priorityFullLabel(target.priorityValue)}", color = Pal.priority(target.priorityValue)) {
+                                    DesktopMenuItem("移至${Pal.priorityFullLabel(target.priorityValue)}", color = Pal.priorityColor(target.priorityValue, dark)) {
                                         moveMenuOpen = false
                                         onMoveQuadrant(target)
                                     }
@@ -556,7 +549,7 @@ private fun PlanQuadrantTaskCard(
                                 if (project == null && subProgress != null && subProgress.second > 0) {
                                     DesktopMenuItem("转换为项目…", Icons.Filled.Add) { moveMenuOpen = false; onConvertLegacyTask() }
                                 }
-                                DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.danger) { moveMenuOpen = false; onDelete() }
+                                DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.dangerColor(dark)) { moveMenuOpen = false; onDelete() }
                             }
                         }
                     }
@@ -568,22 +561,22 @@ private fun PlanQuadrantTaskCard(
                     modifier = Modifier.padding(start = 26.dp),
                 ) {
                     if (project != null) {
-                        val tint = projectTint(project, dark)
+                        val rawColor = Color(project.color.toInt())
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(Pal.radiusCapsule))
-                                .background(tint.copy(alpha = if (dark) 0.22f else 0.13f))
+                                .clip(RoundedCornerShape(DesignTokens.chip))
+                                .background(projectTint(project, dark).copy(alpha = if (dark) 0.22f else 0.13f))
                                 .clickable { onOpenProject(project._id) }
-                                .padding(horizontal = 7.dp, vertical = 1.dp),
+                                .padding(horizontal = 6.dp, vertical = 1.dp),
                         ) {
-                            Box(Modifier.size(6.dp).clip(CircleShape).background(tint))
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(projectTint(project, dark)))
                             Spacer(Modifier.width(4.dp))
                             Text(
                                 project.title,
-                                fontSize = 10.5.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = tint,
+                                color = Pal.projectTextTint(rawColor, dark),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -593,16 +586,30 @@ private fun PlanQuadrantTaskCard(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(Pal.radiusCapsule))
-                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), RoundedCornerShape(Pal.radiusCapsule))
+                                .clip(RoundedCornerShape(DesignTokens.chip))
                                 .clickable { onEdit() }
-                                .padding(horizontal = 7.dp, vertical = 1.dp),
+                                .padding(horizontal = 4.dp, vertical = 1.dp),
                         ) {
                             Text(
-                                "子任务 ${subProgress.first}/${subProgress.second}",
-                                fontSize = 10.5.sp,
+                                "步骤 ${subProgress.first}/${subProgress.second}",
+                                fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    if (task.priority == 3L) {
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(DesignTokens.chip))
+                                .background(Pal.prioritySoftBg(3L, dark))
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                "高优先级",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Pal.priorityColor(3L, dark),
                                 maxLines = 1,
                             )
                         }
@@ -610,11 +617,11 @@ private fun PlanQuadrantTaskCard(
                     if (timeBadge.text.isNotEmpty()) {
                         Text(
                             timeBadge.text,
-                            fontSize = 11.5.sp,
+                            fontSize = 12.sp,
                             color = when (timeBadge.tone) {
-                                TaskTimeBadgeTone.DANGER -> Pal.danger
-                                TaskTimeBadgeTone.WARNING -> Pal.priorityMid
-                                TaskTimeBadgeTone.ACCENT -> Pal.accent
+                                TaskTimeBadgeTone.DANGER -> Pal.dangerColor(dark)
+                                TaskTimeBadgeTone.WARNING -> Pal.priorityColor(3L, dark)
+                                TaskTimeBadgeTone.ACCENT -> Pal.todayTimeColor(dark)
                                 TaskTimeBadgeTone.NORMAL, TaskTimeBadgeTone.MUTED -> MaterialTheme.colorScheme.outline
                             },
                             maxLines = 1,
@@ -625,7 +632,7 @@ private fun PlanQuadrantTaskCard(
                 if (task.note.isNotBlank()) {
                     Text(
                         task.note.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty(),
-                        fontSize = 11.5.sp,
+                        fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -637,7 +644,7 @@ private fun PlanQuadrantTaskCard(
 
         DesktopContextMenu(expanded = contextMenuOpen, offset = menuOffset, onDismissRequest = { contextMenuOpen = false }) {
             otherQuadrants.forEach { target ->
-                DesktopMenuItem("移至${Pal.priorityFullLabel(target.priorityValue)}", color = Pal.priority(target.priorityValue)) {
+                DesktopMenuItem("移至${Pal.priorityFullLabel(target.priorityValue)}", color = Pal.priorityColor(target.priorityValue, dark)) {
                     contextMenuOpen = false
                     onMoveQuadrant(target)
                 }
@@ -652,7 +659,7 @@ private fun PlanQuadrantTaskCard(
             DesktopMenuItem("改期到明天", Icons.Filled.DateRange) { contextMenuOpen = false; onRescheduleTomorrow() }
             DesktopMenuItem("退回想法", IcIdea) { contextMenuOpen = false; onReturnToIdea() }
             DesktopMenuDivider()
-            DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.danger) { contextMenuOpen = false; onDelete() }
+            DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.dangerColor(dark)) { contextMenuOpen = false; onDelete() }
         }
     }
 }

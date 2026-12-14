@@ -38,6 +38,9 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
@@ -103,6 +106,7 @@ import io.github.wufei.yiqi.core.QuickAdd
 import io.github.wufei.yiqi.core.Reminds
 import io.github.wufei.yiqi.core.TaskGrouper
 import io.github.wufei.yiqi.core.TaskTime
+import io.github.wufei.yiqi.db.Notes
 import io.github.wufei.yiqi.db.Tasks
 import io.github.wufei.yiqi.notes.IdeaActions
 import kotlinx.coroutines.delay
@@ -121,7 +125,7 @@ import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 
 
-private data class SubDraft(
+internal data class SubDraft(
     val key: String = UUID.randomUUID().toString(),
     val existingId: Long? = null,
     val parentKey: String? = null,
@@ -130,10 +134,13 @@ private data class SubDraft(
     val priority: Long = 0L,
 )
 
-private fun orderedDraftTree(subs: List<SubDraft>): List<Pair<SubDraft, Int>> {
+private fun effectiveParentKey(subs: List<SubDraft>, s: SubDraft, keys: Set<String>): String? =
+    s.parentKey?.takeIf { it in keys && it != s.key }
+
+internal fun orderedDraftTree(subs: List<SubDraft>): List<Pair<SubDraft, Int>> {
     if (subs.isEmpty()) return emptyList()
     val keys = subs.mapTo(HashSet()) { it.key }
-    val byParent = subs.groupBy { s -> s.parentKey?.takeIf { it in keys && it != s.key } }
+    val byParent = subs.groupBy { s -> effectiveParentKey(subs, s, keys) }
     val out = ArrayList<Pair<SubDraft, Int>>(subs.size)
     val visited = HashSet<String>()
     fun walk(parentKey: String?, depth: Int) {
@@ -151,7 +158,10 @@ private fun orderedDraftTree(subs: List<SubDraft>): List<Pair<SubDraft, Int>> {
     return out
 }
 
-private fun collectDraftSubtreeKeys(subs: List<SubDraft>, rootKey: String): Set<String> {
+private fun preorderDraftSubs(subs: List<SubDraft>): List<SubDraft> =
+    orderedDraftTree(subs).map { it.first }
+
+internal fun collectDraftSubtreeKeys(subs: List<SubDraft>, rootKey: String): Set<String> {
     val byParent = subs.groupBy { it.parentKey }
     val result = HashSet<String>()
     val queue = ArrayDeque<String>()
@@ -164,6 +174,114 @@ private fun collectDraftSubtreeKeys(subs: List<SubDraft>, rootKey: String): Set<
         }
     }
     return result
+}
+
+/**
+ * 同级上移/下移：只在同一父节点下的兄弟之间交换顺序（连同各自子树整体移动），
+ * 不跨父节点，首项上移 / 末项下移时原样返回。
+ */
+internal fun moveDraftSubSibling(subs: List<SubDraft>, key: String, up: Boolean): List<SubDraft> {
+    if (subs.isEmpty()) return subs
+    val keys = subs.mapTo(HashSet()) { it.key }
+    val node = subs.firstOrNull { it.key == key } ?: return subs
+    val parent = effectiveParentKey(subs, node, keys)
+    val ordered = orderedDraftTree(subs).map { it.first }
+    val siblings = ordered.filter { effectiveParentKey(subs, it, keys) == parent }
+    val idx = siblings.indexOfFirst { it.key == key }
+    if (idx < 0) return subs
+    val swapIdx = if (up) idx - 1 else idx + 1
+    if (swapIdx !in siblings.indices) return subs
+    val current = siblings[idx]
+    val other = siblings[swapIdx]
+    val currentBlock = collectDraftSubtreeKeys(subs, current.key)
+    val otherBlock = collectDraftSubtreeKeys(subs, other.key)
+    val seq = ordered.map { it.key }
+    val currentSeq = seq.filter { it in currentBlock }
+    val otherSeq = seq.filter { it in otherBlock }
+    val insertAt = minOf(
+        seq.indexOfFirst { it in currentBlock },
+        seq.indexOfFirst { it in otherBlock },
+    )
+    val rest = seq.filterNot { it in currentBlock || it in otherBlock }.toMutableList()
+    val blocks = if (up) currentSeq + otherSeq else otherSeq + currentSeq
+    rest.addAll(insertAt, blocks)
+    val byKey = subs.associateBy { it.key }
+    return rest.mapNotNull { byKey[it] }
+}
+
+/**
+ * 缩进为下级：把节点挂到同级前一个兄弟下作为其最后一个子节点，保留原子树；
+ * 已是首项、找不到前一个兄弟或前一个兄弟位于自身子树中（可能成环）时保持原样。
+ */
+internal fun indentDraftSub(subs: List<SubDraft>, key: String): List<SubDraft> {
+    if (subs.isEmpty()) return subs
+    val keys = subs.mapTo(HashSet()) { it.key }
+    val node = subs.firstOrNull { it.key == key } ?: return subs
+    val parent = effectiveParentKey(subs, node, keys)
+    val ordered = orderedDraftTree(subs).map { it.first }
+    val siblings = ordered.filter { effectiveParentKey(subs, it, keys) == parent }
+    val idx = siblings.indexOfFirst { it.key == key }
+    if (idx <= 0) return subs
+    val prev = siblings[idx - 1]
+    val subtree = collectDraftSubtreeKeys(subs, key)
+    if (prev.key in subtree) return subs
+    val updated = subs.map { if (it.key == key) it.copy(parentKey = prev.key) else it }
+    // 将挂接后的节点移到父节点子列表末尾（byParent 保持输入顺序）
+    val moved = updated.filterNot { it.key == key } + updated.first { it.key == key }
+    return preorderDraftSubs(moved)
+}
+
+/**
+ * 升级一级：把节点的父节点改为原父节点的 parentKey；根级节点保持不变。
+ * 自动避免把节点挂到自身或自身后代下形成环。
+ */
+internal fun outdentDraftSub(subs: List<SubDraft>, key: String): List<SubDraft> {
+    if (subs.isEmpty()) return subs
+    val keys = subs.mapTo(HashSet()) { it.key }
+    val node = subs.firstOrNull { it.key == key } ?: return subs
+    val parentKey = effectiveParentKey(subs, node, keys) ?: return subs
+    val parent = subs.firstOrNull { it.key == parentKey } ?: return subs
+    val subtree = collectDraftSubtreeKeys(subs, key)
+    val grandParent = effectiveParentKey(subs, parent, keys)?.takeIf { it !in subtree && it != key }
+    val updated = subs.map { if (it.key == key) it.copy(parentKey = grandParent) else it }
+    return preorderDraftSubs(updated)
+}
+
+/** 关联记事匹配：按任务标题分词与所属项目名在存活 notes 中检索，最多返回 5 条。 */
+internal fun matchRelatedNotes(notes: List<Notes>, taskTitle: String, projectTitle: String?): List<Notes> {
+    val delimiters = Regex("[\\s,，。.;；:：!！?？、/\\\\|\\-—()（）\\[\\]【】#]+")
+    val cjkRun = Regex("[\\u4e00-\\u9fff]+")
+    fun tokensOf(text: String?): List<String> {
+        val raw = text?.trim().orEmpty()
+        if (raw.isEmpty()) return emptyList()
+        val out = ArrayList<String>()
+        if (raw.length >= 2) out += raw
+        val parts = raw.split(delimiters).map { it.trim() }.filter { it.length >= 2 }
+        out += parts
+        // 中文按连续汉字段落补充 2-gram，兼顾「提交客户预算」与「装修预算清单」这类无空格标题
+        raw.split(delimiters).forEach { part ->
+            cjkRun.findAll(part).forEach { match ->
+                val run = match.value
+                if (run.length >= 2) {
+                    for (i in 0 until run.length - 1) out += run.substring(i, i + 2)
+                }
+            }
+        }
+        return out
+    }
+    val tokens = (tokensOf(taskTitle) + tokensOf(projectTitle)).distinct()
+    if (tokens.isEmpty()) return emptyList()
+    return notes.asSequence()
+        .filter { it.deleted == 0L }
+        .mapNotNull { note ->
+            val titleHits = tokens.count { note.title.contains(it, ignoreCase = true) }
+            val bodyHits = tokens.count { note.body.contains(it, ignoreCase = true) }
+            if (titleHits == 0 && bodyHits == 0) null else note to (titleHits * 2 + bodyHits)
+        }
+        .sortedWith(compareByDescending<Pair<Notes, Int>> { it.second }.thenByDescending { it.first.updated })
+        .map { it.first }
+        .take(5)
+        .toList()
 }
 
 
@@ -190,6 +308,8 @@ fun EditorDialog(
     onCancel: (() -> Unit)? = null,
     onSubtaskPromoted: (ProjectActions.PromotedSubtaskSnapshot, String) -> Unit = { _, _ -> },
     onClose: () -> Unit,
+    onOpenNote: ((Long) -> Unit)? = null,
+    onToggleTaskDone: ((Long, Boolean) -> Unit)? = null,
 ) {
     val db = DesktopApp.db
     val existing = remember(taskId) { taskId?.let { db.yiqi.tasksQueries.selectTaskById(it).executeAsOneOrNull() } }
@@ -223,11 +343,17 @@ fun EditorDialog(
 
     var title by remember(existing, prefillTitle) { mutableStateOf(initialTitle) }
     var note by remember(existing, prefillNote) { mutableStateOf(initialNote) }
+    var doneDraft by remember(existing) { mutableStateOf(existing?.done != 0L) }
     var subs by remember(existing) { mutableStateOf(initialSubs) }
     var baselineSubs by remember(existing) { mutableStateOf(initialSubs) }
     var newSubText by remember(existing) { mutableStateOf(TextFieldValue("")) }
     var addingChildParentKey by remember(existing) { mutableStateOf<String?>(null) }
     var childSubText by remember(existing) { mutableStateOf(TextFieldValue("")) }
+    var subsCollapsed by remember(existing) { mutableStateOf(false) }
+    var editingSubKey by remember(existing) { mutableStateOf<String?>(null) }
+    var subMenuOpenKey by remember(existing) { mutableStateOf<String?>(null) }
+    var pendingSubDelete by remember(existing) { mutableStateOf<Pair<SubDraft, Int>?>(null) }
+    var confirmDelete by remember(existing) { mutableStateOf(false) }
     var due by remember(existing, prefillDue, initialProjectId) { mutableStateOf(initialDue) }
     var end by remember(existing, prefillEnd) { mutableStateOf(initialEnd) }
     var priority by remember(existing, prefillPriority) { mutableStateOf(initialPriority) }
@@ -252,7 +378,6 @@ fun EditorDialog(
     var datePick by remember { mutableStateOf(false) }
     var timePick by remember { mutableStateOf(false) }
     var endPick by remember { mutableStateOf(false) }
-    var showPriority by remember { mutableStateOf(false) }
     var showReminders by remember { mutableStateOf(false) }
     var confirmExit by remember { mutableStateOf(false) }
     val titleFocus = remember { FocusRequester() }
@@ -261,9 +386,18 @@ fun EditorDialog(
         existing?.let { Reminds.load(db, it._id) } ?: listOf(0)
     }
     var reminders by remember(existing) { mutableStateOf(originalReminders) }
+    val currentProject = projectOptions.firstOrNull { it._id == projectId }
+    val aliveNotes = remember(existing) {
+        db.yiqi.notesQueries.selectAllNotes().executeAsList().filter { it.deleted == 0L }
+    }
+    val relatedNotes = remember(aliveNotes, title, currentProject?.title) {
+        matchRelatedNotes(aliveNotes, title, currentProject?.title)
+    }
+    val initialDone = existing?.done != 0L
 
     val hasChanges = title != initialTitle ||
         note != initialNote ||
+        doneDraft != initialDone ||
         due != initialDue ||
         end != initialEnd ||
         priority != initialPriority ||
@@ -351,6 +485,27 @@ fun EditorDialog(
         }
     }
 
+    fun setDraftSubPriority(targetKey: String, priorityValue: Long) {
+        subs = subs.map { s -> if (s.key == targetKey) s.copy(priority = priorityValue) else s }
+    }
+
+    fun removeDraftSubtree(key: String) {
+        val removeKeys = collectDraftSubtreeKeys(subs, key)
+        subs = subs.filterNot { it.key in removeKeys }
+        if (addingChildParentKey in removeKeys) addingChildParentKey = null
+        if (editingSubKey in removeKeys) editingSubKey = null
+        if (subMenuOpenKey in removeKeys) subMenuOpenKey = null
+    }
+
+    fun requestDeleteDraftSub(sub: SubDraft) {
+        val descendants = (collectDraftSubtreeKeys(subs, sub.key).size - 1).coerceAtLeast(0)
+        if (descendants > 0) {
+            pendingSubDelete = sub to descendants
+        } else {
+            removeDraftSubtree(sub.key)
+        }
+    }
+
     val doSave = {
         if (title.isNotBlank()) {
             val finalSubs = buildList {
@@ -364,10 +519,16 @@ fun EditorDialog(
             } else null
             val effectiveEnd = if (effectiveDue == null) null else end?.takeIf { it > effectiveDue }
             val effectiveReminders = if (effectiveDue == null) emptyList() else reminders
+            val wasDone = existing?.done != 0L
             saveTask(
                 existing, title.trim(), note.trimEnd(), priority, effectiveDue, effectiveEnd,
                 selectedListId, projectId, effectiveReminders, originalReminders, finalSubs, sourceIdeaId, allowDropAttachments,
+                done = doneDraft,
             )
+            if (existing != null && doneDraft != wasDone) {
+                onToggleTaskDone?.invoke(existing._id, doneDraft)
+                if (doneDraft) DesktopPetController.onYiqiGoalCompleted(title.trim())
+            }
             onSaved?.invoke()
             DesktopApp.bump()
             onClose()
@@ -393,7 +554,7 @@ fun EditorDialog(
     @Composable
     fun Panel(surfaceModifier: Modifier, columnModifier: Modifier, shadowElevation: Dp = 0.dp) {
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(DesignTokens.panel),
             color = MaterialTheme.colorScheme.surface,
             border = Pal.softCardBorder(MaterialTheme.colorScheme),
             tonalElevation = 6.dp,
@@ -419,20 +580,57 @@ fun EditorDialog(
             },
         ) {
             Column(columnModifier) {
-                Text(if (existing == null) "新建待办" else "编辑待办", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                Text(if (existing == null) "新建待办" else "编辑待办", fontSize = DesignTokens.sectionTitle, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(10.dp))
 
                 Box(Modifier.weight(1f, fill = false).fillMaxWidth()) {
                     Column(Modifier.fillMaxWidth().verticalScroll(dialogScroll).padding(end = 10.dp)) {
-                        OutlinedTextField(
-                            value = title,
-                            onValueChange = { title = it },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth().focusRequester(titleFocus),
-                            placeholder = { Text("待办内容（Enter 换行，Ctrl+Enter 保存）") },
-                            minLines = 1,
-                            maxLines = 4,
-                        )
+                        // 1. 完成状态及任务标题
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            if (existing != null) {
+                                val doneInteraction = remember { MutableInteractionSource() }
+                                val doneFill = Pal.successColor(dark)
+                                DesktopTooltip(if (doneDraft) "标记为未完成" else "标记为已完成") {
+                                    Box(
+                                        Modifier.padding(top = 12.dp, end = 10.dp)
+                                            .size(22.dp)
+                                            .clip(CircleShape)
+                                            .background(if (doneDraft) doneFill else Color.Transparent)
+                                            .border(
+                                                width = if (priority == 3L) 2.5.dp else 2.dp,
+                                                color = if (doneDraft) doneFill else Pal.priorityColor(priority, dark),
+                                                shape = CircleShape,
+                                            )
+                                            .clickable(interactionSource = doneInteraction, indication = null) {
+                                                doneDraft = !doneDraft
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (doneDraft) {
+                                            Icon(
+                                                Icons.Filled.Check,
+                                                null,
+                                                Modifier.size(14.dp),
+                                                tint = Pal.onAccent(doneFill),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            OutlinedTextField(
+                                value = title,
+                                onValueChange = { title = it },
+                                singleLine = false,
+                                shape = RoundedCornerShape(DesignTokens.card),
+                                modifier = Modifier.weight(1f).focusRequester(titleFocus),
+                                placeholder = { Text("待办内容（Enter 换行，Ctrl+Enter 保存）") },
+                                minLines = 1,
+                                maxLines = 4,
+                            )
+                        }
                         val firstLine = remember(title) { title.substringBefore('\n') }
                         val restLines = remember(title) {
                             val nl = title.indexOf('\n')
@@ -445,7 +643,7 @@ fun EditorDialog(
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(top = 8.dp).fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(DesignTokens.button))
                                     .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f))
                                     .clickable {
                                         title = parsed.title + restLines
@@ -459,25 +657,14 @@ fun EditorDialog(
                             }
                         }
 
-                        // 备注输入（tasks.note）
-                        Spacer(Modifier.height(10.dp))
-                        OutlinedTextField(
-                            value = note,
-                            onValueChange = { note = it },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                            placeholder = { Text("备注（可选，支持多行说明）") },
-                            minLines = 2,
-                            maxLines = 5,
-                        )
-
-                        // 所属项目选择（2.4）：支持无项目 / 各存活项目 / 新建项目并关联
-                        Spacer(Modifier.height(6.dp))
-                        val currentProject = projectOptions.firstOrNull { it._id == projectId }
+                        // 2. 所属项目（2.4）：支持无项目 / 各存活项目 / 新建项目并关联
+                        EditorSectionLabel("所属项目", Modifier.padding(top = 10.dp))
                         Box {
                             EditorRow(
-                                label = "所属项目",
+                                label = "项目",
                                 value = currentProject?.title ?: "无所属项目（普通待办）",
+                                leadingDotColor = currentProject?.let { projectTint(it, dark) },
+                                valueColor = currentProject?.let { Pal.projectTextTint(Color(it.color.toInt()), dark) },
                             ) { showProjectMenu = true }
                             DropdownMenu(
                                 expanded = showProjectMenu,
@@ -501,12 +688,18 @@ fun EditorDialog(
                                             Row(verticalAlignment = Alignment.CenterVertically) {
                                                 Box(Modifier.size(9.dp).clip(CircleShape).background(projectTint(p, dark)))
                                                 Spacer(Modifier.width(7.dp))
-                                                Text(p.title, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(
+                                                    p.title,
+                                                    modifier = Modifier.weight(1f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    color = Pal.projectTextTint(Color(p.color.toInt()), dark),
+                                                )
                                                 if (p.status != ProjectMath.ProjectStatus.ACTIVE) {
                                                     Spacer(Modifier.width(6.dp))
                                                     Text(
                                                         if (p.status == ProjectMath.ProjectStatus.ARCHIVED) "已归档" else "已完成",
-                                                        fontSize = 11.sp,
+                                                        fontSize = 12.sp,
                                                         color = MaterialTheme.colorScheme.outline,
                                                     )
                                                 }
@@ -534,189 +727,26 @@ fun EditorDialog(
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(Pal.priorityMid.copy(alpha = 0.14f))
-                                    .border(1.dp, Pal.priorityMid.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(DesignTokens.button))
+                                    .background(Pal.prioritySoftBg(3L, dark))
+                                    .border(1.dp, Pal.priorityColor(3L, dark).copy(alpha = 0.55f), RoundedCornerShape(DesignTokens.button))
                                     .padding(horizontal = 10.dp, vertical = 7.dp),
                             ) {
                                 Text(
                                     "普通待办必须设置日期，请确认或修改执行日期",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
-                                    color = Pal.priorityMid,
+                                    color = Pal.priorityColor(3L, dark),
                                 )
                             }
                         }
 
-                        // 子任务管理（subs）
-                        Spacer(Modifier.height(12.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Text("子任务", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.outline)
-                            if (subs.isNotEmpty()) {
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    "${subs.count { it.done }}/${subs.size}",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                "子任务独立于项目，不会自动创建项目",
-                                fontSize = 11.sp,
-                                color = if (focusSubtaskInput) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.8f),
-                            )
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-                            val orderedSubs = remember(subs) { orderedDraftTree(subs) }
-                            orderedSubs.forEach { (sub, depth) ->
-                                val subAccent = Pal.priorityRing(sub.priority, false)
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth()
-                                        .padding(start = (depth.coerceAtMost(4) * 18).dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                        .padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                                ) {
-                                    Checkbox(
-                                        checked = sub.done,
-                                        onCheckedChange = { checked -> toggleDraftSubCascade(sub.key, checked) },
-                                        modifier = Modifier.size(30.dp),
-                                    )
-                                    OutlinedTextField(
-                                        value = sub.title,
-                                        onValueChange = { value ->
-                                            subs = subs.map { if (it.key == sub.key) it.copy(title = value) else it }
-                                        },
-                                        singleLine = true,
-                                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                            fontSize = 13.5.sp,
-                                            textDecoration = if (sub.done) TextDecoration.LineThrough else null,
-                                            color = if (sub.done) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
-                                        ),
-                                        modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
-                                    )
-                                    DesktopTooltip("切换优先级（高/中/低）") {
-                                        Box(
-                                            Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(subAccent.copy(alpha = 0.14f))
-                                                .clickable {
-                                                    val next = when (Pal.normalizePriority(sub.priority)) {
-                                                        0L -> 2L
-                                                        2L -> 3L
-                                                        else -> 0L
-                                                    }
-                                                    subs = subs.map { if (it.key == sub.key) it.copy(priority = next) else it }
-                                                }
-                                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                                        ) {
-                                            Text(Pal.priorityLabel(sub.priority), fontSize = 10.5.sp, fontWeight = FontWeight.Medium, color = subAccent)
-                                        }
-                                    }
-                                    if (existing != null && sub.existingId != null) {
-                                        DesktopTooltip("提升为独立待办") {
-                                            IconButton(
-                                                onClick = { promoteDraftSub(sub) },
-                                                modifier = Modifier.size(24.dp),
-                                            ) {
-                                                Icon(Icons.Filled.Share, "提升为独立待办", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
-                                            }
-                                        }
-                                    }
-                                    DesktopTooltip("添加下级子任务") {
-                                        IconButton(
-                                            onClick = { addingChildParentKey = sub.key; childSubText = TextFieldValue("") },
-                                            modifier = Modifier.size(24.dp),
-                                        ) {
-                                            Icon(Icons.Filled.Add, "添加下级", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
-                                        }
-                                    }
-                                    DesktopTooltip("删除子任务（含下级）") {
-                                        IconButton(
-                                            onClick = {
-                                                val removeKeys = collectDraftSubtreeKeys(subs, sub.key)
-                                                subs = subs.filterNot { it.key in removeKeys }
-                                                if (addingChildParentKey in removeKeys) addingChildParentKey = null
-                                            },
-                                            modifier = Modifier.size(24.dp),
-                                        ) {
-                                            Icon(Icons.Filled.Close, "删除子任务", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.outline)
-                                        }
-                                    }
-                                }
-                                if (addingChildParentKey == sub.key) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.fillMaxWidth().padding(start = ((depth + 1).coerceAtMost(4) * 18).dp),
-                                    ) {
-                                        OutlinedTextField(
-                                            value = childSubText,
-                                            onValueChange = { childSubText = it },
-                                            singleLine = true,
-                                            shape = RoundedCornerShape(10.dp),
-                                            placeholder = { Text("输入下级子任务（回车新增）", fontSize = 12.sp) },
-                                            modifier = Modifier.weight(1f).onPreviewKeyEvent { ev ->
-                                                if (ev.shouldCommitOnEnter(childSubText.composition)) {
-                                                    val clean = childSubText.text.trim()
-                                                    if (clean.isNotEmpty() && childSubThrottle.tryAcquire(clean, System.currentTimeMillis())) {
-                                                        subs = subs + SubDraft(parentKey = sub.key, title = clean, done = false)
-                                                    }
-                                                    addingChildParentKey = null
-                                                    childSubText = TextFieldValue("")
-                                                    true
-                                                } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
-                                                    addingChildParentKey = null
-                                                    childSubText = TextFieldValue("")
-                                                    true
-                                                } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
-                                                    false
-                                                } else false
-                                            },
-                                        )
-                                        Spacer(Modifier.width(4.dp))
-                                        TextButton(onClick = {
-                                            val clean = childSubText.text.trim()
-                                            if (clean.isNotEmpty()) {
-                                                subs = subs + SubDraft(parentKey = sub.key, title = clean, done = false)
-                                            }
-                                            addingChildParentKey = null
-                                            childSubText = TextFieldValue("")
-                                        }) { Text("添加") }
-                                    }
-                                }
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                OutlinedTextField(
-                                    value = newSubText,
-                                    onValueChange = { newSubText = it },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(12.dp),
-                                    placeholder = { Text("添加子任务（回车新增）", fontSize = 13.sp) },
-                                    modifier = Modifier.weight(1f).onPreviewKeyEvent { ev ->
-                                        if (ev.shouldCommitOnEnter(newSubText.composition)) {
-                                            val clean = newSubText.text.trim()
-                                            if (clean.isEmpty() || newSubThrottle.tryAcquire(clean, System.currentTimeMillis())) {
-                                                appendNewSub()
-                                            }
-                                            true
-                                        } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
-                                            false
-                                        } else false
-                                    },
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                TextButton(enabled = newSubText.text.isNotBlank(), onClick = { appendNewSub() }) { Text("添加") }
-                            }
-                        }
-
-                        // 快捷日期胶囊：项目主任务可「暂不排期」（due = null 只出现在项目视图）
+                        // 3. 日期及时间段（放在子任务之前）
+                        EditorSectionLabel("日期与时间", Modifier.padding(top = 12.dp))
                         val selectedDate = due?.let { local(it).date }
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             QuickDateChip(
@@ -745,12 +775,12 @@ fun EditorDialog(
                                 )
                             }
                         }
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(4.dp))
                         Box(
                             Modifier.fillMaxWidth().then(
                                 if (highlightDateRow) {
-                                    Modifier.clip(RoundedCornerShape(9.dp))
-                                        .border(1.5.dp, Pal.priorityMid, RoundedCornerShape(9.dp))
+                                    Modifier.clip(RoundedCornerShape(DesignTokens.button))
+                                        .border(1.5.dp, Pal.priorityColor(3L, dark), RoundedCornerShape(DesignTokens.button))
                                 } else Modifier,
                             ),
                         ) {
@@ -770,9 +800,45 @@ fun EditorDialog(
                             EditorRow("开始时间", timeOf(currentDue)) { timePick = true }
                             EditorRow("结束时间", end?.let { timeOf(it) } ?: "（可选）") { endPick = true }
                         }
-                        if (currentDue != null) {
-                            val d = local(currentDue)
-                            val dateStr = "${d.month.number}月${d.day}日 ${timeOf(currentDue)}"
+
+                        // 4. 优先级：直接可点的高/中/低语义色选项
+                        EditorSectionLabel("优先级", Modifier.padding(top = 12.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            listOf(3L to "高", 2L to "中", 0L to "低").forEach { (v, _) ->
+                                val selected = Pal.normalizePriority(priority) == v
+                                Box(
+                                    Modifier.clip(RoundedCornerShape(DesignTokens.chip))
+                                        .background(
+                                            if (selected) Pal.prioritySoftBg(v, dark)
+                                            else MaterialTheme.colorScheme.surfaceContainerLow,
+                                        )
+                                        .border(
+                                            if (selected) 1.5.dp else 1.dp,
+                                            if (selected) Pal.priorityColor(v, dark) else MaterialTheme.colorScheme.outlineVariant,
+                                            RoundedCornerShape(DesignTokens.chip),
+                                        )
+                                        .clickable { priority = v }
+                                        .padding(horizontal = 14.dp, vertical = 5.dp),
+                                ) {
+                                    Text(
+                                        "${Pal.priorityLabel(v)}优先级",
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected) Pal.priorityColor(v, dark) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+
+                        // 5. 提醒：高亮卡片显示具体时间与偏移，点击弹出多选
+                        Spacer(Modifier.height(10.dp))
+                        if (due != null) {
+                            val d = local(due!!)
+                            val dateStr = "${d.month.number}月${d.day}日 ${timeOf(due!!)}"
                             val remindText = when {
                                 reminders.isEmpty() -> "不提醒"
                                 reminders.none { it > 0 } -> "将于 $dateStr 准时提醒"
@@ -781,48 +847,365 @@ fun EditorDialog(
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth()
-                                    .padding(top = 4.dp, bottom = 4.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f))
+                                    .clip(RoundedCornerShape(DesignTokens.card))
+                                    .background(MaterialTheme.colorScheme.primaryContainer)
+                                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), RoundedCornerShape(DesignTokens.card))
                                     .clickable { showReminders = true }
-                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
                             ) {
                                 Icon(
                                     Icons.Filled.Notifications,
                                     contentDescription = null,
-                                    modifier = Modifier.size(15.dp),
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                 )
-                                Spacer(Modifier.width(7.dp))
+                                Spacer(Modifier.width(8.dp))
                                 Text(
                                     remindText,
-                                    fontSize = 12.sp,
+                                    fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                                     modifier = Modifier.weight(1f),
                                 )
-                                Text("修改", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                                Text("修改", fontSize = 12.sp, color = MaterialTheme.colorScheme.onPrimaryContainer)
                             }
                         } else {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth()
-                                    .padding(top = 4.dp, bottom = 4.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(DesignTokens.card))
                                     .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), RoundedCornerShape(DesignTokens.card))
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
                             ) {
+                                Icon(
+                                    Icons.Filled.Notifications,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.outline,
+                                )
+                                Spacer(Modifier.width(8.dp))
                                 Text(
                                     "待排期主任务不进入「今天 / 计划 / 日历」，也不触发提醒",
-                                    fontSize = 11.5.sp,
+                                    fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.outline,
                                 )
                             }
                         }
+
+                        // 6. 子任务（可折叠 + 排序 + 层级调整 + 窄抽屉宽文本不截断）
+                        Spacer(Modifier.height(12.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(DesignTokens.button))
+                                .clickable { subsCollapsed = !subsCollapsed }
+                                .padding(vertical = 4.dp),
+                        ) {
+                            Text(if (subsCollapsed) "▸" else "▾", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                            Spacer(Modifier.width(5.dp))
+                            Text("子任务", fontSize = DesignTokens.body, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
+                            if (subs.isNotEmpty()) {
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "${subs.count { it.done }}/${subs.size}",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                if (focusSubtaskInput) "在此添加子任务" else "独立于项目 · 点击折叠/展开",
+                                fontSize = 12.sp,
+                                color = if (focusSubtaskInput) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (!subsCollapsed) {
+                            Spacer(Modifier.height(4.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                                val orderedSubs = remember(subs) { orderedDraftTree(subs) }
+                                orderedSubs.forEach { (sub, depth) ->
+                                    Column(Modifier.fillMaxWidth()) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.fillMaxWidth()
+                                                .padding(start = (depth.coerceAtMost(4) * 16).dp)
+                                                .clip(RoundedCornerShape(DesignTokens.button))
+                                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                                .padding(start = 4.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                                        ) {
+                                            if (depth > 0) {
+                                                Box(
+                                                    Modifier.width(2.dp).height(28.dp)
+                                                        .clip(RoundedCornerShape(1.dp))
+                                                        .background(MaterialTheme.colorScheme.outlineVariant),
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                            }
+                                            Checkbox(
+                                                checked = sub.done,
+                                                onCheckedChange = { checked -> toggleDraftSubCascade(sub.key, checked) },
+                                                modifier = Modifier.size(32.dp),
+                                            )
+                                            if (editingSubKey == sub.key) {
+                                                OutlinedTextField(
+                                                    value = sub.title,
+                                                    onValueChange = { value ->
+                                                        subs = subs.map { if (it.key == sub.key) it.copy(title = value) else it }
+                                                    },
+                                                    singleLine = false,
+                                                    minLines = 1,
+                                                    maxLines = 3,
+                                                    shape = RoundedCornerShape(DesignTokens.button),
+                                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                                        fontSize = DesignTokens.body,
+                                                        textDecoration = if (sub.done) TextDecoration.LineThrough else null,
+                                                        color = if (sub.done) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
+                                                    ),
+                                                    modifier = Modifier.weight(1f).padding(horizontal = 4.dp)
+                                                        .onPreviewKeyEvent { ev ->
+                                                            if (ev.shouldCommitOnEnter(null)) {
+                                                                editingSubKey = null
+                                                                true
+                                                            } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
+                                                                editingSubKey = null
+                                                                true
+                                                            } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
+                                                                false
+                                                            } else false
+                                                        },
+                                                )
+                                            } else {
+                                                DesktopTooltip("点击就地编辑子任务") {
+                                                    Text(
+                                                        sub.title,
+                                                        fontSize = DesignTokens.body,
+                                                        lineHeight = 18.sp,
+                                                        textDecoration = if (sub.done) TextDecoration.LineThrough else null,
+                                                        color = if (sub.done) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f).padding(horizontal = 4.dp)
+                                                            .clip(RoundedCornerShape(DesignTokens.chip))
+                                                            .clickable { editingSubKey = sub.key },
+                                                    )
+                                                }
+                                            }
+                                            Box(
+                                                Modifier.clip(RoundedCornerShape(DesignTokens.chip))
+                                                    .background(Pal.prioritySoftBg(sub.priority, dark))
+                                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                                            ) {
+                                                Text(
+                                                    Pal.priorityLabel(sub.priority),
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = Pal.priorityColor(sub.priority, dark),
+                                                )
+                                            }
+                                            Box {
+                                                DesktopTooltip("子任务操作") {
+                                                    IconButton(
+                                                        onClick = { subMenuOpenKey = if (subMenuOpenKey == sub.key) null else sub.key },
+                                                        modifier = Modifier.size(28.dp),
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Filled.MoreVert,
+                                                            "子任务操作",
+                                                            modifier = Modifier.size(17.dp),
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        )
+                                                    }
+                                                }
+                                                DesktopContextMenu(
+                                                    expanded = subMenuOpenKey == sub.key,
+                                                    offset = DpOffset((-170).dp, 4.dp),
+                                                    onDismissRequest = { if (subMenuOpenKey == sub.key) subMenuOpenKey = null },
+                                                ) {
+                                                    DesktopMenuItem("同级上移", Icons.Filled.KeyboardArrowUp) {
+                                                        subMenuOpenKey = null
+                                                        subs = moveDraftSubSibling(subs, sub.key, true)
+                                                    }
+                                                    DesktopMenuItem("同级下移", Icons.Filled.KeyboardArrowDown) {
+                                                        subMenuOpenKey = null
+                                                        subs = moveDraftSubSibling(subs, sub.key, false)
+                                                    }
+                                                    DesktopMenuDivider()
+                                                    DesktopMenuItem("缩进为下级", null) {
+                                                        subMenuOpenKey = null
+                                                        subs = indentDraftSub(subs, sub.key)
+                                                    }
+                                                    DesktopMenuItem("升级（提升一级）", null) {
+                                                        subMenuOpenKey = null
+                                                        subs = outdentDraftSub(subs, sub.key)
+                                                    }
+                                                    DesktopMenuDivider()
+                                                    DesktopMenuItem("高优先级", color = Pal.priorityColor(3L, dark)) {
+                                                        subMenuOpenKey = null
+                                                        setDraftSubPriority(sub.key, 3L)
+                                                    }
+                                                    DesktopMenuItem("中优先级", color = Pal.priorityColor(2L, dark)) {
+                                                        subMenuOpenKey = null
+                                                        setDraftSubPriority(sub.key, 2L)
+                                                    }
+                                                    DesktopMenuItem("低优先级", color = Pal.priorityColor(0L, dark)) {
+                                                        subMenuOpenKey = null
+                                                        setDraftSubPriority(sub.key, 0L)
+                                                    }
+                                                    DesktopMenuDivider()
+                                                    DesktopMenuItem("添加下级子任务", Icons.Filled.Add) {
+                                                        subMenuOpenKey = null
+                                                        editingSubKey = null
+                                                        addingChildParentKey = sub.key
+                                                        childSubText = TextFieldValue("")
+                                                    }
+                                                    if (existing != null && sub.existingId != null) {
+                                                        DesktopMenuItem("提升为独立待办", Icons.Filled.Share) {
+                                                            subMenuOpenKey = null
+                                                            promoteDraftSub(sub)
+                                                        }
+                                                    }
+                                                    DesktopMenuItem("删除子任务", Icons.Filled.Delete, color = Pal.dangerColor(dark)) {
+                                                        subMenuOpenKey = null
+                                                        requestDeleteDraftSub(sub)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (addingChildParentKey == sub.key) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.fillMaxWidth()
+                                                    .padding(start = ((depth + 1).coerceAtMost(4) * 16 + 4).dp, top = 2.dp),
+                                            ) {
+                                                OutlinedTextField(
+                                                    value = childSubText,
+                                                    onValueChange = { childSubText = it },
+                                                    singleLine = true,
+                                                    shape = RoundedCornerShape(DesignTokens.button),
+                                                    placeholder = { Text("输入下级子任务（回车新增）", fontSize = 12.sp) },
+                                                    modifier = Modifier.weight(1f).onPreviewKeyEvent { ev ->
+                                                        if (ev.shouldCommitOnEnter(childSubText.composition)) {
+                                                            val clean = childSubText.text.trim()
+                                                            if (clean.isNotEmpty() && childSubThrottle.tryAcquire(clean, System.currentTimeMillis())) {
+                                                                subs = subs + SubDraft(parentKey = sub.key, title = clean, done = false)
+                                                            }
+                                                            addingChildParentKey = null
+                                                            childSubText = TextFieldValue("")
+                                                            true
+                                                        } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
+                                                            addingChildParentKey = null
+                                                            childSubText = TextFieldValue("")
+                                                            true
+                                                        } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
+                                                            false
+                                                        } else false
+                                                    },
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                                TextButton(onClick = {
+                                                    val clean = childSubText.text.trim()
+                                                    if (clean.isNotEmpty()) {
+                                                        subs = subs + SubDraft(parentKey = sub.key, title = clean, done = false)
+                                                    }
+                                                    addingChildParentKey = null
+                                                    childSubText = TextFieldValue("")
+                                                }) { Text("添加", fontSize = 12.sp) }
+                                            }
+                                        }
+                                    }
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                    OutlinedTextField(
+                                        value = newSubText,
+                                        onValueChange = { newSubText = it },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(DesignTokens.card),
+                                        placeholder = { Text("添加子任务（回车新增）", fontSize = 13.sp) },
+                                        modifier = Modifier.weight(1f).onPreviewKeyEvent { ev ->
+                                            if (ev.shouldCommitOnEnter(newSubText.composition)) {
+                                                val clean = newSubText.text.trim()
+                                                if (clean.isEmpty() || newSubThrottle.tryAcquire(clean, System.currentTimeMillis())) {
+                                                    appendNewSub()
+                                                }
+                                                true
+                                            } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
+                                                false
+                                            } else false
+                                        },
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    TextButton(enabled = newSubText.text.isNotBlank(), onClick = { appendNewSub() }) { Text("添加") }
+                                }
+                            }
+                        }
+
+                        // 7. 备注
+                        EditorSectionLabel("备注", Modifier.padding(top = 14.dp))
+                        OutlinedTextField(
+                            value = note,
+                            onValueChange = { note = it },
+                            shape = RoundedCornerShape(DesignTokens.card),
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = { Text("备注（可选，支持多行说明）") },
+                            minLines = 3,
+                            maxLines = 6,
+                        )
+
+                        // 8. 关联记事
+                        EditorSectionLabel("关联记事", Modifier.padding(top = 14.dp))
+                        if (relatedNotes.isEmpty()) {
+                            Text(
+                                "暂无同名关联记事；可在记事页按标题整理",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.outline,
+                                modifier = Modifier.padding(vertical = 4.dp),
+                            )
+                        } else {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(DesignTokens.card))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                    .padding(6.dp),
+                            ) {
+                                relatedNotes.forEach { noteItem ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth()
+                                            .clip(RoundedCornerShape(DesignTokens.chip))
+                                            .clickable { onOpenNote?.invoke(noteItem._id) }
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    ) {
+                                        Box(
+                                            Modifier.size(6.dp).clip(CircleShape)
+                                                .background(Candy.iconTint(DomainKind.NOTE, dark)),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            noteItem.title.ifBlank { "（无标题记事）" },
+                                            fontSize = DesignTokens.body,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (onOpenNote != null) {
+                                            Text("打开", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 9. 更多操作：清单归属（删除/退回想法在底部操作栏常驻）
+                        EditorSectionLabel("更多操作", Modifier.padding(top = 14.dp))
                         Box {
                             EditorRow(
-                                "清单",
-                                taskLists.firstOrNull { it._id == selectedListId }?.name ?: "无清单",
+                                label = "清单",
+                                value = taskLists.firstOrNull { it._id == selectedListId }?.name ?: "无清单",
                             ) { showListMenu = true }
                             DropdownMenu(
                                 expanded = showListMenu,
@@ -846,27 +1229,30 @@ fun EditorDialog(
                                 }
                             }
                         }
-                        EditorRow("优先级", Pal.priorityLabel(priority)) { showPriority = true }
+                        Text(
+                            "删除、退回想法等状态动作常驻显示在底部操作栏",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
                     }
                     DesktopVerticalScrollbar(dialogScroll)
                 }
 
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                HorizontalDivider(
+                    Modifier.padding(vertical = 8.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (existing != null) {
-                        TextButton(onClick = {
-                            val now = System.currentTimeMillis()
-                            db.yiqi.tasksQueries.softDeleteTask(now, now, existing._id)
-                            DesktopApp.bump()
-                            onClose()
-                        }) {
-                            Icon(Icons.Filled.Delete, null, tint = Pal.danger, modifier = Modifier.size(18.dp))
+                        TextButton(onClick = { confirmDelete = true }) {
+                            Icon(Icons.Filled.Delete, null, tint = Pal.dangerColor(dark), modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("删除", color = Pal.danger, maxLines = 1, softWrap = false)
+                            Text("删除", color = Pal.dangerColor(dark), maxLines = 1, softWrap = false)
                         }
                         if (existing.done == 0L) {
                             TextButton(onClick = {
@@ -923,7 +1309,7 @@ fun EditorDialog(
             dismissButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(onClick = { confirmExit = false }) { Text("继续编辑") }
-                    TextButton(onClick = { confirmExit = false; onCancel?.invoke(); onClose() }) { Text("放弃", color = Pal.danger) }
+                    TextButton(onClick = { confirmExit = false; onCancel?.invoke(); onClose() }) { Text("放弃", color = Pal.dangerColor(dark)) }
                 }
             },
         )
@@ -1003,26 +1389,47 @@ fun EditorDialog(
             dismissButton = { TextButton(onClick = { end = null; endPick = false }) { Text("清除") } },
         )
     }
-    if (showPriority) {
-        val currentPriority = Pal.normalizePriority(priority)
+    if (confirmDelete && existing != null) {
         AlertDialog(
-            onDismissRequest = { showPriority = false },
-            title = { Text("优先级") },
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("删除待办") },
             text = {
-                Column {
-                    listOf(3L to "高", 2L to "中", 0L to "低").forEach { (v, name) ->
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { priority = v; showPriority = false }) {
-                            RadioButton(v == currentPriority, onClick = { priority = v; showPriority = false })
-                            Box(Modifier.size(10.dp).background(Pal.priority(v), CircleShape))
-                            Spacer(Modifier.width(8.dp))
-                            Text(name)
-                        }
-                    }
-                }
+                Text(
+                    "将「${title.trim().ifBlank { existing.title }}」移入回收站？可在回收站恢复。",
+                )
             },
-            confirmButton = {},
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    val now = System.currentTimeMillis()
+                    db.yiqi.tasksQueries.softDeleteTask(now, now, existing._id)
+                    DesktopApp.bump()
+                    onClose()
+                }) { Text("删除", color = Pal.dangerColor(dark)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text("取消") }
+            },
         )
     }
+
+    pendingSubDelete?.let { (sub, descendants) ->
+        AlertDialog(
+            onDismissRequest = { pendingSubDelete = null },
+            title = { Text("删除子任务") },
+            text = { Text("将连同 $descendants 条下级子任务删除？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingSubDelete = null
+                    removeDraftSubtree(sub.key)
+                }) { Text("删除", color = Pal.dangerColor(dark)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingSubDelete = null }) { Text("取消") }
+            },
+        )
+    }
+
     if (showReminders) {
         val options = listOf(
             0 to "准点提醒",
@@ -1040,7 +1447,7 @@ fun EditorDialog(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(DesignTokens.button))
                             .clickable { reminders = emptyList() }
                             .padding(horizontal = 4.dp),
                     ) {
@@ -1052,7 +1459,7 @@ fun EditorDialog(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(DesignTokens.button))
                                 .clickable {
                                     reminders = if (minutes in reminders) {
                                         reminders - minutes
@@ -1141,6 +1548,7 @@ private fun saveTask(
     subs: List<SubDraft>,
     sourceIdeaId: Long? = null,
     allowDropAttachments: Boolean = true,
+    done: Boolean = false,
 ) {
     val db = DesktopApp.db
     val now = System.currentTimeMillis()
@@ -1194,6 +1602,11 @@ private fun saveTask(
     if (existing != null) {
         db.yiqi.transaction {
             db.yiqi.tasksQueries.updateTaskWithProject(title, note, priority, due, end, listId, projectId, now, existing._id)
+            if (done && existing.done == 0L) {
+                db.yiqi.tasksQueries.markCompleted(now, now, existing._id)
+            } else if (!done && existing.done != 0L) {
+                db.yiqi.tasksQueries.unmarkTask(now, existing._id)
+            }
             if (reminders != originalReminders || (due == null && originalReminders.isNotEmpty())) {
                 Reminds.replace(db, existing._id, if (due != null) reminders else emptyList(), now)
             }
@@ -1242,13 +1655,25 @@ private fun saveTask(
 }
 
 @Composable
+private fun EditorSectionLabel(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Medium,
+        color = MaterialTheme.colorScheme.outline,
+        modifier = modifier.padding(bottom = 4.dp),
+    )
+}
+
+@Composable
 private fun QuickDateChip(label: String, selected: Boolean, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val focused by interaction.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(DesignTokens.chip)
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(9.dp))
+            .clip(shape)
             .background(
                 when {
                     selected -> MaterialTheme.colorScheme.primaryContainer
@@ -1263,7 +1688,7 @@ private fun QuickDateChip(label: String, selected: Boolean, onClick: () -> Unit)
                     selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
                     else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
                 },
-                shape = RoundedCornerShape(9.dp),
+                shape = shape,
             )
             .hoverable(interaction)
             .focusable(interactionSource = interaction)
@@ -1286,14 +1711,21 @@ private fun QuickDateChip(label: String, selected: Boolean, onClick: () -> Unit)
 }
 
 @Composable
-private fun EditorRow(label: String, value: String, onClick: () -> Unit) {
+private fun EditorRow(
+    label: String,
+    value: String,
+    leadingDotColor: Color? = null,
+    valueColor: Color? = null,
+    onClick: () -> Unit,
+) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val focused by interaction.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(DesignTokens.button)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(9.dp))
+            .clip(shape)
             .background(
                 when {
                     focused -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
@@ -1302,7 +1734,7 @@ private fun EditorRow(label: String, value: String, onClick: () -> Unit) {
                 }
             )
             .then(
-                if (focused) Modifier.border(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f), RoundedCornerShape(9.dp))
+                if (focused) Modifier.border(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f), shape)
                 else Modifier
             )
             .hoverable(interaction)
@@ -1316,8 +1748,18 @@ private fun EditorRow(label: String, value: String, onClick: () -> Unit) {
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(vertical = 8.dp, horizontal = 8.dp),
     ) {
-        Text(label, fontSize = 14.sp, color = MaterialTheme.colorScheme.outline)
+        Text(label, fontSize = DesignTokens.body, color = MaterialTheme.colorScheme.outline)
         Spacer(Modifier.weight(1f))
-        Text(value, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
+        if (leadingDotColor != null) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(leadingDotColor))
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(
+            value,
+            fontSize = DesignTokens.body,
+            color = valueColor ?: MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
