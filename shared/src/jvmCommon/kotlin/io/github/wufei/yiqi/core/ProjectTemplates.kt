@@ -15,19 +15,6 @@ import kotlinx.datetime.plus
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.longOrNull
-import kotlinx.serialization.json.put
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 
@@ -475,11 +462,6 @@ object ProjectTemplates {
         ),
     )
 
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-    }
-
     /**
      * 保存已有项目为自定义模板：
      * - 严格过滤已删除任务/子任务；
@@ -630,8 +612,8 @@ object ProjectTemplates {
                 val end: Long?
                 if (item.dayOffset != null) {
                     val date = anchorDate.plus(DatePeriod(days = item.dayOffset))
-                    val hour = item.startHour ?: 9
-                    val minute = item.startMinute ?: 0
+                    val hour = (item.startHour ?: 9).coerceIn(0, 23)
+                    val minute = (item.startMinute ?: 0).coerceIn(0, 59)
                     due = date.atTime(hour, minute).toInstant(zone).toEpochMilliseconds()
                     end = item.durationMinutes?.takeIf { it > 0 }?.let { due + it * 60_000L }
                 } else {

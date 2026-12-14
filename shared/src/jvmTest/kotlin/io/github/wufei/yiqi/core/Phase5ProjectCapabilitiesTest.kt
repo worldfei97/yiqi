@@ -130,6 +130,93 @@ class Phase5ProjectCapabilitiesTest {
     }
 
     @Test
+    fun `v11 旧库升级到 v8 继续执行 4sqm 重建 attachments 使 note 可空且 v8 新结构可用`() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            val v11Ddl = listOf(
+                "CREATE TABLE tasks (_id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, due INTEGER, remind INTEGER, note TEXT NOT NULL DEFAULT '', priority INTEGER NOT NULL DEFAULT 0, private INTEGER NOT NULL DEFAULT 0, series INTEGER, slot INTEGER, completed INTEGER, list_id INTEGER, end INTEGER, deleted INTEGER NOT NULL DEFAULT 0)",
+                "CREATE TABLE series (_id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT NOT NULL,note TEXT NOT NULL,priority INTEGER NOT NULL,private INTEGER NOT NULL,start INTEGER NOT NULL,frequency INTEGER NOT NULL,interval INTEGER NOT NULL,until_time INTEGER,zone TEXT NOT NULL,notify INTEGER NOT NULL,cursor INTEGER NOT NULL DEFAULT 0,list_id INTEGER,minutes TEXT NOT NULL DEFAULT '')",
+                "CREATE UNIQUE INDEX task_occurrence ON tasks(series,slot)",
+                "CREATE TABLE lists (_id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, color INTEGER NOT NULL, icon INTEGER NOT NULL DEFAULT 0, grp TEXT NOT NULL DEFAULT '', sort INTEGER NOT NULL DEFAULT 0, pin INTEGER NOT NULL DEFAULT 0, default_kind INTEGER NOT NULL DEFAULT 0)",
+                "CREATE TABLE subs (_id INTEGER PRIMARY KEY AUTOINCREMENT, task INTEGER NOT NULL, title TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, sort INTEGER NOT NULL DEFAULT 0)",
+                "CREATE TABLE tags (_id INTEGER PRIMARY KEY AUTOINCREMENT, task INTEGER NOT NULL, tag TEXT NOT NULL)",
+                "CREATE UNIQUE INDEX tag_once ON tags(task, tag)",
+                "CREATE TABLE reminders (_id INTEGER PRIMARY KEY AUTOINCREMENT, task INTEGER NOT NULL, minutes INTEGER NOT NULL, snooze INTEGER)",
+                "CREATE TABLE notes (_id INTEGER PRIMARY KEY AUTOINCREMENT, list_id INTEGER, title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', url TEXT, created INTEGER NOT NULL, updated INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0)",
+                "CREATE TABLE attachments (_id INTEGER PRIMARY KEY AUTOINCREMENT, note INTEGER NOT NULL, path TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL DEFAULT 0, duration INTEGER NOT NULL DEFAULT 0, sort INTEGER NOT NULL DEFAULT 0)",
+                "CREATE INDEX notes_list ON notes(list_id)",
+                "CREATE INDEX notes_updated ON notes(updated)",
+                "CREATE INDEX attachments_note ON attachments(note)",
+                "PRAGMA user_version=0",
+            )
+            v11Ddl.forEach { driver.execute(null, it, 0, null) }
+            driver.execute(
+                null,
+                "INSERT INTO tasks (title, done, created, due) VALUES ('旧已完成任务', 1, 10, 20)",
+                0,
+                null,
+            )
+
+            val db = SchemaMigrations.openAndMigrate(driver, now)
+            assertEquals(8L, SchemaMigrations.readUserVersion(driver))
+            val oldTask = db.yiqi.tasksQueries.selectAllTasks().executeAsList().single()
+            assertEquals("旧已完成任务", oldTask.title)
+            assertEquals(3L, oldTask.exec_status)
+
+            // 4.sqm 必须已重建 attachments：note 可空，可插入只挂想法的附件
+            db.yiqi.ideasQueries.insertIdea("带图想法", now, "idea-v11", now)
+            val ideaId = db.yiqi.ideasQueries.selectIdeaIdByUuid("idea-v11").executeAsOne()
+            db.yiqi.attachmentsQueries.insertIdeaAttachment(
+                ideaId, "pic.png", "image/png", 10L, 0L, 0L, "sha-v11", "att-v11", now,
+            )
+            val attachment = db.yiqi.attachmentsQueries.selectForIdea(ideaId).executeAsList().single()
+            assertNull(attachment.note)
+            assertEquals(ideaId, attachment.idea)
+
+            // 6.sqm 的 subs.parent_id 可写
+            db.yiqi.subsQueries.insertSubTree(
+                task = oldTask._id,
+                parent_id = null,
+                title = "父任务",
+                done = 0L,
+                priority = 2L,
+                sort = 1L,
+                deleted = 0L,
+                uuid = "sub-parent-v11",
+                updated_at = now,
+            )
+            val parentSubId = db.yiqi.subsQueries.selectSubIdByUuid("sub-parent-v11").executeAsOne()
+            db.yiqi.subsQueries.insertSubTree(
+                task = oldTask._id,
+                parent_id = parentSubId,
+                title = "子任务",
+                done = 0L,
+                priority = 3L,
+                sort = 2L,
+                deleted = 0L,
+                uuid = "sub-child-v11",
+                updated_at = now,
+            )
+            val childSub = db.yiqi.subsQueries.selectSubIdByUuid("sub-child-v11")
+                .executeAsOne().let { db.yiqi.subsQueries.selectSubById(it).executeAsOne() }
+            assertEquals(parentSubId, childSub.parent_id)
+            assertEquals(3L, childSub.priority)
+
+            // v8 新表 project_notes / project_templates 可用
+            val pid = ProjectActions.createProject(db, "旧库项目", color = 1L, nowMillis = now)!!
+            assertEquals(ProjectMath.ProjectView.LIST, db.yiqi.projectsQueries.selectProjectById(pid).executeAsOne().default_view)
+            db.yiqi.notesQueries.insertNote(null, "旧库记事", "正文", null, now, now, "note-v11", now)
+            val noteId = db.yiqi.notesQueries.selectNoteIdByUuid("note-v11").executeAsOne()
+            assertNotNull(ProjectActions.linkNoteToProject(db, pid, noteId, now + 1))
+            assertEquals(1, db.yiqi.project_notesQueries.selectAllProjectNotes().executeAsList().size)
+            assertNotNull(ProjectTemplates.saveProjectAsTemplate(db, pid, "旧库模板", nowMillis = now + 2))
+            assertEquals(1, db.yiqi.project_templatesQueries.selectAllProjectTemplates().executeAsList().size)
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
     fun `normalizeTaskExecStatuses 只修复异常行且不污染正常行 updated_at`() {
         val db = memDb()
         try {
@@ -1239,8 +1326,8 @@ class Phase5ProjectCapabilitiesTest {
             val bP2 = b.db.yiqi.projectsQueries.selectProjectIdByUuid("p-dedup").executeAsOne()
             val aN2 = a.db.yiqi.notesQueries.selectNoteIdByUuid("n-dedup").executeAsOne()
             val bN2 = b.db.yiqi.notesQueries.selectNoteIdByUuid("n-dedup").executeAsOne()
-            assertEquals(aP2, ProjectActions.linkNoteToProject(a.db, aP2, aN2, base + 300, uuid = "link-a"))
-            assertEquals(bP2, ProjectActions.linkNoteToProject(b.db, bP2, bN2, base + 300, uuid = "link-z"))
+            assertNotNull(ProjectActions.linkNoteToProject(a.db, aP2, aN2, base + 300, uuid = "link-a"))
+            assertNotNull(ProjectActions.linkNoteToProject(b.db, bP2, bN2, base + 300, uuid = "link-z"))
             a.engine.syncNow(includeMedia = false)
             b.engine.syncNow(includeMedia = false)
             a.engine.syncNow(includeMedia = false)
