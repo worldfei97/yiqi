@@ -13,6 +13,7 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,7 +38,9 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -75,6 +78,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -386,12 +390,28 @@ fun TasksPane(
     }
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        Column(Modifier.widthIn(max = if (isPlanBoard) 1480.dp else 1180.dp).fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp)) {
+        BoxWithConstraints(
+            Modifier.widthIn(max = if (isPlanBoard) 1480.dp else 1180.dp)
+                .fillMaxSize()
+                .padding(horizontal = 24.dp, vertical = 20.dp),
+        ) {
+            val compactBar = maxWidth < 720.dp
+            var compactSearchExpanded by remember { mutableStateOf(false) }
+            LaunchedEffect(compactBar, searchQuery) {
+                if (compactBar && searchQuery.isNotBlank()) compactSearchExpanded = true
+            }
+            LaunchedEffect(compactSearchExpanded) {
+                if (compactBar && compactSearchExpanded) {
+                    delay(30)
+                    runCatching { searchFocus.requestFocus() }
+                }
+            }
+            Column(Modifier.fillMaxSize()) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text(title, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                Text(title, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                 if (listKey == "plan") {
-                    Spacer(Modifier.width(12.dp))
-                    SingleChoiceSegmentedButtonRow(Modifier.width(148.dp)) {
+                    Spacer(Modifier.width(if (compactBar) 8.dp else 12.dp))
+                    SingleChoiceSegmentedButtonRow(Modifier.width(if (compactBar) 112.dp else 148.dp)) {
                         listOf(true to "三象限", false to "列表").forEachIndexed { idx, (board, label) ->
                             SegmentedButton(
                                 selected = planBoardMode == board,
@@ -402,28 +422,85 @@ fun TasksPane(
                         }
                     }
                 }
-                if (statusNotice.isNotBlank()) {
+                if (statusNotice.isNotBlank() && !compactBar) {
                     Spacer(Modifier.width(12.dp))
-                    Text(statusNotice, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                    Text(statusNotice, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Spacer(Modifier.weight(1f))
-                DesktopSearchBox(
-                    value = searchQuery,
-                    onValueChange = onSearchChange,
-                    placeholder = "搜索待办 (Ctrl+F)",
-                    focusRequester = searchFocus,
-                    modifier = Modifier.width(220.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                TextButton(onClick = {
-                    selectingMode = !selectingMode
-                    if (!selectingMode) selectedIds = emptySet()
-                }) { Text(if (selectingMode) "退出多选" else "多选") }
-                Spacer(Modifier.width(4.dp))
-                TextButton(onClick = onOpenCalendar) {
-                    Icon(Icons.Filled.DateRange, null, Modifier.size(16.dp))
+                val showSearchBox = !compactBar || compactSearchExpanded || searchQuery.isNotBlank()
+                if (showSearchBox) {
+                    DesktopSearchBox(
+                        value = searchQuery,
+                        onValueChange = onSearchChange,
+                        placeholder = if (compactBar) "搜索待办" else "搜索待办 (Ctrl+F)",
+                        focusRequester = searchFocus,
+                        modifier = Modifier.widthIn(min = 140.dp, max = if (compactBar) 174.dp else 220.dp)
+                            .width(if (compactBar) 170.dp else 220.dp),
+                    )
+                    if (compactBar) {
+                        Spacer(Modifier.width(2.dp))
+                        DesktopTooltip("收起搜索") {
+                            IconButton(
+                                onClick = {
+                                    if (searchQuery.isNotEmpty()) onSearchChange("")
+                                    compactSearchExpanded = false
+                                },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(Icons.Filled.Close, "收起搜索", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.width(if (compactBar) 2.dp else 8.dp))
+                } else {
+                    DesktopTooltip("搜索待办 (Ctrl+F)") {
+                        IconButton(
+                            onClick = { compactSearchExpanded = true },
+                            modifier = Modifier.size(36.dp)
+                                .focusRequester(searchFocus)
+                                .onFocusChanged { if (it.isFocused) compactSearchExpanded = true },
+                        ) {
+                            Icon(Icons.Filled.Search, "搜索待办", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                     Spacer(Modifier.width(4.dp))
-                    Text("日历")
+                }
+                if (compactBar) {
+                    var moreOpen by remember { mutableStateOf(false) }
+                    Box {
+                        DesktopTooltip("更多") {
+                            IconButton(onClick = { moreOpen = true }, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Filled.MoreVert, "更多操作", Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        DesktopContextMenu(expanded = moreOpen, offset = DpOffset((-120).dp, 4.dp), onDismissRequest = { moreOpen = false }) {
+                            DesktopMenuItem(
+                                label = if (selectingMode) "退出多选" else "多选",
+                                icon = Icons.Filled.Check,
+                                onClick = {
+                                    moreOpen = false
+                                    selectingMode = !selectingMode
+                                    if (!selectingMode) selectedIds = emptySet()
+                                },
+                            )
+                            DesktopMenuItem(
+                                label = "打开日历",
+                                icon = Icons.Filled.DateRange,
+                                onClick = { moreOpen = false; onOpenCalendar() },
+                            )
+                        }
+                    }
+                } else {
+                    TextButton(onClick = {
+                        selectingMode = !selectingMode
+                        if (!selectingMode) selectedIds = emptySet()
+                    }) { Text(if (selectingMode) "退出多选" else "多选", maxLines = 1, softWrap = false) }
+                    Spacer(Modifier.width(4.dp))
+                    TextButton(onClick = onOpenCalendar) {
+                        Icon(Icons.Filled.DateRange, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("日历", maxLines = 1, softWrap = false)
+                    }
                 }
                 Spacer(Modifier.width(2.dp))
                 Button(
@@ -432,7 +509,7 @@ fun TasksPane(
                 ) {
                     Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("新建待办")
+                    Text("新建待办", maxLines = 1, softWrap = false)
                 }
             }
 
@@ -458,7 +535,7 @@ fun TasksPane(
                         color = MaterialTheme.colorScheme.onSurface,
                     ),
                     cursorBrush = androidx.compose.ui.graphics.SolidColor(Candy.main(DomainKind.TASK)),
-                    modifier = Modifier.weight(1f).height(36.dp).onPreviewKeyEvent { ev ->
+                    modifier = Modifier.weight(1f).widthIn(min = 160.dp).height(36.dp).onPreviewKeyEvent { ev ->
                         if (ev.shouldCommitOnEnter(quickText.composition)) {
                             submitQuickTask()
                             true
@@ -481,21 +558,54 @@ fun TasksPane(
                         }
                     },
                 )
-                listOf(0 to "今天", 1 to "明天", 2 to "选日期…").forEach { (mode, label) ->
-                    QuickDatePill(
-                        label = label,
-                        selected = quickDayMode == mode,
-                        dark = dark,
-                        onClick = {
-                            if (mode == 2) {
-                                val draft = extractQuickAddDraft(quickText.text, System.currentTimeMillis(), desktopZone)
-                                openQuickDateEditor(draft)
-                            } else {
-                                quickDayMode = mode
+                if (compactBar) {
+                    var quickDateMenuOpen by remember { mutableStateOf(false) }
+                    Box {
+                        QuickDatePill(
+                            label = when (quickDayMode) {
+                                1 -> "明天"
+                                2 -> "选日期…"
+                                else -> "今天"
+                            },
+                            selected = true,
+                            dark = dark,
+                            onClick = { quickDateMenuOpen = true },
+                        )
+                        DropdownMenu(expanded = quickDateMenuOpen, onDismissRequest = { quickDateMenuOpen = false }) {
+                            listOf(0 to "今天", 1 to "明天", 2 to "选日期…").forEach { (mode, label) ->
+                                DropdownMenuItem(
+                                    text = { Text(label, maxLines = 1, softWrap = false) },
+                                    onClick = {
+                                        quickDateMenuOpen = false
+                                        if (mode == 2) {
+                                            val draft = extractQuickAddDraft(quickText.text, System.currentTimeMillis(), desktopZone)
+                                            openQuickDateEditor(draft)
+                                        } else {
+                                            quickDayMode = mode
+                                        }
+                                    },
+                                )
                             }
-                        },
-                    )
+                        }
+                    }
                     Spacer(Modifier.width(4.dp))
+                } else {
+                    listOf(0 to "今天", 1 to "明天", 2 to "选日期…").forEach { (mode, label) ->
+                        QuickDatePill(
+                            label = label,
+                            selected = quickDayMode == mode,
+                            dark = dark,
+                            onClick = {
+                                if (mode == 2) {
+                                    val draft = extractQuickAddDraft(quickText.text, System.currentTimeMillis(), desktopZone)
+                                    openQuickDateEditor(draft)
+                                } else {
+                                    quickDayMode = mode
+                                }
+                            },
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    }
                 }
                 Box(
                     Modifier.size(32.dp).clip(CircleShape).background(Candy.main(DomainKind.TASK))
@@ -740,6 +850,7 @@ fun TasksPane(
                 DesktopVerticalScrollbar(listState)
             }
             }
+            }
         }
     }
 
@@ -911,13 +1022,17 @@ private fun TaskRow(
                 }
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(
-                        t.title,
-                        fontSize = 14.5.sp,
-                        lineHeight = 21.sp,
-                        textDecoration = if (done) TextDecoration.LineThrough else null,
-                        color = if (done) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
-                    )
+                    DesktopTooltip(t.title) {
+                        Text(
+                            t.title,
+                            fontSize = 14.5.sp,
+                            lineHeight = 21.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            textDecoration = if (done) TextDecoration.LineThrough else null,
+                            color = if (done) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
                     if (t.note.isNotBlank()) {
                         Text(
                             t.note.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty(),

@@ -129,61 +129,86 @@ fun CalendarPane(dark: Boolean, version: Long, onEdit: (Long, Long?) -> Unit) {
     }
 
     Column(Modifier.fillMaxSize().padding(20.dp)) {
-        // 顶部控制栏
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Text("日历", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.width(16.dp))
-            SingleChoiceSegmentedButtonRow(Modifier.width(168.dp)) {
-                listOf("月", "周", "日").forEachIndexed { idx, label ->
-                    SegmentedButton(
-                        selected = mode == idx,
-                        onClick = { mode = idx },
-                        icon = {},
-                        shape = SegmentedButtonDefaults.itemShape(idx, 3),
-                    ) { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
+        // 顶部控制栏：窄宽下将拖拽提示折叠到模式按钮 tooltip，主操作按钮永不裁切
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val compactHeader = maxWidth < 680.dp
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text("日历", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                Spacer(Modifier.width(if (compactHeader) 8.dp else 16.dp))
+                if (compactHeader && mode != 0) {
+                    DesktopTooltip("拖拽卡片移动时间 · 拖拽底边调时长（15分钟对齐）") {
+                        SingleChoiceSegmentedButtonRow(Modifier.width(132.dp)) {
+                            listOf("月", "周", "日").forEachIndexed { idx, label ->
+                                SegmentedButton(
+                                    selected = mode == idx,
+                                    onClick = { mode = idx },
+                                    icon = {},
+                                    shape = SegmentedButtonDefaults.itemShape(idx, 3),
+                                ) { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                            }
+                        }
+                    }
+                } else {
+                    SingleChoiceSegmentedButtonRow(Modifier.width(if (compactHeader) 132.dp else 168.dp)) {
+                        listOf("月", "周", "日").forEachIndexed { idx, label ->
+                            SegmentedButton(
+                                selected = mode == idx,
+                                onClick = { mode = idx },
+                                icon = {},
+                                shape = SegmentedButtonDefaults.itemShape(idx, 3),
+                            ) { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                        }
+                    }
                 }
-            }
-            if (mode != 0) {
-                Spacer(Modifier.width(12.dp))
+                if (mode != 0 && !compactHeader) {
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        "拖拽卡片移动时间 · 拖拽底边调时长（15分钟对齐）",
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.outline,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = {
+                    selected = when (mode) {
+                        0 -> selected.minus(DatePeriod(months = 1))
+                        1 -> selected.minus(DatePeriod(days = 7))
+                        else -> selected.minus(DatePeriod(days = 1))
+                    }
+                }) { Text("‹", fontSize = 15.sp, maxLines = 1, softWrap = false) }
+                val rangeTitle = when (mode) {
+                    0 -> "${selected.year} 年 ${selected.month.number} 月"
+                    1 -> {
+                        val end = weekStart.plus(DatePeriod(days = 6))
+                        "${weekStart.month.number}/${weekStart.day} – ${end.month.number}/${end.day}"
+                    }
+                    else -> "${selected.year} 年 ${selected.month.number} 月 ${selected.day} 日"
+                }
                 Text(
-                    "拖拽卡片移动时间 · 拖拽底边调时长（15分钟对齐）",
-                    fontSize = 11.5.sp,
-                    color = MaterialTheme.colorScheme.outline,
+                    rangeTitle,
+                    fontSize = if (compactHeader) 13.5.sp else 15.sp,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    softWrap = false,
                 )
-            }
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = {
-                selected = when (mode) {
-                    0 -> selected.minus(DatePeriod(months = 1))
-                    1 -> selected.minus(DatePeriod(days = 7))
-                    else -> selected.minus(DatePeriod(days = 1))
+                TextButton(onClick = {
+                    selected = when (mode) {
+                        0 -> selected.plus(DatePeriod(months = 1))
+                        1 -> selected.plus(DatePeriod(days = 7))
+                        else -> selected.plus(DatePeriod(days = 1))
+                    }
+                }) { Text("›", fontSize = 15.sp, maxLines = 1, softWrap = false) }
+                TextButton(onClick = { selected = today }) { Text("今天", maxLines = 1, softWrap = false) }
+                TextButton(onClick = {
+                    onEdit(-1L, TaskTime.defaultDateDueMillis(selected, desktopZone))
+                }) {
+                    Icon(Icons.Filled.Add, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("新建", maxLines = 1, softWrap = false)
                 }
-            }) { Text("‹") }
-            val rangeTitle = when (mode) {
-                0 -> "${selected.year} 年 ${selected.month.number} 月"
-                1 -> {
-                    val end = weekStart.plus(DatePeriod(days = 6))
-                    "${weekStart.month.number}/${weekStart.day} – ${end.month.number}/${end.day}"
-                }
-                else -> "${selected.year} 年 ${selected.month.number} 月 ${selected.day} 日"
-            }
-            Text(rangeTitle, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-            TextButton(onClick = {
-                selected = when (mode) {
-                    0 -> selected.plus(DatePeriod(months = 1))
-                    1 -> selected.plus(DatePeriod(days = 7))
-                    else -> selected.plus(DatePeriod(days = 1))
-                }
-            }) { Text("›") }
-            TextButton(onClick = { selected = today }) { Text("今天", maxLines = 1, softWrap = false) }
-            TextButton(onClick = {
-                onEdit(-1L, TaskTime.defaultDateDueMillis(selected, desktopZone))
-            }) {
-                Icon(Icons.Filled.Add, null, Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("新建", maxLines = 1, softWrap = false)
             }
         }
         Spacer(Modifier.height(12.dp))

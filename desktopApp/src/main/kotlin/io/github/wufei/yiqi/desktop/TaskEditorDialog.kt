@@ -90,6 +90,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -177,6 +178,9 @@ fun EditorDialog(
     sourceIdeaId: Long? = null,
     allowDropAttachments: Boolean = true,
     drawer: Boolean = false,
+    drawerWidth: Dp = 420.dp,
+    drawerOverlay: Boolean = false,
+    dismissSignal: Int = 0,
     onDirtyChange: (Boolean) -> Unit = {},
     onSaved: (() -> Unit)? = null,
     onCancel: (() -> Unit)? = null,
@@ -350,13 +354,23 @@ fun EditorDialog(
         }
     }
 
+    // 覆盖式抽屉点击遮罩：走同一关闭/草稿保护确认路径
+    var handledDismissSignal by remember { mutableIntStateOf(dismissSignal) }
+    LaunchedEffect(dismissSignal) {
+        if (dismissSignal != handledDismissSignal) {
+            handledDismissSignal = dismissSignal
+            if (dismissSignal > 0) requestClose()
+        }
+    }
+
     @Composable
-    fun Panel(surfaceModifier: Modifier, columnModifier: Modifier) {
+    fun Panel(surfaceModifier: Modifier, columnModifier: Modifier, shadowElevation: Dp = 0.dp) {
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
             border = Pal.softCardBorder(MaterialTheme.colorScheme),
             tonalElevation = 6.dp,
+            shadowElevation = shadowElevation,
             modifier = surfaceModifier.onPreviewKeyEvent { ev ->
                 if (ev.type == KeyEventType.KeyDown) {
                     when {
@@ -753,18 +767,24 @@ fun EditorDialog(
     }
 
     if (drawer) {
-        Panel(
-            surfaceModifier = Modifier.fillMaxHeight().width(480.dp).padding(vertical = 10.dp),
-            columnModifier = Modifier.fillMaxSize().padding(22.dp),
-        )
+        Box(
+            modifier = Modifier.fillMaxHeight().fillMaxWidth(),
+            contentAlignment = Alignment.CenterEnd,
+        ) {
+            Panel(
+                surfaceModifier = Modifier.fillMaxHeight().width(drawerWidth).padding(vertical = 10.dp),
+                columnModifier = Modifier.fillMaxSize().padding(22.dp),
+                shadowElevation = if (drawerOverlay) 16.dp else 6.dp,
+            )
+        }
     } else {
         Dialog(
             onDismissRequest = requestClose,
             properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
             Panel(
-                surfaceModifier = Modifier,
-                columnModifier = Modifier.width(520.dp).heightIn(max = 760.dp).padding(22.dp),
+                surfaceModifier = Modifier.padding(horizontal = 12.dp),
+                columnModifier = Modifier.widthIn(max = 520.dp).fillMaxWidth().heightIn(max = 760.dp).padding(22.dp),
             )
         }
     }

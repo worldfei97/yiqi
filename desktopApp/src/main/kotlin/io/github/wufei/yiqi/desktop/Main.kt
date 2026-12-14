@@ -20,6 +20,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -144,6 +145,57 @@ fun dateHead(millis: Long): String {
         0 -> "星期一"; 1 -> "星期二"; 2 -> "星期三"; 3 -> "星期四"; 4 -> "星期五"; 5 -> "星期六"; else -> "星期日"
     }
     return "${d.month.number}月${d.day}日 $week"
+}
+
+/** 窗口自适应外壳布局：窄窗自动紧凑侧栏，中栏剩余不足 540dp 时详情抽屉改为覆盖式。 */
+data class AdaptiveShellLayout(
+    val sidebarCompact: Boolean,
+    val sidebarWidthDp: Int,
+    val drawerOverlay: Boolean,
+    val drawerWidthDp: Int,
+    val contentWidthDp: Int,
+)
+
+fun computeAdaptiveShellLayout(
+    windowWidthDp: Float,
+    userCollapsedSidebar: Boolean,
+    drawerOpen: Boolean,
+): AdaptiveShellLayout {
+    val sidebarCompact = windowWidthDp < 1080f
+    val sidebarWidthDp = if (sidebarCompact || userCollapsedSidebar) 64 else 232
+    val contentWidth = (windowWidthDp - sidebarWidthDp).toInt().coerceAtLeast(0)
+    if (!drawerOpen) {
+        return AdaptiveShellLayout(
+            sidebarCompact = sidebarCompact,
+            sidebarWidthDp = sidebarWidthDp,
+            drawerOverlay = false,
+            drawerWidthDp = 0,
+            contentWidthDp = contentWidth,
+        )
+    }
+    // 中屏（< 1440）抽屉用 380dp，宽屏用理想 420dp；停靠后中栏至少保留 540dp，
+    // 且 1280 以下窗口（840/960/1024/1200）统一使用覆盖式抽屉
+    val candidateDrawerWidth = if (windowWidthDp < 1440f) 380 else 420
+    val dockedContent = windowWidthDp - sidebarWidthDp - candidateDrawerWidth
+    // 窗口外框包含约 16dp 边框，1280 物理窗口的 Compose 可用宽约 1264dp，故以 1260dp 作为并排下限
+    val canDockSideBySide = dockedContent >= 540f && windowWidthDp >= 1260f
+    if (!canDockSideBySide) {
+        val overlayWidth = minOf(440, (windowWidthDp - 48f).toInt().coerceAtLeast(320))
+        return AdaptiveShellLayout(
+            sidebarCompact = sidebarCompact,
+            sidebarWidthDp = sidebarWidthDp,
+            drawerOverlay = true,
+            drawerWidthDp = overlayWidth,
+            contentWidthDp = contentWidth,
+        )
+    }
+    return AdaptiveShellLayout(
+        sidebarCompact = sidebarCompact,
+        sidebarWidthDp = sidebarWidthDp,
+        drawerOverlay = false,
+        drawerWidthDp = candidateDrawerWidth,
+        contentWidthDp = dockedContent.toInt(),
+    )
 }
 
 internal fun bringToFront(w: AwtWindow) {
@@ -604,6 +656,15 @@ fun MainRoot(
     }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val drawerOpen = (editing != null && editing!! > 0) || habitDetail != null
+            val shellLayout = computeAdaptiveShellLayout(
+                windowWidthDp = maxWidth.value,
+                userCollapsedSidebar = sidebarCollapsed,
+                drawerOpen = drawerOpen,
+            )
+            var drawerDismissSignal by remember { mutableIntStateOf(0) }
+            Box(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxSize()) {
             Sidebar(
                 dark = dark,
@@ -611,7 +672,7 @@ fun MainRoot(
                 listKey = listKey,
                 habitsFilter = habitsFilter,
                 version = version,
-                collapsed = sidebarCollapsed,
+                collapsed = sidebarCollapsed || shellLayout.sidebarCompact,
                 onToggleCollapsed = {
                     val next = !sidebarCollapsed
                     sidebarCollapsed = next
@@ -645,7 +706,10 @@ fun MainRoot(
                 onSettings = { guardedNavigate { pane = "settings" } },
             )
             Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)))
-            Box(Modifier.weight(1f).fillMaxHeight()) {
+            Box(
+                Modifier.weight(1f).fillMaxHeight()
+                    .padding(end = if (drawerOpen && !shellLayout.drawerOverlay) shellLayout.drawerWidthDp.dp else 0.dp),
+            ) {
                 when (pane) {
                     "ideas" -> IdeasPane(
                         dark = dark,
@@ -758,7 +822,27 @@ fun MainRoot(
                 }
             }
 
-            // 待办编辑与习惯详情以右栏抽屉呈现，列表保持可见；新建待办仍走对话框
+        }
+
+            // 覆盖式详情抽屉：底层主列表保持完整宽度，上层叠加半透明 scrim 遮罩 + 右对齐抽屉面板
+            if (drawerOpen && shellLayout.drawerOverlay) {
+                Box(
+                    Modifier.fillMaxSize()
+                        .background(Color.Black.copy(alpha = if (dark) 0.5f else 0.32f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) {
+                            if (editing != null && editing!! > 0) {
+                                drawerDismissSignal += 1
+                            } else if (habitDetail != null) {
+                                habitDetail = null
+                            }
+                        },
+                )
+            }
+
+            // 待办编辑与习惯详情以右栏抽屉呈现（窄窗自动改为覆盖式），列表保持完整宽度；新建待办仍走对话框
             if (editing != null) {
                 val sourceIdea = convertingIdea
                 val ideaTitle = sourceIdea?.content?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()?.trimStart('#')?.trim()
@@ -773,6 +857,9 @@ fun MainRoot(
                     sourceIdeaId = sourceIdea?._id,
                     allowDropAttachments = conversionAllowDrop,
                     drawer = editing!! > 0,
+                    drawerWidth = shellLayout.drawerWidthDp.takeIf { it > 0 }?.dp ?: 420.dp,
+                    drawerOverlay = shellLayout.drawerOverlay,
+                    dismissSignal = drawerDismissSignal,
                     onDirtyChange = { taskDrawerDirty = it },
                     onSaved = editorOnSaved,
                     onCancel = editorOnCancel,
@@ -801,7 +888,10 @@ fun MainRoot(
                     },
                     onClose = { habitDetail = null },
                     drawer = true,
+                    drawerWidth = shellLayout.drawerWidthDp.takeIf { it > 0 }?.dp ?: 420.dp,
+                    drawerOverlay = shellLayout.drawerOverlay,
                 )
+            }
             }
         }
     }

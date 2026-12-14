@@ -811,7 +811,9 @@ fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
     var confirmEmpty by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
     var pendingProjectRestore by remember { mutableStateOf<DeletedProjectCandidate?>(null) }
-    LaunchedEffect(confirmEmpty) { onModalStateChange(confirmEmpty) }
+    LaunchedEffect(confirmEmpty, pendingProjectRestore) {
+        onModalStateChange(confirmEmpty || pendingProjectRestore != null)
+    }
     DisposableEffect(Unit) { onDispose { onModalStateChange(false) } }
     val listState = rememberLazyListState()
     val totalCount = deletedIdeas.size + deletedTasks.size + deletedProjects.size + deletedHabits.size + deletedNotes.size
