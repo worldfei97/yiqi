@@ -870,7 +870,10 @@ internal fun NoteEditorPanel(
                                     color = Pal.projectTextTint(Color(p.color.toInt()), darkSurface),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 140.dp).clickable { onOpenProject(p._id) },
+                                    modifier = Modifier.widthIn(max = 140.dp).clickable {
+                                        if (hasChanges && canSave) commitSave(closeAfter = false)
+                                        onOpenProject(p._id)
+                                    },
                                 )
                                 Box(
                                     Modifier.size(18.dp).clip(androidx.compose.foundation.shape.CircleShape).clickable {

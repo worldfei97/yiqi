@@ -515,7 +515,7 @@ fun ProjectsPane(
             val linkedNotes = remember(version, proj._id, selectedSummary) {
                 ProjectActions.selectLinkedNotesForProject(db, proj._id)
             }
-            var linkedNotesExpanded by remember(proj._id) { mutableStateOf(true) }
+            var linkedNotesExpanded by remember(proj._id) { mutableStateOf(false) }
             BoxWithConstraints(
                 Modifier.widthIn(max = if (viewMode == ProjectViewMode.LIST) 1180.dp else 1560.dp)
                     .fillMaxSize().padding(horizontal = 24.dp, vertical = 18.dp),
@@ -719,7 +719,7 @@ fun ProjectsPane(
                                 ) {
                                     Icon(Icons.Filled.Add, null, Modifier.size(17.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("+ 新建待办", maxLines = 1, softWrap = false)
+                                    Text("新建待办", maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -775,11 +775,34 @@ fun ProjectsPane(
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     modifier = Modifier.weight(1f).clickable { linkedNotesExpanded = !linkedNotesExpanded },
                                 ) {
                                     Text(if (linkedNotesExpanded) "▾" else "▸", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
-                                    Spacer(Modifier.width(5.dp))
-                                    Text("关联记事 (${linkedNotes.size})", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("关联记事 (${linkedNotes.size})", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, softWrap = false)
+                                    if (!linkedNotesExpanded && linkedNotes.isNotEmpty()) {
+                                        linkedNotes.take(2).forEach { note ->
+                                            Box(
+                                                Modifier.clip(RoundedCornerShape(Pal.radiusCapsule))
+                                                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), RoundedCornerShape(Pal.radiusCapsule))
+                                                    .clickable { onOpenNote(note._id) }
+                                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                                            ) {
+                                                Text(
+                                                    note.title.ifBlank { "无标题记事" },
+                                                    fontSize = 12.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.widthIn(max = 120.dp),
+                                                )
+                                            }
+                                        }
+                                        if (linkedNotes.size > 2) {
+                                            Text("+${linkedNotes.size - 2}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1, softWrap = false)
+                                        }
+                                    }
                                 }
                                 TextButton(
                                     onClick = { linkNoteDialogProjectId = proj._id },

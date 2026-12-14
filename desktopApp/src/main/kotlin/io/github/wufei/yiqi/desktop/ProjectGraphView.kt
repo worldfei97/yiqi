@@ -711,7 +711,7 @@ fun ProjectGraphCanvas(
             val cwPx = with(density) { layout.canvasWidth.dp.toPx() }
             val chPx = with(density) { layout.canvasHeight.dp.toPx() }
 
-            fun fitToView() {
+            fun fitReadable() {
                 if (cwPx <= 0f || chPx <= 0f) {
                     scale = 1f
                     panX = 0f
@@ -726,8 +726,22 @@ fun ProjectGraphCanvas(
                 panY = (viewH - chPx * fit) / 2f
             }
 
+            fun fitEntireGraph() {
+                if (cwPx <= 0f || chPx <= 0f) {
+                    scale = 1f
+                    panX = 0f
+                    panY = 0f
+                    return
+                }
+                val rawFit = minOf((viewW - 48f) / cwPx, (viewH - 48f) / chPx)
+                val fit = rawFit.coerceIn(0.45f, 1.08f)
+                scale = fit
+                panX = (viewW - cwPx * fit) / 2f
+                panY = (viewH - chPx * fit) / 2f
+            }
+
             LaunchedEffect(focusedTaskId, items.isEmpty()) {
-                fitToView()
+                fitReadable()
             }
 
             Box(
@@ -966,9 +980,9 @@ fun ProjectGraphCanvas(
                             },
                         ) { Text("聚焦选中", fontSize = 12.sp, maxLines = 1, softWrap = false) }
                         TextButton(onClick = { scale = (scale - 0.12f).coerceIn(0.45f, 1.45f) }) { Text("−", fontSize = 14.sp) }
-                        TextButton(onClick = { fitToView() }) { Text("${(scale * 100).roundToInt()}%", fontSize = 12.sp) }
+                        TextButton(onClick = { scale = 1f }) { Text("${(scale * 100).roundToInt()}%", fontSize = 12.sp) }
                         TextButton(onClick = { scale = (scale + 0.12f).coerceIn(0.45f, 1.45f) }) { Text("+", fontSize = 14.sp) }
-                        TextButton(onClick = { fitToView() }) { Text("适应全图", fontSize = 12.sp) }
+                        TextButton(onClick = { fitEntireGraph() }) { Text("适应全图", fontSize = 12.sp) }
                         TextButton(onClick = onExpandAll) { Text("全部展开", fontSize = 12.sp) }
                         TextButton(onClick = onCollapseAll) { Text("全部折叠", fontSize = 12.sp) }
                     }
@@ -1434,7 +1448,7 @@ fun ProjectHierarchyGraphCanvas(
             val cwPx = with(density) { layout.canvasWidth.dp.toPx() }
             val chPx = with(density) { layout.canvasHeight.dp.toPx() }
 
-            fun fitToView() {
+            fun fitReadable() {
                 if (cwPx <= 0f || chPx <= 0f) {
                     scale = 1f; panX = 0f; panY = 0f; return
                 }
@@ -1445,7 +1459,17 @@ fun ProjectHierarchyGraphCanvas(
                 panX = if (scaledW > viewW - 48f) 24f else (viewW - scaledW) / 2f
                 panY = (viewH - chPx * fit) / 2f
             }
-            LaunchedEffect(focusedProjectId, projects.isEmpty()) { fitToView() }
+            fun fitEntireGraph() {
+                if (cwPx <= 0f || chPx <= 0f) {
+                    scale = 1f; panX = 0f; panY = 0f; return
+                }
+                val rawFit = minOf((viewW - 48f) / cwPx, (viewH - 48f) / chPx)
+                val fit = rawFit.coerceIn(0.45f, 1.08f)
+                scale = fit
+                panX = (viewW - cwPx * fit) / 2f
+                panY = (viewH - chPx * fit) / 2f
+            }
+            LaunchedEffect(focusedProjectId, projects.isEmpty()) { fitReadable() }
 
             Box(
                 Modifier.fillMaxSize()
@@ -1704,9 +1728,9 @@ fun ProjectHierarchyGraphCanvas(
                             },
                         ) { Text("聚焦选中", fontSize = 12.sp, maxLines = 1, softWrap = false) }
                         TextButton(onClick = { scale = (scale - 0.12f).coerceIn(0.45f, 1.45f) }) { Text("−", fontSize = 14.sp) }
-                        TextButton(onClick = { fitToView() }) { Text("${(scale * 100).roundToInt()}%", fontSize = 12.sp) }
+                        TextButton(onClick = { scale = 1f }) { Text("${(scale * 100).roundToInt()}%", fontSize = 12.sp) }
                         TextButton(onClick = { scale = (scale + 0.12f).coerceIn(0.45f, 1.45f) }) { Text("+", fontSize = 14.sp) }
-                        TextButton(onClick = { fitToView() }) { Text("适应全图", fontSize = 12.sp) }
+                        TextButton(onClick = { fitEntireGraph() }) { Text("适应全图", fontSize = 12.sp) }
                         TextButton(onClick = onExpandAll) { Text("全部展开", fontSize = 12.sp) }
                         TextButton(onClick = onCollapseAll) { Text("全部折叠", fontSize = 12.sp) }
                     }

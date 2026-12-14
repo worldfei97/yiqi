@@ -73,11 +73,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
@@ -94,7 +90,6 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.wufei.yiqi.core.ProjectActions
 import io.github.wufei.yiqi.core.ProjectMath
 import io.github.wufei.yiqi.core.TaskActions
 import io.github.wufei.yiqi.core.TaskTime
@@ -291,6 +286,20 @@ fun ProjectKanbanBoard(
         dragTarget = null
     }
 
+    fun moveTaskToStatus(task: Tasks, targetStatus: Long) {
+        val currentStatus = ProjectMath.TaskExecStatus.normalize(task.exec_status, task.done)
+        if (currentStatus == targetStatus) return
+        val orderedColumnIds = computeKanbanColumnOrder(
+            projectSummary.tasksInExecStatus(targetStatus),
+            task._id,
+            null,
+        )
+        val ok = onMoveTask(task._id, targetStatus, orderedColumnIds)
+        if (ok) {
+            dropFeedback = "已移动到「${KanbanStatus.label(targetStatus)}」"
+        }
+    }
+
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(DesignTokens.panel),
@@ -410,6 +419,7 @@ fun ProjectKanbanBoard(
                                     onSetFollowUpDate = onSetFollowUpDate,
                                     onOpenFollowUpDialog = { followUpTask = it },
                                     onOpenRescheduleDialog = { reschedulePickFor = it },
+                                    onMoveToStatus = ::moveTaskToStatus,
                                     onMoveUp = { onMoveInColumn(it, true) },
                                     onMoveDown = { onMoveInColumn(it, false) },
                                     onDeleteTask = onDeleteTask,
@@ -439,6 +449,7 @@ fun ProjectKanbanBoard(
                             onSetFollowUpDate = onSetFollowUpDate,
                             onOpenFollowUpDialog = { followUpTask = it },
                             onOpenRescheduleDialog = { reschedulePickFor = it },
+                            onMoveToStatus = ::moveTaskToStatus,
                             onMoveUp = { onMoveInColumn(it, true) },
                             onMoveDown = { onMoveInColumn(it, false) },
                             onDeleteTask = onDeleteTask,
@@ -492,6 +503,7 @@ fun ProjectKanbanBoard(
     followUpTask?.let { task ->
         FollowUpDateDialog(
             task = task,
+            dark = dark,
             onDismiss = { followUpTask = null },
             onPickQuick = { date ->
                 onSetFollowUpDate(task, followUpMillisAt(date))
@@ -544,6 +556,7 @@ fun ProjectKanbanBoard(
 @Composable
 private fun FollowUpDateDialog(
     task: Tasks,
+    dark: Boolean,
     onDismiss: () -> Unit,
     onPickQuick: (LocalDate) -> Unit,
     onClear: () -> Unit,
@@ -568,7 +581,7 @@ private fun FollowUpDateDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TextButton(onClick = onCustom) { Text("自定义日期…", fontSize = 12.sp) }
                     if (task.follow_up_date != null) {
-                        TextButton(onClick = onClear) { Text("清除跟进日期", fontSize = 12.sp, color = Pal.dangerColor(false)) }
+                        TextButton(onClick = onClear) { Text("清除跟进日期", fontSize = 12.sp, color = Pal.dangerColor(dark)) }
                     }
                 }
             }
@@ -592,6 +605,7 @@ private fun KanbanColumn(
     onSetFollowUpDate: (Tasks, Long?) -> Unit,
     onOpenFollowUpDialog: (Tasks) -> Unit,
     onOpenRescheduleDialog: (Tasks) -> Unit,
+    onMoveToStatus: (Tasks, Long) -> Unit,
     onMoveUp: (Tasks) -> Unit,
     onMoveDown: (Tasks) -> Unit,
     onDeleteTask: (Tasks) -> Unit,
@@ -662,7 +676,7 @@ private fun KanbanColumn(
                         textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurface),
                         cursorBrush = SolidColor(accent),
                         modifier = Modifier.weight(1f).height(26.dp).onPreviewKeyEvent { ev ->
-                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
+                            if (ev.shouldCommitOnEnter(quickText.composition)) {
                                 val clean = quickText.text.trim()
                                 if (clean.isNotEmpty() && quickThrottle.tryAcquire(clean, System.currentTimeMillis())) {
                                     onCreateTask(status, clean)
@@ -719,6 +733,7 @@ private fun KanbanColumn(
                                 onSetFollowUpDate = { date -> onSetFollowUpDate(t, date) },
                                 onOpenFollowUpDialog = { onOpenFollowUpDialog(t) },
                                 onOpenRescheduleDialog = { onOpenRescheduleDialog(t) },
+                                onMoveToStatus = { target -> onMoveToStatus(t, target) },
                                 onMoveUp = { onMoveUp(t) },
                                 onMoveDown = { onMoveDown(t) },
                                 onDelete = { onDeleteTask(t) },
@@ -752,6 +767,7 @@ private fun KanbanCard(
     onSetFollowUpDate: (Long?) -> Unit,
     onOpenFollowUpDialog: () -> Unit,
     onOpenRescheduleDialog: () -> Unit,
+    onMoveToStatus: (Long) -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onDelete: () -> Unit,
@@ -853,16 +869,7 @@ private fun KanbanCard(
                                 if (target != current) {
                                     DesktopMenuItem("移至「${KanbanStatus.label(target)}」", Icons.Filled.Check) {
                                         menuOpen = false
-                                        val nowMs = System.currentTimeMillis()
-                                        val ok = ProjectActions.moveTaskInKanban(
-                                            db = DesktopApp.db,
-                                            projectId = t.project_id ?: 0L,
-                                            taskId = t._id,
-                                            targetExecStatus = target,
-                                            orderedTargetColumnTaskIds = listOf(t._id),
-                                            nowMillis = nowMs,
-                                        )
-                                        if (ok) DesktopApp.bump()
+                                        onMoveToStatus(target)
                                     }
                                 }
                             }
@@ -1167,7 +1174,7 @@ private fun PriorityColumn(
                     textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurface),
                     cursorBrush = SolidColor(accent),
                     modifier = Modifier.weight(1f).height(26.dp).onPreviewKeyEvent { ev ->
-                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
+                        if (ev.shouldCommitOnEnter(quickText.composition)) {
                             val clean = quickText.text.trim()
                             if (clean.isNotEmpty() && quickThrottle.tryAcquire(clean, System.currentTimeMillis())) {
                                 onQuickAdd(priority, clean)
@@ -1549,14 +1556,14 @@ fun ProjectCalendarView(
                                         dayItems.take(2).forEach { ms ->
                                             Text(
                                                 ms.task.title,
-                                                fontSize = 11.5.sp,
+                                                fontSize = 12.sp,
                                                 color = if (ms.task.done != 0L) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.primary,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
                                         if (dayItems.size > 2) {
-                                            Text("+${dayItems.size - 2}", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                                            Text("+${dayItems.size - 2}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                                         }
                                     }
                                 }
