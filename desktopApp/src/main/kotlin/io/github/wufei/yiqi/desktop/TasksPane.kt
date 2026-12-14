@@ -558,7 +558,7 @@ fun TasksPane(
                 .fillMaxSize()
                 .padding(horizontal = 24.dp, vertical = 20.dp),
         ) {
-            val compactBar = maxWidth < 720.dp
+            val compactBar = maxWidth < if (listKey == "plan") 900.dp else 800.dp
             var compactSearchExpanded by remember { mutableStateOf(false) }
             LaunchedEffect(compactBar, searchQuery) {
                 if (compactBar && searchQuery.isNotBlank()) compactSearchExpanded = true

@@ -169,6 +169,13 @@ class Phase3TaskListAndDetailTest {
     }
 
     @Test
+    fun isTaskDoneFlagTreatsNullAndZeroAsNotDone() {
+        assertEquals(false, isTaskDoneFlag(null))
+        assertEquals(false, isTaskDoneFlag(0L))
+        assertEquals(true, isTaskDoneFlag(1L))
+    }
+
+    @Test
     fun weekViewMatchesTaskGrouperAndKeepsFarTasksInPlan() {
         val day = 24 * 60 * 60 * 1000L
         fun at(dayOffset: Int, hour: Int = 9): Long =

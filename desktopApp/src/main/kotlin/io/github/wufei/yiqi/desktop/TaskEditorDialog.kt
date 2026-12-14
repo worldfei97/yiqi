@@ -90,6 +90,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
@@ -133,6 +134,9 @@ internal data class SubDraft(
     val done: Boolean = false,
     val priority: Long = 0L,
 )
+
+/** 统一任务完成态判定：数据库 done 为 null（新建任务）或 0 均视为未完成。 */
+internal fun isTaskDoneFlag(done: Long?): Boolean = (done ?: 0L) != 0L
 
 private fun effectiveParentKey(subs: List<SubDraft>, s: SubDraft, keys: Set<String>): String? =
     s.parentKey?.takeIf { it in keys && it != s.key }
@@ -343,7 +347,7 @@ fun EditorDialog(
 
     var title by remember(existing, prefillTitle) { mutableStateOf(initialTitle) }
     var note by remember(existing, prefillNote) { mutableStateOf(initialNote) }
-    var doneDraft by remember(existing) { mutableStateOf(existing?.done != 0L) }
+    var doneDraft by remember(existing) { mutableStateOf(isTaskDoneFlag(existing?.done)) }
     var subs by remember(existing) { mutableStateOf(initialSubs) }
     var baselineSubs by remember(existing) { mutableStateOf(initialSubs) }
     var newSubText by remember(existing) { mutableStateOf(TextFieldValue("")) }
@@ -351,6 +355,7 @@ fun EditorDialog(
     var childSubText by remember(existing) { mutableStateOf(TextFieldValue("")) }
     var subsCollapsed by remember(existing) { mutableStateOf(false) }
     var editingSubKey by remember(existing) { mutableStateOf<String?>(null) }
+    var editingSubValue by remember(existing) { mutableStateOf(TextFieldValue("")) }
     var subMenuOpenKey by remember(existing) { mutableStateOf<String?>(null) }
     var pendingSubDelete by remember(existing) { mutableStateOf<Pair<SubDraft, Int>?>(null) }
     var confirmDelete by remember(existing) { mutableStateOf(false) }
@@ -393,7 +398,7 @@ fun EditorDialog(
     val relatedNotes = remember(aliveNotes, title, currentProject?.title) {
         matchRelatedNotes(aliveNotes, title, currentProject?.title)
     }
-    val initialDone = existing?.done != 0L
+    val initialDone = isTaskDoneFlag(existing?.done)
 
     val hasChanges = title != initialTitle ||
         note != initialNote ||
@@ -489,11 +494,21 @@ fun EditorDialog(
         subs = subs.map { s -> if (s.key == targetKey) s.copy(priority = priorityValue) else s }
     }
 
+    fun startEditingSub(sub: SubDraft) {
+        editingSubKey = sub.key
+        editingSubValue = TextFieldValue(sub.title, TextRange(sub.title.length))
+    }
+
+    fun stopEditingSub() {
+        editingSubKey = null
+        editingSubValue = TextFieldValue("")
+    }
+
     fun removeDraftSubtree(key: String) {
         val removeKeys = collectDraftSubtreeKeys(subs, key)
         subs = subs.filterNot { it.key in removeKeys }
         if (addingChildParentKey in removeKeys) addingChildParentKey = null
-        if (editingSubKey in removeKeys) editingSubKey = null
+        if (editingSubKey in removeKeys) stopEditingSub()
         if (subMenuOpenKey in removeKeys) subMenuOpenKey = null
     }
 
@@ -519,7 +534,7 @@ fun EditorDialog(
             } else null
             val effectiveEnd = if (effectiveDue == null) null else end?.takeIf { it > effectiveDue }
             val effectiveReminders = if (effectiveDue == null) emptyList() else reminders
-            val wasDone = existing?.done != 0L
+            val wasDone = isTaskDoneFlag(existing?.done)
             saveTask(
                 existing, title.trim(), note.trimEnd(), priority, effectiveDue, effectiveEnd,
                 selectedListId, projectId, effectiveReminders, originalReminders, finalSubs, sourceIdeaId, allowDropAttachments,
@@ -951,9 +966,10 @@ fun EditorDialog(
                                             )
                                             if (editingSubKey == sub.key) {
                                                 OutlinedTextField(
-                                                    value = sub.title,
+                                                    value = editingSubValue,
                                                     onValueChange = { value ->
-                                                        subs = subs.map { if (it.key == sub.key) it.copy(title = value) else it }
+                                                        editingSubValue = value
+                                                        subs = subs.map { if (it.key == sub.key) it.copy(title = value.text) else it }
                                                     },
                                                     singleLine = false,
                                                     minLines = 1,
@@ -966,11 +982,11 @@ fun EditorDialog(
                                                     ),
                                                     modifier = Modifier.weight(1f).padding(horizontal = 4.dp)
                                                         .onPreviewKeyEvent { ev ->
-                                                            if (ev.shouldCommitOnEnter(null)) {
-                                                                editingSubKey = null
+                                                            if (ev.shouldCommitOnEnter(editingSubValue.composition)) {
+                                                                stopEditingSub()
                                                                 true
                                                             } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
-                                                                editingSubKey = null
+                                                                stopEditingSub()
                                                                 true
                                                             } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
                                                                 false
@@ -989,7 +1005,7 @@ fun EditorDialog(
                                                         overflow = TextOverflow.Ellipsis,
                                                         modifier = Modifier.weight(1f).padding(horizontal = 4.dp)
                                                             .clip(RoundedCornerShape(DesignTokens.chip))
-                                                            .clickable { editingSubKey = sub.key },
+                                                            .clickable { startEditingSub(sub) },
                                                     )
                                                 }
                                             }
@@ -1057,7 +1073,7 @@ fun EditorDialog(
                                                     DesktopMenuDivider()
                                                     DesktopMenuItem("添加下级子任务", Icons.Filled.Add) {
                                                         subMenuOpenKey = null
-                                                        editingSubKey = null
+                                                        stopEditingSub()
                                                         addingChildParentKey = sub.key
                                                         childSubText = TextFieldValue("")
                                                     }
