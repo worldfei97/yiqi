@@ -8,6 +8,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -108,12 +109,14 @@ fun SettingsPane(onModalStateChange: (Boolean) -> Unit = {}) {
     var autostartMsg by remember { mutableStateOf("") }
     var capturingHotkey by remember { mutableStateOf(false) }
     var shortcutsExpanded by remember { mutableStateOf(false) }
+    var layoutResetNotice by remember { mutableStateOf(false) }
     val hotkeyFocus = remember { FocusRequester() }
     val hotkeyStatus = DesktopApp.hotkeyStatus.value
     val lastAutoBackup = DesktopApp.lastAutoBackupMs.value
     val canAutostart = remember { DesktopApp.launcherPath() != null }
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
+    val dark = MaterialTheme.colorScheme.background.red < 0.3f
 
     fun performImport(bytes: ByteArray, password: String?) {
         scope.launch(Dispatchers.Swing) {
@@ -172,12 +175,13 @@ fun SettingsPane(onModalStateChange: (Boolean) -> Unit = {}) {
                 SettingsSectionLabel("外观与动效")
                 SettingsGroupCard {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Column(Modifier.weight(1f)) {
-                                Text("外观主题", fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                                Text("跟随系统时会自动响应 Windows 浅色/深色切换", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
-                            }
-                            SingleChoiceSegmentedButtonRow(Modifier.width(240.dp)) {
+                        AdaptiveSettingRow(
+                            title = "外观主题",
+                            description = "跟随系统时会自动响应 Windows 浅色/深色切换",
+                        ) { stacked ->
+                            SingleChoiceSegmentedButtonRow(
+                                if (stacked) Modifier.widthIn(max = 360.dp).fillMaxWidth() else Modifier.width(240.dp),
+                            ) {
                                 listOf("跟随系统", "浅色", "深色").forEachIndexed { idx, label ->
                                     SegmentedButton(
                                         selected = Pal.themeMode == idx,
@@ -188,6 +192,42 @@ fun SettingsPane(onModalStateChange: (Boolean) -> Unit = {}) {
                                         icon = {},
                                         shape = SegmentedButtonDefaults.itemShape(idx, 3),
                                     ) { Text(label, fontSize = 12.sp) }
+                                }
+                            }
+                        }
+                        HorizontalDivider(color = divColor)
+                        AdaptiveSettingRow(
+                            title = "待办列表密度",
+                            description = "舒适：52–60dp 行高，展示完整辅助信息；紧凑：38–44dp 行高，适合大量待办",
+                        ) { stacked ->
+                            SingleChoiceSegmentedButtonRow(
+                                if (stacked) Modifier.widthIn(max = 260.dp).fillMaxWidth() else Modifier.width(190.dp),
+                            ) {
+                                TaskListDensity.entries.forEachIndexed { idx, density ->
+                                    SegmentedButton(
+                                        selected = DesktopApp.taskListDensity.value == density,
+                                        onClick = { DesktopApp.setTaskListDensity(density) },
+                                        icon = {},
+                                        shape = SegmentedButtonDefaults.itemShape(idx, TaskListDensity.entries.size),
+                                    ) { Text(density.label, fontSize = 12.sp) }
+                                }
+                            }
+                        }
+                        HorizontalDivider(color = divColor)
+                        AdaptiveSettingRow(
+                            title = "桌面布局",
+                            description = "左/右栏拖动宽度会记忆；点击可恢复系统默认比例",
+                        ) { stacked ->
+                            Column(
+                                horizontalAlignment = if (stacked) Alignment.Start else Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                OutlinedButton(onClick = {
+                                    DesktopApp.resetLayoutDefaults()
+                                    layoutResetNotice = true
+                                }) { Text("恢复默认布局", fontSize = 12.5.sp) }
+                                if (layoutResetNotice) {
+                                    Text("已恢复默认布局", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                                 }
                             }
                         }
@@ -206,10 +246,10 @@ fun SettingsPane(onModalStateChange: (Boolean) -> Unit = {}) {
                                                 },
                                             contentAlignment = Alignment.Center,
                                         ) {
-                                            if (idx == Pal.accentIndex) Icon(Icons.Filled.Check, null, Modifier.size(16.dp), tint = Color.White)
+                                            if (idx == Pal.accentIndex) Icon(Icons.Filled.Check, null, Modifier.size(16.dp), tint = Pal.onAccent(c))
                                         }
                                         Spacer(Modifier.height(3.dp))
-                                        Text(Pal.accentNames[idx], fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                                        Text(Pal.accentNames[idx], fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                                     }
                                 }
                             }
@@ -248,12 +288,13 @@ fun SettingsPane(onModalStateChange: (Boolean) -> Unit = {}) {
                         }
                         if (strongReminder) {
                             HorizontalDivider(color = divColor)
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("提示音持续时间", fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                                    Text("强提醒窗未关闭时持续循环提示音的最长时长", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
-                                }
-                                SingleChoiceSegmentedButtonRow(Modifier.width(210.dp)) {
+                            AdaptiveSettingRow(
+                                title = "提示音持续时间",
+                                description = "强提醒窗未关闭时持续循环提示音的最长时长",
+                            ) { stacked ->
+                                SingleChoiceSegmentedButtonRow(
+                                    if (stacked) Modifier.widthIn(max = 300.dp).fillMaxWidth() else Modifier.width(210.dp),
+                                ) {
                                     listOf(30, 60, 120).forEachIndexed { idx, sec ->
                                         SegmentedButton(
                                             selected = alarmDuration == sec,
@@ -303,7 +344,7 @@ fun SettingsPane(onModalStateChange: (Boolean) -> Unit = {}) {
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.outline,
                                 )
-                                if (autostartMsg.isNotBlank()) Text(autostartMsg, fontSize = 11.sp, color = Pal.danger)
+                                if (autostartMsg.isNotBlank()) Text(autostartMsg, fontSize = 12.sp, color = Pal.dangerColor(dark))
                             }
                             Switch(autostart, enabled = canAutostart, onCheckedChange = { on ->
                                 if (DesktopApp.setAutostart(on)) { autostart = on; autostartMsg = "" }
@@ -319,7 +360,7 @@ fun SettingsPane(onModalStateChange: (Boolean) -> Unit = {}) {
                                     Text(
                                         if (hotkeyStatus.registered) "状态：已生效（${hotkeyStatus.spec.label()}）" else "冲突警告：${hotkeyStatus.message}",
                                         fontSize = 12.sp,
-                                        color = if (hotkeyStatus.registered) MaterialTheme.colorScheme.primary else Pal.danger,
+                                        color = if (hotkeyStatus.registered) MaterialTheme.colorScheme.primary else Pal.dangerColor(dark),
                                     )
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -768,6 +809,36 @@ private fun SettingsSectionLabel(text: String) {
     Text(text, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 4.dp, top = 4.dp))
 }
 
+/** 狭宽敏感设置行：宽屏左右排布，窄宽/高缩放时自动换行纵向堆叠，避免挤压文字与分段按钮。 */
+@Composable
+private fun AdaptiveSettingRow(
+    title: String,
+    description: String,
+    trailing: @Composable (stacked: Boolean) -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val stacked = maxWidth < 520.dp
+        if (stacked) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column {
+                    Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text(description, fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                }
+                trailing(true)
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
+                    Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text(description, fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                }
+                Spacer(Modifier.width(8.dp))
+                trailing(false)
+            }
+        }
+    }
+}
+
 @Composable
 private fun SettingsGroupCard(content: @Composable ColumnScope.() -> Unit) {
     Surface(
@@ -818,40 +889,60 @@ fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
     val listState = rememberLazyListState()
     val totalCount = deletedIdeas.size + deletedTasks.size + deletedProjects.size + deletedHabits.size + deletedNotes.size
     val trashBusy = clearing || dissolve?.hasBusy() == true
+    val dark = MaterialTheme.colorScheme.background.red < 0.3f
+    val tabScroll = rememberScrollState()
+    val trashTabs = listOf(
+        "想法 (${deletedIdeas.size})",
+        "待办 (${deletedTasks.size})",
+        "项目 (${deletedProjects.size})",
+        "习惯 (${deletedHabits.size})",
+        "记事 (${deletedNotes.size})",
+    )
+    val clearTrash: () -> Unit = {
+        if (!(clearing || dissolve?.hasBusy() == true)) confirmEmpty = true
+    }
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 960.dp).fillMaxSize().padding(24.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text("回收站", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.weight(1f))
-                if (totalCount > 0) {
-                    TextButton(
-                        enabled = !trashBusy,
-                        onClick = {
-                            if (clearing || dissolve?.hasBusy() == true) return@TextButton
-                            confirmEmpty = true
-                        },
-                    ) {
-                        Text(
-                            if (clearing) "清空中…" else "清空回收站",
-                            color = if (trashBusy) MaterialTheme.colorScheme.outline else Pal.danger,
-                        )
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val stacked = maxWidth < 640.dp
+                if (stacked) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Text("回收站", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Spacer(Modifier.weight(1f))
+                            if (totalCount > 0) {
+                                TextButton(enabled = !trashBusy, onClick = clearTrash) {
+                                    Text(
+                                        if (clearing) "清空中…" else "清空回收站",
+                                        color = if (trashBusy) MaterialTheme.colorScheme.outline else Pal.dangerColor(dark),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth().horizontalScroll(tabScroll)) {
+                            TrashTabSelector(trashTabs, tab) { tab = it }
+                        }
                     }
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-            val tabScroll = rememberScrollState()
-            Row(Modifier.fillMaxWidth().horizontalScroll(tabScroll)) {
-                SingleChoiceSegmentedButtonRow {
-                    listOf(
-                        "想法 (${deletedIdeas.size})",
-                        "待办 (${deletedTasks.size})",
-                        "项目 (${deletedProjects.size})",
-                        "习惯 (${deletedHabits.size})",
-                        "记事 (${deletedNotes.size})",
-                    ).forEachIndexed { idx, label ->
-                        SegmentedButton(tab == idx, { tab = idx }, icon = {}, shape = SegmentedButtonDefaults.itemShape(idx, 5)) {
-                            Text(label, fontSize = 12.sp, maxLines = 1)
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text("回收站", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Spacer(Modifier.width(12.dp))
+                        Row(Modifier.weight(1f).horizontalScroll(tabScroll)) {
+                            TrashTabSelector(trashTabs, tab) { tab = it }
+                        }
+                        if (totalCount > 0) {
+                            Spacer(Modifier.width(8.dp))
+                            TextButton(enabled = !trashBusy, onClick = clearTrash) {
+                                Text(
+                                    if (clearing) "清空中…" else "清空回收站",
+                                    color = if (trashBusy) MaterialTheme.colorScheme.outline else Pal.dangerColor(dark),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                     }
                 }
@@ -1093,7 +1184,7 @@ fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
                             confirmEmpty = false
                         }
                     },
-                ) { Text(if (clearing) "正在清空…" else "清空", color = if (trashBusy) MaterialTheme.colorScheme.outline else Pal.danger) }
+                ) { Text(if (clearing) "正在清空…" else "清空", color = if (trashBusy) MaterialTheme.colorScheme.outline else Pal.dangerColor(dark)) }
             },
             dismissButton = { TextButton(onClick = { confirmEmpty = false }, enabled = !clearing) { Text("取消") } },
         )
@@ -1109,6 +1200,7 @@ private fun TrashRow(
     onPurge: () -> Unit,
 ) {
     val busy = LocalDissolveController.current?.isBusy(dissolveKey) == true
+    val dark = MaterialTheme.colorScheme.background.red < 0.3f
     Surface(
         modifier = Modifier.fillMaxWidth().dissolveTarget(dissolveKey),
         shape = RoundedCornerShape(16.dp),
@@ -1118,10 +1210,30 @@ private fun TrashRow(
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
             Column(Modifier.weight(1f)) {
                 Text(title, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
             }
             TextButton(onClick = onRestore, enabled = !busy) { Text("恢复") }
-            TextButton(onClick = onPurge, enabled = !busy) { Text("彻底删除", color = Pal.danger) }
+            TextButton(onClick = onPurge, enabled = !busy) { Text("彻底删除", color = Pal.dangerColor(dark)) }
+        }
+    }
+}
+
+@Composable
+private fun TrashTabSelector(
+    tabs: List<String>,
+    selected: Int,
+    onSelect: (Int) -> Unit,
+) {
+    SingleChoiceSegmentedButtonRow {
+        tabs.forEachIndexed { idx, label ->
+            SegmentedButton(
+                selected == idx,
+                { onSelect(idx) },
+                icon = {},
+                shape = SegmentedButtonDefaults.itemShape(idx, tabs.size),
+            ) {
+                Text(label, fontSize = 12.sp, maxLines = 1)
+            }
         }
     }
 }

@@ -237,6 +237,12 @@ object DesktopApp {
     /** 最近一次自动备份时间戳（毫秒）。 */
     val lastAutoBackupMs = mutableStateOf(0L)
 
+    /** Phase 3 响应式界面偏好：列表密度与三栏自定义宽度/折叠状态。 */
+    val taskListDensity = mutableStateOf(TaskListDensity.COMFORTABLE)
+    val sidebarWidthOverrideDp = mutableStateOf<Float?>(null)
+    val drawerWidthOverrideDp = mutableStateOf<Float?>(null)
+    val sidebarCollapsedState = mutableStateOf(false)
+
     private val scheduler = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "yiqi-reminders") }
     /** 响铃播放独立线程：音频设备唤醒阻塞时不拖慢提醒巡检。 */
     private val audioAlertExecutor = Executors.newSingleThreadScheduledExecutor { r ->
@@ -375,6 +381,10 @@ object DesktopApp {
         Pal.themeMode = prefThemeMode()
         Pal.accentIndex = prefAccent()
         Pal.dynamicMotion = prefDynamicMotion()
+        taskListDensity.value = prefTaskListDensity()
+        sidebarWidthOverrideDp.value = prefSidebarWidthDp()
+        drawerWidthOverrideDp.value = prefDrawerWidthDp()
+        sidebarCollapsedState.value = prefSidebarCollapsed()
         lastAutoBackupMs.value = prefLastAutoBackupMs()
         systemDark.value = querySystemDark()
         lastRolloverDay = TaskTime.localDateOf(System.currentTimeMillis(), TimeZone.currentSystemDefault())
@@ -437,9 +447,60 @@ object DesktopApp {
     fun prefAutoSyncEnabled(): Boolean = prefs.getProperty("sync_auto_enabled", "true").toBoolean()
 
     fun prefSidebarCollapsed(): Boolean = prefs.getProperty("sidebar_collapsed", "false").toBoolean()
-    fun setSidebarCollapsed(collapsed: Boolean) = setPref("sidebar_collapsed", collapsed.toString())
+    fun setSidebarCollapsed(collapsed: Boolean) {
+        sidebarCollapsedState.value = collapsed
+        setPref("sidebar_collapsed", collapsed.toString())
+    }
     fun prefSidebarSectionCollapsed(section: String): Boolean = prefs.getProperty("sidebar_sec_$section", "false").toBoolean()
     fun setSidebarSectionCollapsed(section: String, collapsed: Boolean) = setPref("sidebar_sec_$section", collapsed.toString())
+
+    fun prefTaskListDensity(): TaskListDensity =
+        TaskListDensity.fromPref(prefs.getProperty("task_list_density"))
+
+    fun setTaskListDensity(density: TaskListDensity) {
+        taskListDensity.value = density
+        setPref("task_list_density", density.prefKey)
+    }
+
+    fun prefSidebarWidthDp(): Float? = prefs.getProperty("sidebar_width_dp")?.toFloatOrNull()
+        ?.takeIf { it.isFinite() && it in DesignTokens.SIDEBAR_MIN_DP..DesignTokens.SIDEBAR_MAX_DP }
+
+    fun setSidebarWidthDp(widthDp: Float?) {
+        if (widthDp == null) {
+            sidebarWidthOverrideDp.value = null
+            clearPref("sidebar_width_dp")
+        } else {
+            val clamped = widthDp.coerceIn(DesignTokens.SIDEBAR_MIN_DP, DesignTokens.SIDEBAR_MAX_DP)
+            sidebarWidthOverrideDp.value = clamped
+            setPref("sidebar_width_dp", clamped.toString())
+        }
+    }
+
+    fun prefDrawerWidthDp(): Float? = prefs.getProperty("drawer_width_dp")?.toFloatOrNull()
+        ?.takeIf { it.isFinite() && it in DesignTokens.DRAWER_MIN_DP..DesignTokens.DRAWER_MAX_DP }
+
+    fun setDrawerWidthDp(widthDp: Float?) {
+        if (widthDp == null) {
+            drawerWidthOverrideDp.value = null
+            clearPref("drawer_width_dp")
+        } else {
+            val clamped = widthDp.coerceIn(DesignTokens.DRAWER_MIN_DP, DesignTokens.DRAWER_MAX_DP)
+            drawerWidthOverrideDp.value = clamped
+            setPref("drawer_width_dp", clamped.toString())
+        }
+    }
+
+    /** 单次清除左右栏宽度覆盖并把侧栏恢复展开，然后统一落盘。 */
+    @Synchronized
+    fun resetLayoutDefaults() {
+        prefs.remove("sidebar_width_dp")
+        prefs.remove("drawer_width_dp")
+        prefs.setProperty("sidebar_collapsed", "false")
+        runCatching { prefsFile().outputStream().use { prefs.store(it, null) } }
+        sidebarWidthOverrideDp.value = null
+        drawerWidthOverrideDp.value = null
+        sidebarCollapsedState.value = false
+    }
 
     fun setAutoSyncEnabled(enabled: Boolean) = setPref("sync_auto_enabled", enabled.toString())
 
@@ -634,6 +695,12 @@ object DesktopApp {
     fun setPref(key: String, value: String) {
         prefs.setProperty(key, value)
         prefsFile().outputStream().use { prefs.store(it, null) }
+    }
+
+    @Synchronized
+    private fun clearPref(key: String) {
+        prefs.remove(key)
+        runCatching { prefsFile().outputStream().use { prefs.store(it, null) } }
     }
 
     fun querySystemDark(): Boolean = runCatching {
