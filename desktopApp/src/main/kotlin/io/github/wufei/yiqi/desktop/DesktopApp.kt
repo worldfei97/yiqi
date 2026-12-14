@@ -182,6 +182,36 @@ internal class ReminderQueue {
     fun pendingCount(): Int = queue.size
 }
 
+enum class ToggleFocusResult { ADDED, REMOVED, LIMIT_REACHED }
+
+/**
+ * Phase 4「今日重点」纯逻辑存储（不触碰任何磁盘/环境）：
+ * - 跨天自动丢弃昨日重点；
+ * - 最多保留 3 项，重复点击即取消；
+ * - 其余非法/重复 ID 一律清洗，序列化为逗号分隔。
+ */
+internal object TodayFocusStore {
+    fun parse(storedDateIso: String?, rawIds: String?, currentDateIso: String): List<Long> {
+        if (storedDateIso != currentDateIso) return emptyList()
+        val raw = rawIds ?: return emptyList()
+        return raw.split(',')
+            .mapNotNull { it.trim().toLongOrNull()?.takeIf { id -> id > 0L } }
+            .distinct()
+            .take(3)
+    }
+
+    fun toggle(currentIds: List<Long>, taskId: Long, maxCount: Int = 3): Pair<List<Long>, ToggleFocusResult> {
+        val clean = currentIds.distinct()
+        return when {
+            taskId in clean -> (clean - taskId) to ToggleFocusResult.REMOVED
+            clean.size >= maxCount -> clean to ToggleFocusResult.LIMIT_REACHED
+            else -> (clean + taskId) to ToggleFocusResult.ADDED
+        }
+    }
+
+    fun serialize(ids: List<Long>): String = ids.distinct().joinToString(",")
+}
+
 /**
  * 桌面端应用单例：库（%APPDATA%/yiqi/tasks.db）、单实例互斥、托盘常驻、
  * ScheduledExecutor 提醒巡检与桌面强提醒弹窗、偏好 Properties、窗口状态记忆、自动滚动备份、可自定义全局热键。
@@ -210,6 +240,71 @@ object DesktopApp {
 
     /** 数据变更版本号：界面读它重组，任何线程 bump。 */
     val dataVersion = mutableStateOf(0L)
+
+    /** Phase 4：今日重点（最多 3 项，按本地自然日自动过期）。 */
+    val todayFocusIds = mutableStateOf<List<Long>>(emptyList())
+    @Volatile private var todayFocusDateIso: String =
+        TaskTime.localDateOf(System.currentTimeMillis(), TimeZone.currentSystemDefault()).toString()
+
+    private fun currentDateIso(nowMillis: Long = System.currentTimeMillis()): String =
+        TaskTime.localDateOf(nowMillis, TimeZone.currentSystemDefault()).toString()
+
+    private fun persistTodayFocusLocked() {
+        runCatching {
+            prefs.setProperty("today_focus_date", todayFocusDateIso)
+            prefs.setProperty("today_focus_ids", TodayFocusStore.serialize(todayFocusIds.value))
+            prefsFile().outputStream().use { prefs.store(it, null) }
+        }
+    }
+
+    /** 跨天检查：若自然日已变化，清空昨日重点并立即刷新界面。 */
+    fun refreshFocusDateIfNeeded(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        val today = currentDateIso(nowMillis)
+        if (today == todayFocusDateIso) return false
+        synchronized(prefs) {
+            todayFocusDateIso = today
+            todayFocusIds.value = emptyList()
+            persistTodayFocusLocked()
+        }
+        return true
+    }
+
+    /** 切换今日重点：自动处理跨天重置、3 项上限与持久化，并 bump 界面。 */
+    fun toggleTodayFocus(taskId: Long): ToggleFocusResult {
+        val now = System.currentTimeMillis()
+        val today = currentDateIso(now)
+        if (today != todayFocusDateIso) {
+            refreshFocusDateIfNeeded(now)
+        }
+        val current = synchronized(prefs) {
+            if (today != todayFocusDateIso) {
+                todayFocusDateIso = today
+                todayFocusIds.value = emptyList()
+            }
+            todayFocusIds.value
+        }
+        val (next, result) = TodayFocusStore.toggle(current, taskId)
+        synchronized(prefs) {
+            todayFocusDateIso = today
+            todayFocusIds.value = next
+            persistTodayFocusLocked()
+        }
+        runCatching { bump() }
+        return result
+    }
+
+    /** 窗口从托盘/最小化恢复或托盘菜单进入今日待办时：校验跨天并刷新所有派生数据。 */
+    fun onWindowRestored() {
+        val now = System.currentTimeMillis()
+        val today = TaskTime.localDateOf(now, TimeZone.currentSystemDefault())
+        if (today != lastRolloverDay) lastRolloverDay = today
+        refreshFocusDateIfNeeded(now)
+        try {
+            bump()
+        } catch (_: Throwable) {
+            SwingUtilities.invokeLater { runCatching { bump() } }
+        }
+    }
 
     /** Windows 系统深浅色实时状态（启动与 15s 巡检自动刷新）。 */
     val systemDark = mutableStateOf(false)
@@ -292,6 +387,7 @@ object DesktopApp {
     /** 托盘菜单「查看今日待办」：唤起主窗并让待办页切到「今天」。 */
     fun openTodayTasks() {
         SwingUtilities.invokeLater {
+            onWindowRestored()
             showWindow()
             Snapshot.withMutableSnapshot {
                 openTodayTasksSignal.value = openTodayTasksSignal.value + 1L
@@ -377,6 +473,13 @@ object DesktopApp {
         db = SchemaMigrations.openAndMigrate(driver, initNow, runDataMigration = true)
         ensureUnfiledList()
         prefsFile().takeIf { it.exists() }?.inputStream()?.use { prefs.load(it) }
+        val initDateIso = currentDateIso(initNow)
+        todayFocusDateIso = initDateIso
+        todayFocusIds.value = TodayFocusStore.parse(
+            prefs.getProperty("today_focus_date"),
+            prefs.getProperty("today_focus_ids"),
+            initDateIso,
+        )
         loadFiredHabitsFromPrefs()
         Pal.themeMode = prefThemeMode()
         Pal.accentIndex = prefAccent()
@@ -1083,6 +1186,7 @@ object DesktopApp {
         if (today != lastRolloverDay) {
             lastRolloverDay = today
             runCatching { runTrashAutoPurgeIfEnabled() }
+            runCatching { refreshFocusDateIfNeeded(now) }
             SwingUtilities.invokeLater { bump() }
         }
         val rows = db.yiqi.remindersQueries.selectAllReminders().executeAsList()
@@ -1230,7 +1334,10 @@ object DesktopApp {
         val now = System.currentTimeMillis()
         if (now - lastTrayOpenMs < 250L) return
         lastTrayOpenMs = now
-        SwingUtilities.invokeLater { showWindow() }
+        SwingUtilities.invokeLater {
+            onWindowRestored()
+            showWindow()
+        }
     }
 
     fun dismissTrayMenu() {

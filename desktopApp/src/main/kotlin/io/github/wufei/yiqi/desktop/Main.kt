@@ -87,7 +87,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -315,6 +317,8 @@ fun main(args: Array<String>) {
         var noteBodyFocused by remember { mutableStateOf(false) }
         var domainShortcutHandler by remember { mutableStateOf<(Int) -> Unit>({}) }
         var sidebarToggleHandler by remember { mutableStateOf({}) }
+        var taskShortcutContext by remember { mutableStateOf(TaskShortcutContext()) }
+        var taskShortcutExecutor by remember { mutableStateOf<((TaskListShortcut) -> Boolean)?>(null) }
         val windowIcon = remember { loadWindowIcon() }
         val searchFocus = remember { FocusRequester() }
         val saved = remember { DesktopApp.prefWindowBounds() }
@@ -336,6 +340,13 @@ fun main(args: Array<String>) {
         DesktopApp.showWindow = ::requestShowWindow
         DesktopApp.onHotkey = {
             DesktopApp.openQuickCapture()
+        }
+
+        // Phase 4：窗口从最小化恢复时校验跨天并立即刷新今日重点/逾期/侧栏计数
+        var wasMinimized by remember { mutableStateOf(windowState.isMinimized) }
+        LaunchedEffect(windowState.isMinimized) {
+            if (wasMinimized && !windowState.isMinimized) DesktopApp.onWindowRestored()
+            wasMinimized = windowState.isMinimized
         }
 
         // 窗口大小、位置与最大化状态防抖持久化（隐藏进托盘或最小化时不覆盖有效坐标）
@@ -370,54 +381,91 @@ fun main(args: Array<String>) {
             icon = windowIcon?.let { BitmapPainter(it) },
             state = windowState,
             onPreviewKeyEvent = { ev ->
-                if (!hasActiveModal && ev.type == KeyEventType.KeyDown && ev.isCtrlPressed) {
-                    when (ev.key) {
-                        Key.K -> {
-                            if (noteBodyFocused) false
-                            else {
-                                showGlobalSearch = !showGlobalSearch
+                if (ev.type != KeyEventType.KeyDown) {
+                    false
+                } else {
+                    val existingHandled = if (!hasActiveModal && ev.isCtrlPressed) {
+                        when (ev.key) {
+                            Key.K -> {
+                                if (noteBodyFocused) false
+                                else {
+                                    showGlobalSearch = !showGlobalSearch
+                                    true
+                                }
+                            }
+                            Key.F -> {
+                                runCatching { searchFocus.requestFocus() }
                                 true
                             }
+                            Key.Backslash -> {
+                                sidebarToggleHandler()
+                                true
+                            }
+                            // Ctrl+1/2/3 在记事正文内是 Markdown 标题快捷键，焦点在正文时让行内处理器消费
+                            Key.One -> {
+                                if (noteBodyFocused) false
+                                else {
+                                    domainShortcutHandler(1); true
+                                }
+                            }
+                            Key.Two -> {
+                                if (noteBodyFocused) false
+                                else {
+                                    domainShortcutHandler(2); true
+                                }
+                            }
+                            Key.Three -> {
+                                if (noteBodyFocused) false
+                                else {
+                                    domainShortcutHandler(3); true
+                                }
+                            }
+                            Key.Four -> {
+                                if (noteBodyFocused) false
+                                else {
+                                    domainShortcutHandler(4); true
+                                }
+                            }
+                            else -> false
                         }
-                        Key.F -> {
-                            runCatching { searchFocus.requestFocus() }
-                            true
-                        }
-                        Key.Backslash -> {
-                            sidebarToggleHandler()
-                            true
-                        }
-                        // Ctrl+1/2/3 在记事正文内是 Markdown 标题快捷键，焦点在正文时让行内处理器消费
-                        Key.One -> {
-                            if (noteBodyFocused) false
-                            else {
-                                domainShortcutHandler(1); true
+                    } else false
+                    if (existingHandled) {
+                        true
+                    } else {
+                        val executor = taskShortcutExecutor
+                        val ctx = taskShortcutContext
+                        if (executor == null) {
+                            false
+                        } else {
+                            val effectiveTextFocused = ctx.textInputFocused || ctx.hasDrawerOpen
+                            val action = resolveTaskListShortcut(
+                                key = ev.key,
+                                ctrl = ev.isCtrlPressed,
+                                shift = ev.isShiftPressed,
+                                alt = ev.isAltPressed,
+                                textInputFocused = effectiveTextFocused,
+                                imeComposing = ctx.imeComposing || ev.imeComposing(null),
+                                hasModalOpen = hasActiveModal,
+                                hasAutocompleteOpen = ctx.hasAutocompleteOpen,
+                                hasSelectingMode = ctx.hasSelectingMode,
+                                hasDrawerOpen = ctx.hasDrawerOpen,
+                                focusedTaskId = ctx.focusedTaskId,
+                                selectedIds = ctx.selectedIds,
+                                canUndo = ctx.canUndo,
+                            )
+                            when {
+                                action == TaskListShortcut.NONE -> false
+                                // 文本输入框 / 详情抽屉内部由原生输入与编辑器自身处理 Esc（保留草稿保护）
+                                action == TaskListShortcut.ESCAPE && effectiveTextFocused && !ctx.hasAutocompleteOpen -> false
+                                else -> executor(action)
                             }
                         }
-                        Key.Two -> {
-                            if (noteBodyFocused) false
-                            else {
-                                domainShortcutHandler(2); true
-                            }
-                        }
-                        Key.Three -> {
-                            if (noteBodyFocused) false
-                            else {
-                                domainShortcutHandler(3); true
-                            }
-                        }
-                        Key.Four -> {
-                            if (noteBodyFocused) false
-                            else {
-                                domainShortcutHandler(4); true
-                            }
-                        }
-                        else -> false
                     }
-                } else false
+                }
             },
         ) {
             fun reopenWindow() {
+                DesktopApp.onWindowRestored()
                 requestShowWindow()
                 bringToFront(window)
             }
@@ -448,6 +496,8 @@ fun main(args: Array<String>) {
                             onNoteBodyFocusChange = { noteBodyFocused = it },
                             onRegisterDomainShortcut = { domainShortcutHandler = it },
                             onRegisterSidebarToggle = { sidebarToggleHandler = it },
+                            onTaskShortcutContextChange = { taskShortcutContext = it },
+                            onRegisterTaskShortcutExecutor = { taskShortcutExecutor = it },
                         )
                     }
                 }
@@ -516,6 +566,8 @@ fun MainRoot(
     onNoteBodyFocusChange: (Boolean) -> Unit = {},
     onRegisterDomainShortcut: ((Int) -> Unit) -> Unit = {},
     onRegisterSidebarToggle: (() -> Unit) -> Unit = {},
+    onTaskShortcutContextChange: (TaskShortcutContext) -> Unit = {},
+    onRegisterTaskShortcutExecutor: (((TaskListShortcut) -> Boolean)?) -> Unit = {},
 ) {
     val version = DesktopApp.dataVersion.value
     var pane by remember { mutableStateOf("tasks") } // ideas / tasks / notes / calendar / settings / trash
@@ -957,6 +1009,18 @@ fun MainRoot(
                         },
                         onModalStateChange = { paneModalOpen = it },
                         selectedTaskId = editing?.takeIf { it > 0 },
+                        onAddSubtask = { id -> openTaskEditor(id, focusSub = true) },
+                        hasDetailDrawerOpen = editing != null || habitDetail != null || pendingTaskSwitch != null ||
+                            pendingNavigation != null || pendingExit,
+                        onCloseDetailDrawer = {
+                            when {
+                                editing != null && editing!! > 0 -> drawerDismissSignal += 1
+                                editing != null -> Unit
+                                habitDetail != null -> habitDetail = null
+                            }
+                        },
+                        onShortcutContextChange = onTaskShortcutContextChange,
+                        onRegisterShortcutExecutor = onRegisterTaskShortcutExecutor,
                     )
                 }
             }

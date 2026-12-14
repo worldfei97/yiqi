@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,12 +49,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
@@ -63,14 +69,19 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import io.github.wufei.yiqi.core.TaskGrouper
 import io.github.wufei.yiqi.core.TaskTime
 import io.github.wufei.yiqi.db.Projects
@@ -128,45 +139,26 @@ fun PlanQuadrantsBoard(
     onOpenProject: (Long) -> Unit = {},
     onMoveTaskToProject: (Tasks) -> Unit = {},
     onConvertLegacyTask: (Tasks) -> Unit = {},
+    onAddSubtask: (Tasks) -> Unit = {},
+    onDuplicate: (Tasks) -> Unit = {},
+    onQuickInputFocusChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val columnBounds = remember { mutableStateMapOf<TaskGrouper.PlanQuadrant, Rect>() }
+    var draggingTask by remember { mutableStateOf<Tasks?>(null) }
+    var dragPointer by remember { mutableStateOf<Offset?>(null) }
+    var dragTarget by remember { mutableStateOf<TaskGrouper.PlanQuadrant?>(null) }
+
+    fun quadrantAt(pos: Offset): TaskGrouper.PlanQuadrant? =
+        columnBounds.entries.firstOrNull { it.value.contains(pos) }?.key
+
     BoxWithConstraints(modifier) {
         val wide = maxWidth >= 760.dp
-        if (wide) {
-            Row(
-                modifier = Modifier.fillMaxSize(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                buckets.forEach { bucket ->
-                    PlanQuadrantWindow(
-                        dark = dark,
-                        bucket = bucket,
-                        subCountsByTask = subCountsByTask,
-                        selectingMode = selectingMode,
-                        selectedIds = selectedIds,
-                        onToggleSelect = onToggleSelect,
-                        onEdit = onEdit,
-                        onQuickAdd = onQuickAdd,
-                        onToggleDone = onToggleDone,
-                        onMoveQuadrant = onMoveQuadrant,
-                        onRescheduleTomorrow = onRescheduleTomorrow,
-                        onReturnToIdea = onReturnToIdea,
-                        onDelete = onDelete,
-                        onOpenProjectTask = onOpenProjectTask,
-                        projectsById = projectsById,
-                        onOpenProject = onOpenProject,
-                        onMoveTaskToProject = onMoveTaskToProject,
-                        onConvertLegacyTask = onConvertLegacyTask,
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                    )
-                }
-            }
-        } else {
-            val stackScroll = rememberScrollState()
-            Box(Modifier.fillMaxSize()) {
-                Column(
-                    modifier = Modifier.fillMaxSize().verticalScroll(stackScroll).padding(end = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+        Box(Modifier.fillMaxSize()) {
+            if (wide) {
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     buckets.forEach { bucket ->
                         PlanQuadrantWindow(
@@ -188,11 +180,127 @@ fun PlanQuadrantsBoard(
                             onOpenProject = onOpenProject,
                             onMoveTaskToProject = onMoveTaskToProject,
                             onConvertLegacyTask = onConvertLegacyTask,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 210.dp, max = 340.dp),
+                            onAddSubtask = onAddSubtask,
+                            onDuplicate = onDuplicate,
+                            onQuickInputFocusChange = onQuickInputFocusChange,
+                            highlighted = draggingTask != null && dragTarget == bucket.quadrant,
+                            draggingTaskId = draggingTask?._id,
+                            onColumnBounds = { rect -> columnBounds[bucket.quadrant] = rect },
+                            onCardDragStart = { task, pos ->
+                                draggingTask = task
+                                dragPointer = pos
+                                dragTarget = quadrantAt(pos)
+                            },
+                            onCardDragMove = { pos ->
+                                dragPointer = pos
+                                dragTarget = quadrantAt(pos)
+                            },
+                            onCardDragEnd = {
+                                val task = draggingTask
+                                val target = dragTarget
+                                draggingTask = null
+                                dragPointer = null
+                                dragTarget = null
+                                if (task != null && target != null && target != bucket.quadrant) {
+                                    onMoveQuadrant(task, target)
+                                }
+                            },
+                            onCardDragCancel = {
+                                draggingTask = null
+                                dragPointer = null
+                                dragTarget = null
+                            },
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
                         )
                     }
                 }
-                DesktopVerticalScrollbar(stackScroll)
+            } else {
+                val stackScroll = rememberScrollState()
+                Box(Modifier.fillMaxSize()) {
+                    Column(
+                        modifier = Modifier.fillMaxSize().verticalScroll(stackScroll).padding(end = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        buckets.forEach { bucket ->
+                            PlanQuadrantWindow(
+                                dark = dark,
+                                bucket = bucket,
+                                subCountsByTask = subCountsByTask,
+                                selectingMode = selectingMode,
+                                selectedIds = selectedIds,
+                                onToggleSelect = onToggleSelect,
+                                onEdit = onEdit,
+                                onQuickAdd = onQuickAdd,
+                                onToggleDone = onToggleDone,
+                                onMoveQuadrant = onMoveQuadrant,
+                                onRescheduleTomorrow = onRescheduleTomorrow,
+                                onReturnToIdea = onReturnToIdea,
+                                onDelete = onDelete,
+                                onOpenProjectTask = onOpenProjectTask,
+                                projectsById = projectsById,
+                                onOpenProject = onOpenProject,
+                                onMoveTaskToProject = onMoveTaskToProject,
+                                onConvertLegacyTask = onConvertLegacyTask,
+                                onAddSubtask = onAddSubtask,
+                                onDuplicate = onDuplicate,
+                                onQuickInputFocusChange = onQuickInputFocusChange,
+                                highlighted = draggingTask != null && dragTarget == bucket.quadrant,
+                                draggingTaskId = draggingTask?._id,
+                                onColumnBounds = { rect -> columnBounds[bucket.quadrant] = rect },
+                                onCardDragStart = { task, pos ->
+                                    draggingTask = task
+                                    dragPointer = pos
+                                    dragTarget = quadrantAt(pos)
+                                },
+                                onCardDragMove = { pos ->
+                                    dragPointer = pos
+                                    dragTarget = quadrantAt(pos)
+                                },
+                                onCardDragEnd = {
+                                    val task = draggingTask
+                                    val target = dragTarget
+                                    draggingTask = null
+                                    dragPointer = null
+                                    dragTarget = null
+                                    if (task != null && target != null && target != bucket.quadrant) {
+                                        onMoveQuadrant(task, target)
+                                    }
+                                },
+                                onCardDragCancel = {
+                                    draggingTask = null
+                                    dragPointer = null
+                                    dragTarget = null
+                                },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 210.dp, max = 340.dp),
+                            )
+                        }
+                    }
+                    DesktopVerticalScrollbar(stackScroll)
+                }
+            }
+
+            val task = draggingTask
+            val pointer = dragPointer
+            if (task != null && pointer != null) {
+                Surface(
+                    modifier = Modifier.offset {
+                        IntOffset((pointer.x + 14f).roundToInt(), (pointer.y + 12f).roundToInt())
+                    },
+                    shape = RoundedCornerShape(DesignTokens.card),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
+                    shadowElevation = 6.dp,
+                ) {
+                    Text(
+                        "${task.title} → ${dragTarget?.let { Pal.priorityFullLabel(it.priorityValue) } ?: "拖到优先级栏"}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
@@ -218,6 +326,16 @@ private fun PlanQuadrantWindow(
     onOpenProject: (Long) -> Unit = {},
     onMoveTaskToProject: (Tasks) -> Unit = {},
     onConvertLegacyTask: (Tasks) -> Unit = {},
+    onAddSubtask: (Tasks) -> Unit = {},
+    onDuplicate: (Tasks) -> Unit = {},
+    onQuickInputFocusChange: (Boolean) -> Unit = {},
+    highlighted: Boolean = false,
+    draggingTaskId: Long? = null,
+    onColumnBounds: (Rect) -> Unit = {},
+    onCardDragStart: (Tasks, Offset) -> Unit = { _, _ -> },
+    onCardDragMove: (Offset) -> Unit = {},
+    onCardDragEnd: () -> Unit = {},
+    onCardDragCancel: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val quadrant = bucket.quadrant
@@ -235,11 +353,11 @@ private fun PlanQuadrantWindow(
     }
 
     Surface(
-        modifier = modifier,
+        modifier = modifier.onGloballyPositioned { onColumnBounds(it.boundsInRoot()) },
         shape = RoundedCornerShape(DesignTokens.panel),
         color = Pal.cardColor(dark),
-        border = BorderStroke(1.dp, style.border),
-        shadowElevation = 1.dp,
+        border = if (highlighted) BorderStroke(2.dp, style.accent) else BorderStroke(1.dp, style.border),
+        shadowElevation = if (highlighted) 4.dp else 1.dp,
     ) {
         Column(Modifier.fillMaxSize()) {
             // 独立窗口顶部标题条
@@ -277,9 +395,10 @@ private fun PlanQuadrantWindow(
                         }
                     }
                     Text(
-                        quadrant.subtitle,
+                        if (highlighted) "松手将优先级改为${Pal.priorityFullLabel(quadrant.priorityValue)}" else quadrant.subtitle,
                         fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (highlighted) FontWeight.Medium else FontWeight.Normal,
+                        color = if (highlighted) style.accent else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -319,16 +438,18 @@ private fun PlanQuadrantWindow(
                         color = MaterialTheme.colorScheme.onSurface,
                     ),
                     cursorBrush = SolidColor(style.accent),
-                    modifier = Modifier.weight(1f).height(30.dp).onPreviewKeyEvent { ev ->
-                        if (ev.shouldCommitOnEnter(quickText.composition)) {
-                            submitQuick()
-                            true
-                        } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
-                            false
-                        } else {
-                            false
-                        }
-                    },
+                    modifier = Modifier.weight(1f).height(30.dp)
+                        .onFocusChanged { onQuickInputFocusChange(it.isFocused) }
+                        .onPreviewKeyEvent { ev ->
+                            if (ev.shouldCommitOnEnter(quickText.composition)) {
+                                submitQuick()
+                                true
+                            } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
+                                false
+                            } else {
+                                false
+                            }
+                        },
                     decorationBox = { inner ->
                         Box(contentAlignment = Alignment.CenterStart) {
                             if (quickText.text.isEmpty()) {
@@ -399,6 +520,13 @@ private fun PlanQuadrantWindow(
                                 onOpenProject = onOpenProject,
                                 onMoveTaskToProject = { onMoveTaskToProject(task) },
                                 onConvertLegacyTask = { onConvertLegacyTask(task) },
+                                onAddSubtask = { onAddSubtask(task) },
+                                onDuplicate = { onDuplicate(task) },
+                                isDragging = draggingTaskId == task._id,
+                                onDragStart = { pos -> onCardDragStart(task, pos) },
+                                onDragMove = onCardDragMove,
+                                onDragEnd = onCardDragEnd,
+                                onDragCancel = onCardDragCancel,
                             )
                         }
                     }
@@ -430,6 +558,13 @@ private fun PlanQuadrantTaskCard(
     onOpenProject: (Long) -> Unit = {},
     onMoveTaskToProject: () -> Unit = {},
     onConvertLegacyTask: () -> Unit = {},
+    onAddSubtask: () -> Unit = {},
+    onDuplicate: () -> Unit = {},
+    isDragging: Boolean = false,
+    onDragStart: (Offset) -> Unit = {},
+    onDragMove: (Offset) -> Unit = {},
+    onDragEnd: () -> Unit = {},
+    onDragCancel: () -> Unit = {},
 ) {
     val done = task.done != 0L
     val density = LocalDensity.current
@@ -439,6 +574,7 @@ private fun PlanQuadrantTaskCard(
     var contextMenuOpen by remember { mutableStateOf(false) }
     var moveMenuOpen by remember { mutableStateOf(false) }
     var menuOffset by remember { mutableStateOf(DpOffset.Zero) }
+    var originInRoot by remember { mutableStateOf(Offset.Zero) }
 
     val nowMs = System.currentTimeMillis()
     val todayDate = remember(nowMs / 60_000L) { local(nowMs).date }
@@ -452,8 +588,30 @@ private fun PlanQuadrantTaskCard(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
+                .onGloballyPositioned { originInRoot = it.positionInRoot() }
                 .hoverable(interaction)
                 .focusable(interactionSource = interaction)
+                .pointerInput(task._id, selectingMode) {
+                    if (selectingMode) return@pointerInput
+                    var startLocal = Offset.Zero
+                    var startOrigin = Offset.Zero
+                    var total = Offset.Zero
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = { local ->
+                            startLocal = local
+                            startOrigin = originInRoot
+                            total = Offset.Zero
+                            onDragStart(startOrigin + startLocal)
+                        },
+                        onDrag = { change, amount ->
+                            change.consume()
+                            total += amount
+                            onDragMove(startOrigin + startLocal + total)
+                        },
+                        onDragEnd = { onDragEnd() },
+                        onDragCancel = { onDragCancel() },
+                    )
+                }
                 .pointerInput(task._id) {
                     awaitPointerEventScope {
                         while (true) {
@@ -470,11 +628,14 @@ private fun PlanQuadrantTaskCard(
                 },
             shape = RoundedCornerShape(DesignTokens.card),
             color = when {
+                isDragging -> Pal.selectedBgColor(dark)
                 selected -> Pal.selectedBgColor(dark)
                 hovered -> MaterialTheme.colorScheme.surfaceContainerLow
                 else -> MaterialTheme.colorScheme.surface
             },
-            border = if (selected) {
+            border = if (isDragging) {
+                BorderStroke(2.dp, accent)
+            } else if (selected) {
                 BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
             } else if (hovered || focused) {
                 BorderStroke(1.dp, accent.copy(alpha = 0.45f))
@@ -545,6 +706,8 @@ private fun PlanQuadrantTaskCard(
                                 }
                                 DesktopMenuDivider()
                                 DesktopMenuItem("编辑待办", Icons.Filled.Edit) { moveMenuOpen = false; onEdit() }
+                                DesktopMenuItem("添加子任务", Icons.Filled.Add) { moveMenuOpen = false; onAddSubtask() }
+                                DesktopMenuItem("复制待办", Icons.Filled.Add) { moveMenuOpen = false; onDuplicate() }
                                 DesktopMenuItem("移至项目…", Icons.Filled.Add) { moveMenuOpen = false; onMoveTaskToProject() }
                                 if (project == null && subProgress != null && subProgress.second > 0) {
                                     DesktopMenuItem("转换为项目…", Icons.Filled.Add) { moveMenuOpen = false; onConvertLegacyTask() }
@@ -652,6 +815,8 @@ private fun PlanQuadrantTaskCard(
             DesktopMenuDivider()
             DesktopMenuItem(if (done) "标记为未完成" else "标记为已完成", Icons.Filled.Check) { contextMenuOpen = false; onToggleDone() }
             DesktopMenuItem("编辑待办", Icons.Filled.Edit) { contextMenuOpen = false; onEdit() }
+            DesktopMenuItem("添加子任务", Icons.Filled.Add) { contextMenuOpen = false; onAddSubtask() }
+            DesktopMenuItem("复制待办", Icons.Filled.Add) { contextMenuOpen = false; onDuplicate() }
             DesktopMenuItem("移至项目…", Icons.Filled.Add) { contextMenuOpen = false; onMoveTaskToProject() }
             if (project == null && subProgress != null && subProgress.second > 0) {
                 DesktopMenuItem("转换为项目…", Icons.Filled.Add) { contextMenuOpen = false; onConvertLegacyTask() }

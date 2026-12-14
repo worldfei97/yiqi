@@ -86,6 +86,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
@@ -571,16 +572,46 @@ fun ProjectsPane(
                         Spacer(Modifier.height(8.dp))
                     }
                     if (viewMode == ProjectViewMode.LIST) {
-                        // 项目内快速添加条：待规划不设日期，绝不静默添加今天
+                        // Phase 4.4 项目内快速添加：接入 QuickAdd.parseRich 实时预览与 #项目 补全；
+                        // 未输入明确 #其他项目 时默认继承当前项目 proj._id。
                         var quickText by remember(proj._id) { mutableStateOf(TextFieldValue("")) }
                         var quickMode by remember(proj._id) { mutableIntStateOf(0) } // 0 待规划 1 今天 2 明天 3 选日期
+                        var quickExplicitProjectId by remember(proj._id) { mutableStateOf<Long?>(null) }
+                        var quickFocused by remember(proj._id) { mutableStateOf(false) }
+                        var quickSuppressed by remember(proj._id) { mutableStateOf(false) }
+                        var quickAutocompleteIndex by remember(proj._id) { mutableIntStateOf(0) }
+                        var quickNotice by remember(proj._id) { mutableStateOf("") }
                         val quickThrottle = remember(proj._id) { SubmitThrottle() }
+                        val projectOptions = remember(aliveProjects) {
+                            aliveProjects.map { QuickAdd.ProjectOption(it._id, it.title) }
+                        }
+                        val quickNow = System.currentTimeMillis()
+                        val quickParsed = QuickAdd.parseRich(
+                            quickText.text,
+                            quickNow,
+                            desktopZone,
+                            projectOptions,
+                            quickExplicitProjectId,
+                        )
+                        val quickAutoCtx = if (quickFocused && !quickSuppressed && quickText.text.isNotBlank()) {
+                            QuickAdd.findProjectAutocomplete(quickText.text, quickText.selection.end, projectOptions)
+                        } else null
                         fun openQuickEditor() {
                             val raw = quickText.text.trim()
-                            val draft = extractQuickAddDraft(raw, System.currentTimeMillis(), desktopZone)
+                            val rich = QuickAdd.parseRich(raw, System.currentTimeMillis(), desktopZone, projectOptions, quickExplicitProjectId)
+                            val draft = QuickAddDraft(
+                                rawText = raw,
+                                title = rich.title.ifBlank { raw },
+                                due = rich.due.takeIf { it > 0L },
+                                end = rich.end.takeIf { it > 0L && rich.due > 0L && it > rich.due },
+                                priority = rich.priority,
+                                projectId = rich.projectMention.matchedProjectId ?: quickExplicitProjectId ?: proj._id,
+                            )
                             val clear = {
                                 quickText = TextFieldValue("")
                                 quickMode = 0
+                                quickExplicitProjectId = null
+                                quickNotice = ""
                             }
                             val cancel = {
                                 quickMode = 0
@@ -607,111 +638,232 @@ fun ProjectsPane(
                             if (quickMode == 3) { openQuickEditor(); return }
                             val now = System.currentTimeMillis()
                             if (!quickThrottle.tryAcquire(raw, now)) return
-                            val parsed = QuickAdd.parse(raw, now, desktopZone)
-                            val title = parsed.title.trim().ifBlank { raw }
+                            val rich = QuickAdd.parseRich(raw, now, desktopZone, projectOptions, quickExplicitProjectId)
+                            if (rich.projectMention.state == QuickAdd.ProjectMatchState.AMBIGUOUS) {
+                                quickNotice = "有重名项目，请选择："
+                                return
+                            }
+                            val title = rich.title.trim().ifBlank { raw }
                             val today = local(now).date
                             val presetDue = when (quickMode) {
                                 1 -> TaskTime.defaultTodayDueMillis(now, desktopZone)
                                 2 -> TaskTime.defaultDateDueMillis(today.plus(DatePeriod(days = 1)), desktopZone)
                                 else -> null
                             }
-                            val due = if (parsed.due > 0L) parsed.due else presetDue
-                            val end = if (due != null && parsed.end > due) parsed.end else null
+                            val due = if (rich.due > 0L) rich.due else presetDue
+                            val end = if (due != null && rich.end > due) rich.end else null
+                            val targetProjectId = rich.projectMention.matchedProjectId?.takeIf { it in aliveProjectIds } ?: proj._id
                             ProjectActions.addMainTask(
                                 db = db,
-                                projectId = proj._id,
+                                projectId = targetProjectId,
                                 title = title,
                                 note = "",
-                                priority = parsed.priority.toLong(),
+                                priority = rich.priority.toLong(),
                                 due = due,
                                 end = end,
                                 nowMillis = now,
                             )
                             quickText = TextFieldValue("")
+                            quickExplicitProjectId = null
+                            quickNotice = ""
                             bump()
                         }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(Pal.radiusCapsule))
-                                .background(Pal.cardColor(dark))
-                                .border(1.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.9f), RoundedCornerShape(Pal.radiusCapsule))
-                                .padding(start = 12.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
-                        ) {
-                            Icon(Icons.Filled.Add, null, Modifier.size(16.dp), tint = tint)
-                            Spacer(Modifier.width(8.dp))
-                            BasicTextField(
-                                value = quickText,
-                                onValueChange = { quickText = it },
-                                singleLine = true,
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface),
-                                cursorBrush = SolidColor(tint),
-                                modifier = Modifier.weight(1f).widthIn(min = 140.dp).height(34.dp).onPreviewKeyEvent { ev ->
-                                    if (ev.shouldCommitOnEnter(quickText.composition)) { submitQuick(); true }
-                                    else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) false else false
-                                },
-                                decorationBox = { inner ->
-                                    Box(contentAlignment = Alignment.CenterStart) {
-                                        if (quickText.text.isEmpty()) {
-                                            Text("快速添加待办（默认进入待规划，可输入明天 15:00 自动排期）", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
-                                        inner()
-                                    }
-                                },
-                            )
-                            if (compactDetail) {
-                                var quickPresetMenuOpen by remember(proj._id) { mutableStateOf(false) }
-                                Box {
-                                    ProjectQuickPill(
-                                        label = when (quickMode) {
-                                            1 -> "今天"
-                                            2 -> "明天"
-                                            3 -> "选日期…"
-                                            else -> "待规划"
+                        val quickAnchorProject = quickParsed.projectMention.matchedProjectId?.let { id -> aliveProjects.firstOrNull { it._id == id } }
+                            ?: quickExplicitProjectId?.let { id -> aliveProjects.firstOrNull { it._id == id } }
+                            ?: proj
+                        Box(Modifier.fillMaxWidth()) {
+                            Column(Modifier.fillMaxWidth()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(Pal.radiusCapsule))
+                                        .background(Pal.cardColor(dark))
+                                        .border(1.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.9f), RoundedCornerShape(Pal.radiusCapsule))
+                                        .padding(start = 12.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
+                                ) {
+                                    Icon(Icons.Filled.Add, null, Modifier.size(16.dp), tint = tint)
+                                    Spacer(Modifier.width(8.dp))
+                                    BasicTextField(
+                                        value = quickText,
+                                        onValueChange = {
+                                            quickText = it
+                                            quickSuppressed = false
+                                            quickNotice = ""
+                                            quickAutocompleteIndex = 0
                                         },
-                                        selected = true,
-                                        dark = dark,
-                                        onClick = { quickPresetMenuOpen = true },
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface),
+                                        cursorBrush = SolidColor(tint),
+                                        modifier = Modifier.weight(1f).widthIn(min = 140.dp).height(34.dp)
+                                            .onFocusChanged { quickFocused = it.isFocused }
+                                            .onPreviewKeyEvent { ev ->
+                                                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                                if (quickAutoCtx != null && quickAutoCtx.suggestions.isNotEmpty()) {
+                                                    when (ev.key) {
+                                                        Key.Tab -> {
+                                                            val chosen = quickAutoCtx.suggestions[quickAutocompleteIndex.coerceIn(0, quickAutoCtx.suggestions.lastIndex)]
+                                                            val (updated, cursor) = QuickAdd.applyProjectAutocomplete(quickText.text, quickAutoCtx, chosen)
+                                                            quickText = TextFieldValue(updated, TextRange(cursor))
+                                                            quickExplicitProjectId = chosen.id
+                                                            quickSuppressed = true
+                                                            true
+                                                        }
+                                                        Key.DirectionDown -> {
+                                                            quickAutocompleteIndex = (quickAutocompleteIndex + 1) % quickAutoCtx.suggestions.size
+                                                            true
+                                                        }
+                                                        Key.DirectionUp -> {
+                                                            quickAutocompleteIndex = (quickAutocompleteIndex - 1 + quickAutoCtx.suggestions.size) % quickAutoCtx.suggestions.size
+                                                            true
+                                                        }
+                                                        Key.Escape -> { quickSuppressed = true; true }
+                                                        else -> if (ev.shouldCommitOnEnter(quickText.composition)) { submitQuick(); true } else false
+                                                    }
+                                                } else if (ev.shouldCommitOnEnter(quickText.composition)) { submitQuick(); true }
+                                                else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape && quickText.text.isNotEmpty()) {
+                                                    quickText = TextFieldValue("")
+                                                    quickExplicitProjectId = null
+                                                    quickSuppressed = true
+                                                    true
+                                                } else false
+                                            },
+                                        decorationBox = { inner ->
+                                            Box(contentAlignment = Alignment.CenterStart) {
+                                                if (quickText.text.isEmpty()) {
+                                                    Text("快速添加待办（默认进入待规划，可输入明天 15:00 #项目 !高）", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                }
+                                                inner()
+                                            }
+                                        },
                                     )
-                                    DropdownMenu(expanded = quickPresetMenuOpen, onDismissRequest = { quickPresetMenuOpen = false }) {
+                                    if (compactDetail) {
+                                        var quickPresetMenuOpen by remember(proj._id) { mutableStateOf(false) }
+                                        Box {
+                                            ProjectQuickPill(
+                                                label = when (quickMode) {
+                                                    1 -> "今天"
+                                                    2 -> "明天"
+                                                    3 -> "选日期…"
+                                                    else -> "待规划"
+                                                },
+                                                selected = true,
+                                                dark = dark,
+                                                onClick = { quickPresetMenuOpen = true },
+                                            )
+                                            DropdownMenu(expanded = quickPresetMenuOpen, onDismissRequest = { quickPresetMenuOpen = false }) {
+                                                listOf(
+                                                    0 to "待规划",
+                                                    1 to "今天",
+                                                    2 to "明天",
+                                                    3 to "选日期…",
+                                                ).forEach { (mode, label) ->
+                                                    DropdownMenuItem(
+                                                        text = { Text(label, maxLines = 1, softWrap = false) },
+                                                        onClick = {
+                                                            quickPresetMenuOpen = false
+                                                            if (mode == 3) {
+                                                                quickMode = 3
+                                                                openQuickEditor()
+                                                            } else {
+                                                                quickMode = mode
+                                                            }
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Spacer(Modifier.width(4.dp))
+                                    } else {
                                         listOf(
                                             0 to "待规划",
                                             1 to "今天",
                                             2 to "明天",
-                                            3 to "选日期…",
                                         ).forEach { (mode, label) ->
-                                            DropdownMenuItem(
-                                                text = { Text(label, maxLines = 1, softWrap = false) },
-                                                onClick = {
-                                                    quickPresetMenuOpen = false
-                                                    if (mode == 3) {
-                                                        quickMode = 3
-                                                        openQuickEditor()
-                                                    } else {
-                                                        quickMode = mode
-                                                    }
-                                                },
+                                            ProjectQuickPill(label = label, selected = quickMode == mode, dark = dark, onClick = { quickMode = mode })
+                                            Spacer(Modifier.width(4.dp))
+                                        }
+                                        ProjectQuickPill(label = "选日期…", selected = quickMode == 3, dark = dark, onClick = { quickMode = 3; openQuickEditor() })
+                                        Spacer(Modifier.width(4.dp))
+                                    }
+                                    Box(
+                                        Modifier.size(30.dp).clip(CircleShape).background(tint).clickable { submitQuick() },
+                                        contentAlignment = Alignment.Center,
+                                    ) { Icon(Icons.Filled.Check, "添加待办", Modifier.size(16.dp), tint = Pal.onAccent(tint)) }
+                                }
+                                if (quickAutoCtx != null && quickAutoCtx.suggestions.isNotEmpty()) {
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
+                                        shape = RoundedCornerShape(DesignTokens.card),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                        shadowElevation = 3.dp,
+                                    ) {
+                                        Column(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                                            quickAutoCtx.suggestions.forEachIndexed { idx, option ->
+                                                val highlighted = idx == quickAutocompleteIndex.coerceIn(0, quickAutoCtx.suggestions.lastIndex)
+                                                DesktopMenuItem(
+                                                    label = (if (highlighted) "▸ #" else "   #") + option.title,
+                                                    color = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                                    onClick = {
+                                                        val (updated, cursor) = QuickAdd.applyProjectAutocomplete(quickText.text, quickAutoCtx, option)
+                                                        quickText = TextFieldValue(updated, TextRange(cursor))
+                                                        quickExplicitProjectId = option.id
+                                                        quickSuppressed = true
+                                                    },
+                                                )
+                                            }
+                                            Text(
+                                                "↑↓ 选择 · Tab 补全 · Esc 关闭 · Enter 创建",
+                                                fontSize = 12.sp,
+                                                color = MaterialTheme.colorScheme.outline,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                                             )
                                         }
                                     }
                                 }
-                                Spacer(Modifier.width(4.dp))
-                            } else {
-                                listOf(
-                                    0 to "待规划",
-                                    1 to "今天",
-                                    2 to "明天",
-                                ).forEach { (mode, label) ->
-                                    ProjectQuickPill(label = label, selected = quickMode == mode, dark = dark, onClick = { quickMode = mode })
-                                    Spacer(Modifier.width(4.dp))
+                                if (quickText.text.isNotBlank()) {
+                                    val mention = quickParsed.projectMention
+                                    Column(
+                                        Modifier.fillMaxWidth().padding(start = 12.dp, top = 4.dp),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text("标题：${quickParsed.title.ifBlank { "（无标题）" }}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                            if (quickParsed.due > 0L) {
+                                                val ldt = local(quickParsed.due)
+                                                val dateText = "${ldt.month.number}月${ldt.day}日 ${"%02d:%02d".format(ldt.hour, ldt.minute)}" +
+                                                    if (quickParsed.end > quickParsed.due) "–${"%02d:%02d".format(local(quickParsed.end).hour, local(quickParsed.end).minute)}" else ""
+                                                Text(dateText, fontSize = 12.sp, color = tint, maxLines = 1, softWrap = false)
+                                            } else {
+                                                Text(if (quickMode == 2) "明天 09:00（默认）" else if (quickMode == 1) "今天（默认）" else "待规划（默认）", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1, softWrap = false)
+                                            }
+                                            Box(Modifier.size(8.dp).clip(CircleShape).background(projectTint(quickAnchorProject, dark)))
+                                            Text(quickAnchorProject.title, fontSize = 12.sp, color = Pal.projectTextTint(Color(quickAnchorProject.color.toInt()), dark), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            if (quickParsed.hasExplicitPriority) {
+                                                Box(Modifier.clip(RoundedCornerShape(DesignTokens.chip)).background(Pal.prioritySoftBg(quickParsed.priority.toLong(), dark)).padding(horizontal = 5.dp, vertical = 1.dp)) {
+                                                    Text(Pal.priorityFullLabel(quickParsed.priority.toLong()), fontSize = 12.sp, color = Pal.priorityColor(quickParsed.priority.toLong(), dark), maxLines = 1)
+                                                }
+                                            }
+                                        }
+                                        when (mention.state) {
+                                            QuickAdd.ProjectMatchState.AMBIGUOUS -> {
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    Text(quickNotice.ifBlank { "有重名项目，请选择：" }, fontSize = 12.sp, color = Pal.dangerColor(dark), maxLines = 1)
+                                                    mention.candidates.forEach { c ->
+                                                        Box(
+                                                            Modifier.clip(RoundedCornerShape(Pal.radiusCapsule)).background(Candy.soft(DomainKind.TASK, dark)).clickable { quickExplicitProjectId = c.id }.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                        ) { Text(c.title, fontSize = 12.sp, color = Candy.ink(DomainKind.TASK, dark)) }
+                                                    }
+                                                }
+                                            }
+                                            QuickAdd.ProjectMatchState.UNMATCHED -> {
+                                                Text("未匹配 #${mention.rawQuery}，将保留原文本", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1)
+                                            }
+                                            else -> Unit
+                                        }
+                                    }
                                 }
-                                ProjectQuickPill(label = "选日期…", selected = quickMode == 3, dark = dark, onClick = { quickMode = 3; openQuickEditor() })
-                                Spacer(Modifier.width(4.dp))
                             }
-                            Box(
-                                Modifier.size(30.dp).clip(CircleShape).background(tint).clickable { submitQuick() },
-                                contentAlignment = Alignment.Center,
-                            ) { Icon(Icons.Filled.Check, "添加待办", Modifier.size(16.dp), tint = Pal.onAccent(tint)) }
                         }
                         Spacer(Modifier.height(10.dp))
                         val nowDetail = System.currentTimeMillis()
