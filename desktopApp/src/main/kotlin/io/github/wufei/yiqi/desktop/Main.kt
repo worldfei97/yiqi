@@ -927,6 +927,16 @@ fun MainRoot(
                         onEditorBodyFocusChange = onNoteBodyFocusChange,
                         editorController = noteEditorController,
                         onModalStateChange = { paneModalOpen = it },
+                        onOpenProject = { projectId ->
+                            guardedNavigate {
+                                pane = "projects"
+                                listKey = "projects"
+                                selectedProjectId = projectId
+                                focusedProjectTaskId = null
+                                noteEditing = null
+                                searchQuery = ""
+                            }
+                        },
                     )
                     "calendar" -> CalendarPane(
                         dark = dark,
@@ -962,6 +972,15 @@ fun MainRoot(
                                 onCancel = onCancel,
                                 projectId = pid,
                             )
+                        },
+                        onOpenNote = { noteId ->
+                            guardedNavigate {
+                                pane = "notes"
+                                listKey = "note:all"
+                                noteEditing = noteId
+                                selectedProjectId = null
+                                searchQuery = ""
+                            }
                         },
                     )
                     "settings" -> SettingsPane(onModalStateChange = { paneModalOpen = it })
@@ -1227,7 +1246,20 @@ fun MainRoot(
     }
     if (noteEditing != null) {
         val defaultListId = if (pane == "notes") listKey.removePrefix("note:").toLongOrNull() else null
-        NoteEditorDialog(noteEditing!!.takeIf { it > 0 }, defaultListId) {
+        NoteEditorDialog(
+            noteId = noteEditing!!.takeIf { it > 0 },
+            defaultListId = defaultListId,
+            onOpenProject = { projectId ->
+                noteEditing = null
+                guardedNavigate {
+                    pane = "projects"
+                    listKey = "projects"
+                    selectedProjectId = projectId
+                    focusedProjectTaskId = null
+                    searchQuery = ""
+                }
+            },
+        ) {
             DesktopApp.bump()
             noteEditing = null
         }

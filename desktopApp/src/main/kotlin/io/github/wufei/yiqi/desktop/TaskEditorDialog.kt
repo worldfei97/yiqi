@@ -362,7 +362,16 @@ fun EditorDialog(
 
     var title by remember(existing, prefillTitle) { mutableStateOf(initialTitle) }
     var note by remember(existing, prefillNote) { mutableStateOf(initialNote) }
+    val initialExecStatus = remember(existing) {
+        if (existing == null) ProjectMath.TaskExecStatus.TODO
+        else ProjectMath.TaskExecStatus.normalize(existing.exec_status, existing.done)
+    }
     var doneDraft by remember(existing) { mutableStateOf(isTaskDoneFlag(existing?.done)) }
+    var execStatusDraft by remember(existing) { mutableStateOf(initialExecStatus) }
+    val initialFollowUpDate = remember(existing) { existing?.follow_up_date }
+    var followUpDateDraft by remember(existing) { mutableStateOf(initialFollowUpDate) }
+    var followUpPick by remember { mutableStateOf(false) }
+    var followUpDatePick by remember { mutableStateOf(false) }
     var subs by remember(existing) { mutableStateOf(initialSubs) }
     var baselineSubs by remember(existing) { mutableStateOf(initialSubs) }
     var newSubText by remember(existing) { mutableStateOf(TextFieldValue("")) }
@@ -418,6 +427,8 @@ fun EditorDialog(
     val hasChanges = title != initialTitle ||
         note != initialNote ||
         doneDraft != initialDone ||
+        execStatusDraft != initialExecStatus ||
+        followUpDateDraft != initialFollowUpDate ||
         due != initialDue ||
         end != initialEnd ||
         priority != initialPriority ||
@@ -554,6 +565,8 @@ fun EditorDialog(
                 existing, title.trim(), note.trimEnd(), priority, effectiveDue, effectiveEnd,
                 selectedListId, projectId, effectiveReminders, originalReminders, finalSubs, sourceIdeaId, allowDropAttachments,
                 done = doneDraft,
+                execStatus = if (doneDraft) ProjectMath.TaskExecStatus.DONE else ProjectMath.TaskExecStatus.normalize(execStatusDraft, 0L),
+                followUpDate = followUpDateDraft,
             )
             if (existing != null && doneDraft != wasDone) {
                 onToggleTaskDone?.invoke(existing._id, doneDraft)
@@ -635,7 +648,13 @@ fun EditorDialog(
                                                 shape = CircleShape,
                                             )
                                             .clickable(interactionSource = doneInteraction, indication = null) {
-                                                doneDraft = !doneDraft
+                                                val next = !doneDraft
+                                                doneDraft = next
+                                                execStatusDraft = if (next) {
+                                                    ProjectMath.TaskExecStatus.DONE
+                                                } else if (execStatusDraft == ProjectMath.TaskExecStatus.DONE) {
+                                                    ProjectMath.TaskExecStatus.TODO
+                                                } else execStatusDraft
                                             },
                                         contentAlignment = Alignment.Center,
                                     ) {
@@ -860,6 +879,79 @@ fun EditorDialog(
                                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                         color = if (selected) Pal.priorityColor(v, dark) else MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
+                                }
+                            }
+                        }
+
+                        // 4b. 执行状态（与完成态双向联动）
+                        EditorSectionLabel("执行状态", Modifier.padding(top = 12.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            listOf(
+                                ProjectMath.TaskExecStatus.TODO to "待处理",
+                                ProjectMath.TaskExecStatus.IN_PROGRESS to "进行中",
+                                ProjectMath.TaskExecStatus.WAITING to "等待反馈",
+                                ProjectMath.TaskExecStatus.DONE to "已完成",
+                            ).forEach { (status, label) ->
+                                val selected = execStatusDraft == status
+                                val accent = when (status) {
+                                    ProjectMath.TaskExecStatus.DONE -> Pal.successColor(dark)
+                                    ProjectMath.TaskExecStatus.WAITING -> Pal.priorityColor(2L, dark)
+                                    ProjectMath.TaskExecStatus.IN_PROGRESS -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                                Box(
+                                    Modifier.clip(RoundedCornerShape(DesignTokens.chip))
+                                        .background(if (selected) accent.copy(alpha = if (dark) 0.24f else 0.14f) else MaterialTheme.colorScheme.surfaceContainerLow)
+                                        .border(
+                                            if (selected) 1.5.dp else 1.dp,
+                                            if (selected) accent else MaterialTheme.colorScheme.outlineVariant,
+                                            RoundedCornerShape(DesignTokens.chip),
+                                        )
+                                        .clickable {
+                                            execStatusDraft = status
+                                            doneDraft = status == ProjectMath.TaskExecStatus.DONE
+                                        }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                                ) {
+                                    Text(
+                                        label,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+                        if (execStatusDraft == ProjectMath.TaskExecStatus.WAITING) {
+                            EditorSectionLabel("等待反馈跟进日期", Modifier.padding(top = 10.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Box(
+                                    Modifier.weight(1f).clip(RoundedCornerShape(DesignTokens.card))
+                                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), RoundedCornerShape(DesignTokens.card))
+                                        .clickable { followUpPick = true }
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                ) {
+                                    Text(
+                                        followUpDateDraft?.let { "跟进 ${followUpDateText(it)}" } ?: "设置跟进日期（不影响排期与提醒）",
+                                        fontSize = 12.5.sp,
+                                        color = if (followUpDateDraft != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
+                                    )
+                                }
+                                if (followUpDateDraft != null) {
+                                    TextButton(onClick = { followUpDateDraft = null }) {
+                                        Text("清除", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                    }
                                 }
                             }
                         }
@@ -1398,6 +1490,54 @@ fun EditorDialog(
         )
     }
 
+    if (followUpPick) {
+        val today = remember { local(System.currentTimeMillis()).date }
+        AlertDialog(
+            onDismissRequest = { followUpPick = false },
+            title = { Text("等待反馈跟进日期") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(
+                        "明天" to today.plus(DatePeriod(days = 1)),
+                        "3天后" to today.plus(DatePeriod(days = 3)),
+                        "下周" to today.plus(DatePeriod(days = 7)),
+                    ).forEach { (label, date) ->
+                        TextButton(onClick = {
+                            followUpDateDraft = followUpMillisAt(date)
+                            followUpPick = false
+                        }) { Text(label) }
+                    }
+                    TextButton(onClick = {
+                        followUpPick = false
+                        followUpDatePick = true
+                    }) { Text("自定义日期…") }
+                    if (followUpDateDraft != null) {
+                        TextButton(onClick = {
+                            followUpDateDraft = null
+                            followUpPick = false
+                        }) { Text("清除跟进日期", color = Pal.dangerColor(dark)) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { followUpPick = false }) { Text("取消") } },
+        )
+    }
+    if (followUpDatePick) {
+        val state = rememberDatePickerState(initialSelectedDateMillis = followUpDateDraft ?: System.currentTimeMillis())
+        DatePickerDialog(
+            onDismissRequest = { followUpDatePick = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    state.selectedDateMillis?.let { picked ->
+                        val d = Instant.fromEpochMilliseconds(picked).toLocalDateTime(TimeZone.UTC).date
+                        followUpDateDraft = followUpMillisAt(d)
+                    }
+                    followUpDatePick = false
+                }) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = { followUpDatePick = false }) { Text("取消") } },
+        ) { DatePicker(state) }
+    }
     if (datePick) {
         val state = rememberDatePickerState(initialSelectedDateMillis = due ?: System.currentTimeMillis())
         DatePickerDialog(
@@ -1632,6 +1772,8 @@ private fun saveTask(
     sourceIdeaId: Long? = null,
     allowDropAttachments: Boolean = true,
     done: Boolean = false,
+    execStatus: Long = ProjectMath.TaskExecStatus.TODO,
+    followUpDate: Long? = null,
 ) {
     val db = DesktopApp.db
     val now = System.currentTimeMillis()
@@ -1690,6 +1832,17 @@ private fun saveTask(
             } else if (!done && existing.done != 0L) {
                 db.yiqi.tasksQueries.unmarkTask(now, existing._id)
             }
+            val finalExec = if (done) ProjectMath.TaskExecStatus.DONE else ProjectMath.TaskExecStatus.normalize(execStatus, 0L)
+            db.yiqi.tasksQueries.setTaskExecStatus(
+                exec_status = finalExec,
+                done = if (done) 1L else 0L,
+                completed = if (done) (existing.completed ?: now) else null,
+                updated_at = now,
+                _id = existing._id,
+            )
+            if (followUpDate != existing.follow_up_date) {
+                db.yiqi.tasksQueries.setTaskFollowUpDate(followUpDate, now, existing._id)
+            }
             if (reminders != originalReminders || (due == null && originalReminders.isNotEmpty())) {
                 Reminds.replace(db, existing._id, if (due != null) reminders else emptyList(), now)
             }
@@ -1726,11 +1879,33 @@ private fun saveTask(
                 db.yiqi.tasksQueries.insertProjectTask(title, note, priority, now, due, end, projectId, sort, uuid, now)
                 val id = db.yiqi.tasksQueries.selectTaskIdByUuid(uuid).executeAsOne()
                 if (due != null && reminders.isNotEmpty()) Reminds.replace(db, id, reminders)
+                val finalExec = if (done) ProjectMath.TaskExecStatus.DONE else ProjectMath.TaskExecStatus.normalize(execStatus, 0L)
+                if (finalExec != ProjectMath.TaskExecStatus.TODO || followUpDate != null) {
+                    db.yiqi.tasksQueries.setTaskExecStatus(
+                        exec_status = finalExec,
+                        done = if (done) 1L else 0L,
+                        completed = if (done) now else null,
+                        updated_at = now,
+                        _id = id,
+                    )
+                    if (followUpDate != null) db.yiqi.tasksQueries.setTaskFollowUpDate(followUpDate, now, id)
+                }
                 replaceSubs(id)
             } else {
                 db.yiqi.tasksQueries.insertOneOff(title, note, priority, 0, now, due!!, end, listId, uuid, now)
                 val id = db.yiqi.tasksQueries.selectTaskIdByUuid(uuid).executeAsOne()
                 if (reminders.isNotEmpty()) Reminds.replace(db, id, reminders)
+                val finalExec = if (done) ProjectMath.TaskExecStatus.DONE else ProjectMath.TaskExecStatus.normalize(execStatus, 0L)
+                if (finalExec != ProjectMath.TaskExecStatus.TODO || followUpDate != null) {
+                    db.yiqi.tasksQueries.setTaskExecStatus(
+                        exec_status = finalExec,
+                        done = if (done) 1L else 0L,
+                        completed = if (done) now else null,
+                        updated_at = now,
+                        _id = id,
+                    )
+                    if (followUpDate != null) db.yiqi.tasksQueries.setTaskFollowUpDate(followUpDate, now, id)
+                }
                 replaceSubs(id)
             }
         }

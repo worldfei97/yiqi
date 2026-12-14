@@ -159,6 +159,7 @@ fun NotesPane(
     onEditorBodyFocusChange: (Boolean) -> Unit = {},
     editorController: NoteEditorController? = null,
     onModalStateChange: (Boolean) -> Unit = {},
+    onOpenProject: (Long) -> Unit = {},
 ) {
     val db = DesktopApp.db
     val scope = rememberCoroutineScope()
@@ -453,6 +454,7 @@ fun NotesPane(
                                         editorNonce += 1
                                     }
                                 },
+                                onOpenProject = onOpenProject,
                                 onClose = {
                                     if (activeId < 0L) {
                                         selectedNoteId = filtered.firstOrNull()?._id

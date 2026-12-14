@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -78,6 +79,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -100,6 +102,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import io.github.wufei.yiqi.core.ProjectActions
+import io.github.wufei.yiqi.core.ProjectMath
 import io.github.wufei.yiqi.db.Attachments
 import io.github.wufei.yiqi.db.Lists
 import io.github.wufei.yiqi.db.Notes
@@ -122,7 +126,7 @@ import kotlin.math.hypot
 
 /** 弹窗形态记事编辑器（用于窄屏 < 820dp 或从 Ctrl+K 全局搜索跨页直达），自动受主窗可用宽高钳制绝不裁切。 */
 @Composable
-fun NoteEditorDialog(noteId: Long?, defaultListId: Long? = null, onClose: () -> Unit) {
+fun NoteEditorDialog(noteId: Long?, defaultListId: Long? = null, onOpenProject: (Long) -> Unit = {}, onClose: () -> Unit) {
     var viewMode by remember(noteId) { mutableStateOf(if (noteId != null) NoteViewMode.READ else NoteViewMode.EDIT) }
     val controller = remember(noteId) { NoteEditorController() }
     val backdropInteraction = remember { MutableInteractionSource() }
@@ -158,6 +162,7 @@ fun NoteEditorDialog(noteId: Long?, defaultListId: Long? = null, onClose: () -> 
                     embedded = false,
                     controller = controller,
                     onViewModeChange = { viewMode = it },
+                    onOpenProject = onOpenProject,
                     onClose = onClose,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -181,12 +186,14 @@ internal fun NoteEditorPanel(
     onBodyFocusChange: (Boolean) -> Unit = {},
     onSavedNoteId: (Long) -> Unit = {},
     onDeleted: (Long) -> Unit = {},
+    onOpenProject: (Long) -> Unit = {},
     onClose: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val db = DesktopApp.db
     val scope = rememberCoroutineScope()
     val version = DesktopApp.dataVersion.value
+    val darkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
 
     var currentNoteId by remember(noteId) { mutableStateOf(noteId) }
     val initialNote = remember(noteId) {
@@ -201,6 +208,12 @@ internal fun NoteEditorPanel(
         currentNoteId?.let { id ->
             db.yiqi.notesQueries.selectAllNotes().executeAsList().firstOrNull { it._id == id }?.pin ?: 0L
         } ?: 0L
+    }
+    val linkedProjects = remember(version, currentNoteId) {
+        currentNoteId?.let { id -> ProjectActions.selectLinkedProjectsForNote(db, id) } ?: emptyList()
+    }
+    val allAliveProjects = remember(version) {
+        ProjectMath.sortProjects(db.yiqi.projectsQueries.selectAliveProjects().executeAsList())
     }
 
     // 基准已保存快照
@@ -244,6 +257,7 @@ internal fun NoteEditorPanel(
     }
 
     var showListMenu by remember { mutableStateOf(false) }
+    var showLinkProjectMenu by remember { mutableStateOf(false) }
     var showInlineNewList by remember { mutableStateOf(false) }
     var confirmExit by remember { mutableStateOf(false) }
     var statusHint by remember { mutableStateOf("") }
@@ -826,6 +840,82 @@ internal fun NoteEditorPanel(
                                     showInlineNewList = true
                                 },
                             )
+                        }
+                    }
+                }
+
+                // 5.5 顶部元信息区：已关联项目彩色胶囊 + 快速关联/解除关联
+                if (currentNoteId != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    ) {
+                        linkedProjects.forEach { p ->
+                            val tint = Pal.paint(Color(p.color.toInt()), darkSurface)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.clip(RoundedCornerShape(Pal.radiusCapsule))
+                                    .background(tint.copy(alpha = 0.14f))
+                                    .border(1.dp, tint.copy(alpha = 0.45f), RoundedCornerShape(Pal.radiusCapsule))
+                                    .padding(start = 8.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                            ) {
+                                Box(Modifier.size(7.dp).clip(androidx.compose.foundation.shape.CircleShape).background(tint))
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    p.title,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Pal.projectTextTint(Color(p.color.toInt()), darkSurface),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 140.dp).clickable { onOpenProject(p._id) },
+                                )
+                                Box(
+                                    Modifier.size(18.dp).clip(androidx.compose.foundation.shape.CircleShape).clickable {
+                                        val noteId = currentNoteId ?: return@clickable
+                                        ProjectActions.unlinkNoteFromProject(db, p._id, noteId, System.currentTimeMillis())
+                                        statusHint = "已解除与项目「${p.title}」的关联；原记事与附件完好保留"
+                                        DesktopApp.bump()
+                                    },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text("×", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                        Box {
+                            TextButton(
+                                onClick = { showLinkProjectMenu = true },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) { Text("+ 关联项目", fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                            DropdownMenu(expanded = showLinkProjectMenu, onDismissRequest = { showLinkProjectMenu = false }) {
+                                val linkedIds = linkedProjects.mapTo(HashSet()) { it._id }
+                                val candidates = allAliveProjects.filter { it._id !in linkedIds }
+                                if (candidates.isEmpty()) {
+                                    DropdownMenuItem(text = { Text("没有可关联的项目") }, onClick = { showLinkProjectMenu = false })
+                                } else {
+                                    candidates.forEach { p ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Box(Modifier.size(8.dp).clip(androidx.compose.foundation.shape.CircleShape).background(Pal.paint(Color(p.color.toInt()), darkSurface)))
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text(p.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                }
+                                            },
+                                            onClick = {
+                                                showLinkProjectMenu = false
+                                                val noteId = currentNoteId ?: return@DropdownMenuItem
+                                                ProjectActions.linkNoteToProject(db, p._id, noteId, System.currentTimeMillis())
+                                                statusHint = "已关联到项目「${p.title}」"
+                                                DesktopApp.bump()
+                                            },
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

@@ -97,6 +97,7 @@ import androidx.compose.ui.unit.sp
 import io.github.wufei.yiqi.core.ProjectActions
 import io.github.wufei.yiqi.core.ProjectMath
 import io.github.wufei.yiqi.core.QuickAdd
+import io.github.wufei.yiqi.core.TaskActions
 import io.github.wufei.yiqi.core.TaskGrouper
 import io.github.wufei.yiqi.core.TaskReschedule
 import io.github.wufei.yiqi.core.TaskTime
@@ -167,6 +168,7 @@ fun ProjectsPane(
         onEditTask(-1L, due, prio, focus)
     },
     onCreateProjectTaskDetailed: ((projectId: Long, prefillDue: Long?, prefillPriority: Long?, prefillTitle: String?, prefillEnd: Long?, onSaved: () -> Unit, onCancel: () -> Unit) -> Unit)? = null,
+    onOpenNote: (Long) -> Unit = {},
 ) {
     val db = DesktopApp.db
     val allProjects = remember(version) {
@@ -200,7 +202,7 @@ fun ProjectsPane(
     }
 
     var viewMode by remember { mutableStateOf(ProjectViewMode.LIST) }
-    var quadrantMode by remember { mutableStateOf(ProjectQuadrantMode.BY_PROJECT) }
+    var viewModeProjectId by remember { mutableStateOf<Long?>(null) }
     var expandedTaskIds by remember { mutableStateOf(setOf<Long>()) }
     var collapsedSubIds by remember { mutableStateOf(setOf<Long>()) }
     var doneCollapsed by remember { mutableStateOf(true) }
@@ -215,10 +217,16 @@ fun ProjectsPane(
     var deletingTask by remember { mutableStateOf<Tasks?>(null) }
     var deletingSub by remember { mutableStateOf<Pair<Subs, Int>?>(null) }
     var undoBanner by remember { mutableStateOf<DesktopUndoBanner?>(null) }
+    var boardModal by remember { mutableStateOf(false) }
+    var allDonePromptDismissedIds by remember { mutableStateOf(setOf<Long>()) }
+    var showTemplatePicker by remember { mutableStateOf(false) }
+    var saveTemplateProject by remember { mutableStateOf<Projects?>(null) }
+    var linkNoteDialogProjectId by remember { mutableStateOf<Long?>(null) }
 
     val anyModal = showNewProject || editingProjectId != null || deletingProject != null ||
         archivingProject != null || moveTaskIds != null || promotingSub != null ||
-        legacyConvertIds != null || deletingTask != null || deletingSub != null
+        legacyConvertIds != null || deletingTask != null || deletingSub != null ||
+        boardModal || showTemplatePicker || saveTemplateProject != null || linkNoteDialogProjectId != null
     LaunchedEffect(anyModal) { onModalStateChange(anyModal) }
     DisposableEffect(Unit) { onDispose { onModalStateChange(false) } }
 
@@ -242,16 +250,32 @@ fun ProjectsPane(
     }
 
     fun updatePriority(task: Tasks, priority: Long) {
-        db.yiqi.tasksQueries.updateOneOff(
-            task.title,
-            task.note,
-            Pal.normalizePriority(priority),
-            task.due,
-            task.end?.takeIf { it > 0L },
-            task.list_id,
-            System.currentTimeMillis(),
-            task._id,
-        )
+        val normalized = Pal.normalizePriority(priority)
+        val (updated, undo) = TaskActions.setTasksPriority(db, listOf(task._id), normalized, System.currentTimeMillis())
+        if (updated > 0) {
+            undoBanner = DesktopUndoBanner(
+                message = "已将「${task.title}」移至${Pal.priorityFullLabel(normalized)}",
+                onUndo = {
+                    TaskActions.undoBatchAction(db, undo, System.currentTimeMillis())
+                    bump()
+                },
+            )
+        }
+        bump()
+    }
+
+    fun setProjectView(projectId: Long, mode: ProjectViewMode) {
+        viewMode = mode
+        viewModeProjectId = projectId
+        ProjectActions.setProjectDefaultView(db, projectId, mode.key, System.currentTimeMillis())
+        bump()
+    }
+
+    fun toggleDoneWithPet(task: Tasks) {
+        val now = System.currentTimeMillis()
+        val markDone = task.done == 0L
+        ProjectActions.setMainTaskDone(db, task._id, markDone, now)
+        if (markDone) DesktopPetController.onYiqiGoalCompleted(task.title)
         bump()
     }
 
@@ -310,6 +334,18 @@ fun ProjectsPane(
     if (selectedProjectId != null && selectedSummary == null) {
         LaunchedEffect(selectedProjectId) { onSelectProject(null) }
     }
+    // 切换项目时按 ProjectMath.ProjectView.normalize(proj.default_view) 恢复该项目上次视图
+    LaunchedEffect(selectedProjectId, selectedSummary?.summary?.project?.default_view) {
+        val pid = selectedProjectId
+        val proj = selectedSummary?.summary?.project
+        if (pid == null || proj == null) {
+            viewModeProjectId = null
+            viewMode = ProjectViewMode.LIST
+        } else if (viewModeProjectId != pid) {
+            viewModeProjectId = pid
+            viewMode = ProjectViewMode.fromKey(proj.default_view)
+        }
+    }
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         if (selectedSummary == null) {
@@ -318,7 +354,9 @@ fun ProjectsPane(
                 Modifier.widthIn(max = 1180.dp).fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp),
             ) {
                 val compactBar = maxWidth < 720.dp
+                val narrowTemplateMenu = maxWidth < 640.dp
                 var compactSearchExpanded by remember { mutableStateOf(false) }
+                var listMoreMenuOpen by remember { mutableStateOf(false) }
                 LaunchedEffect(compactBar, searchQuery) {
                     if (compactBar && searchQuery.isNotBlank()) compactSearchExpanded = true
                 }
@@ -364,6 +402,25 @@ fun ProjectsPane(
                             }
                             Spacer(Modifier.width(4.dp))
                         }
+                        if (narrowTemplateMenu) {
+                            Box {
+                                IconButton(onClick = { listMoreMenuOpen = true }, modifier = Modifier.size(34.dp)) {
+                                    Icon(Icons.Filled.MoreVert, "更多", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                DropdownMenu(expanded = listMoreMenuOpen, onDismissRequest = { listMoreMenuOpen = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text("从模板新建…", maxLines = 1, softWrap = false) },
+                                        onClick = { listMoreMenuOpen = false; showTemplatePicker = true },
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(4.dp))
+                        } else {
+                            TextButton(onClick = { showTemplatePicker = true }) {
+                                Text("从模板新建", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+                            }
+                            Spacer(Modifier.width(4.dp))
+                        }
                         Button(onClick = { showNewProject = true }, shape = RoundedCornerShape(Pal.radiusCapsule)) {
                             Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
@@ -402,6 +459,10 @@ fun ProjectsPane(
                         }
                     }
                     Spacer(Modifier.height(10.dp))
+                    undoBanner?.let { b ->
+                        UndoNoticeBanner(banner = b, dark = dark, onDismiss = { undoBanner = null })
+                        Spacer(Modifier.height(8.dp))
+                    }
                     if (visibleProjects.isEmpty()) {
                         EmptyMascotState(
                             text = when {
@@ -438,6 +499,7 @@ fun ProjectsPane(
                                         onArchive = { openArchive(project) },
                                         onReopen = { ProjectActions.setProjectStatus(db, project._id, ProjectMath.ProjectStatus.ACTIVE, System.currentTimeMillis()); bump() },
                                         onDelete = { deletingProject = project },
+                                        onSaveTemplate = { saveTemplateProject = project },
                                     )
                                 }
                             }
@@ -450,6 +512,10 @@ fun ProjectsPane(
             // ---------------- 单项目详情视图 ----------------
             val proj = selectedSummary.summary.project
             val tint = projectTint(proj, dark)
+            val linkedNotes = remember(version, proj._id, selectedSummary) {
+                ProjectActions.selectLinkedNotesForProject(db, proj._id)
+            }
+            var linkedNotesExpanded by remember(proj._id) { mutableStateOf(true) }
             BoxWithConstraints(
                 Modifier.widthIn(max = if (viewMode == ProjectViewMode.LIST) 1180.dp else 1560.dp)
                     .fillMaxSize().padding(horizontal = 24.dp, vertical = 18.dp),
@@ -493,6 +559,7 @@ fun ProjectsPane(
                             }
                             DesktopContextMenu(expanded = detailMenuOpen, offset = DpOffset((-140).dp, 4.dp), onDismissRequest = { detailMenuOpen = false }) {
                                 DesktopMenuItem("编辑项目", Icons.Filled.Edit) { detailMenuOpen = false; editingProjectId = proj._id }
+                                DesktopMenuItem("保存为模板", Icons.Filled.Share) { detailMenuOpen = false; saveTemplateProject = proj }
                                 DesktopMenuItem(if (proj.pin == 0L) "置顶项目" else "取消置顶", IcPushPin) {
                                     detailMenuOpen = false
                                     ProjectActions.setProjectPin(db, proj._id, if (proj.pin == 0L) 1L else 0L, System.currentTimeMillis()); bump()
@@ -516,52 +583,143 @@ fun ProjectsPane(
                     }
                     Spacer(Modifier.height(6.dp))
                     BoxWithConstraints(Modifier.fillMaxWidth()) {
-                        val tight = maxWidth < 640.dp
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        val tight = maxWidth < 720.dp
+                        val summary = selectedSummary.summary
+                        val progressText = projectProgressText(summary.totalTasks, summary.progress)
+                        val subtaskText = if (summary.totalSubs == 0) "暂无子任务" else {
+                            "${summary.doneSubs}/${summary.totalSubs} (${(summary.subtaskProgress.coerceIn(0f, 1f) * 100).toInt()}%)"
+                        }
+                        val todayDate = remember(nowMs / 60_000L) { local(nowMs).date }
+                        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                if (proj.target_date != null) {
+                                    Text("目标 ${projectTargetText(proj.target_date)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                }
+                                if (proj.description.isNotBlank()) {
+                                    Text(
+                                        proj.description,
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = if (tight) 2 else 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                } else {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxWidth()) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        if (proj.target_date != null) {
-                                            Text("目标 ${projectTargetText(proj.target_date)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text("主任务进度", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                                        Spacer(Modifier.weight(1f))
+                                        Text(progressText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = tint, maxLines = 1)
+                                    }
+                                    Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(Pal.radiusCapsule)).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+                                        if (summary.totalTasks > 0) {
+                                            Box(Modifier.fillMaxWidth(summary.progress.coerceIn(0f, 1f)).height(6.dp).clip(RoundedCornerShape(Pal.radiusCapsule)).background(tint))
                                         }
-                                        Text(
-                                            "主任务 ${selectedSummary.summary.doneTasks}/${selectedSummary.summary.totalTasks} · 子任务 ${selectedSummary.summary.doneSubs}/${selectedSummary.summary.totalSubs} · 待规划 ${selectedSummary.summary.unscheduledCount}",
-                                            fontSize = 12.sp, color = MaterialTheme.colorScheme.outline,
-                                            maxLines = if (tight) 2 else 1, overflow = TextOverflow.Ellipsis,
-                                        )
                                     }
-                                    if (proj.description.isNotBlank()) {
-                                        Text(proj.description, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(Pal.radiusCapsule)).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
-                                        Box(Modifier.fillMaxWidth(selectedSummary.summary.progress.coerceIn(0f, 1f)).height(5.dp).clip(RoundedCornerShape(Pal.radiusCapsule)).background(tint))
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("已完成 ${summary.doneTasks}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                        Text("未完成 ${summary.openTasks}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                        if (summary.overdueCount > 0) {
+                                            Box(
+                                                Modifier.clip(RoundedCornerShape(Pal.radiusCapsule))
+                                                    .background(Pal.dangerColor(dark).copy(alpha = if (dark) 0.22f else 0.12f))
+                                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                                            ) {
+                                                Text("逾期 ${summary.overdueCount}", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Pal.dangerColor(dark), maxLines = 1)
+                                            }
+                                        }
                                     }
                                 }
-                                Spacer(Modifier.width(10.dp))
-                                SingleChoiceSegmentedButtonRow(Modifier.width(if (tight) 168.dp else 204.dp)) {
-                                    listOf(
-                                        ProjectViewMode.LIST to "列表",
-                                        ProjectViewMode.QUADRANTS to "三象图",
-                                        ProjectViewMode.GRAPH to "连接图",
-                                    ).forEachIndexed { idx, (mode, label) ->
-                                        SegmentedButton(
-                                            selected = viewMode == mode,
-                                            onClick = { viewMode = mode },
-                                            icon = {},
-                                            shape = SegmentedButtonDefaults.itemShape(idx, 3),
-                                        ) { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text("子任务进度", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                                        Spacer(Modifier.weight(1f))
+                                        Text(subtaskText, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                    }
+                                    Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(Pal.radiusCapsule)).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+                                        if (summary.totalSubs > 0) {
+                                            Box(Modifier.fillMaxWidth(summary.subtaskProgress.coerceIn(0f, 1f)).height(6.dp).clip(RoundedCornerShape(Pal.radiusCapsule)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)))
+                                        }
+                                    }
+                                    Text("待规划 ${summary.unscheduledCount} · 已排期 ${summary.scheduledCount}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1)
+                                }
+                            }
+                            summary.nextTask?.let { next ->
+                                val nt = next.task
+                                val nextBadge = formatTaskTimeBadge(
+                                    TaskTime.classify(nt.done != 0L, nt.due, nt.end, desktopZone, nowMs),
+                                    nt.due, nt.end, todayDate, desktopZone,
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(DesignTokens.card),
+                                    color = tint.copy(alpha = if (dark) 0.16f else 0.09f),
+                                    border = BorderStroke(1.dp, tint.copy(alpha = 0.45f)),
+                                    modifier = Modifier.fillMaxWidth().clickable { onEditTask(nt._id, null, null, false) },
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
+                                        Box(
+                                            Modifier.clip(RoundedCornerShape(Pal.radiusCapsule)).background(tint.copy(alpha = 0.2f)).padding(horizontal = 6.dp, vertical = 1.dp),
+                                        ) { Text("下一项待办", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = tint, maxLines = 1) }
+                                        Spacer(Modifier.width(8.dp))
+                                        Box(
+                                            Modifier.size(16.dp).clip(CircleShape).border(2.dp, tint, CircleShape).clickable { toggleDone(nt) },
+                                        )
+                                        Spacer(Modifier.width(7.dp))
+                                        Text(
+                                            nt.title,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (nt.due == null) {
+                                            Text("待规划", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1)
+                                        } else if (nextBadge.text.isNotEmpty()) {
+                                            Text(
+                                                nextBadge.text,
+                                                fontSize = 12.sp,
+                                                color = when (nextBadge.tone) {
+                                                    TaskTimeBadgeTone.DANGER -> Pal.dangerColor(dark)
+                                                    TaskTimeBadgeTone.WARNING -> Pal.priorityColor(2L, dark)
+                                                    TaskTimeBadgeTone.ACCENT -> Candy.ink(DomainKind.TASK, dark)
+                                                    TaskTimeBadgeTone.NORMAL, TaskTimeBadgeTone.MUTED -> MaterialTheme.colorScheme.outline
+                                                },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
                                 }
                             }
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                Spacer(Modifier.weight(1f))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                                ) {
+                                    ProjectViewMode.entries.forEach { mode ->
+                                        FilterPill(
+                                            label = mode.label,
+                                            selected = viewMode == mode,
+                                            dark = dark,
+                                            onClick = { setProjectView(proj._id, mode) },
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(8.dp))
                                 Button(
                                     onClick = { onCreateProjectTask(proj._id, null, null, false) },
                                     shape = RoundedCornerShape(Pal.radiusCapsule),
                                 ) {
                                     Icon(Icons.Filled.Add, null, Modifier.size(17.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("新建待办", maxLines = 1, softWrap = false)
+                                    Text("+ 新建待办", maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -571,6 +729,119 @@ fun ProjectsPane(
                         UndoNoticeBanner(banner = b, dark = dark, onDismiss = { undoBanner = null })
                         Spacer(Modifier.height(8.dp))
                     }
+                    // 5.3 全部主任务完成提示：仅提示用户确认，绝不强制或自动归档
+                    if (proj.status == ProjectMath.ProjectStatus.ACTIVE &&
+                        selectedSummary.summary.allMainTasksDone &&
+                        proj._id !in allDonePromptDismissedIds
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(DesignTokens.card),
+                            color = Candy.soft(DomainKind.TASK, dark),
+                            border = BorderStroke(1.dp, Candy.main(DomainKind.TASK).copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
+                            ) {
+                                Text(
+                                    "所有主任务已完成，是否标记项目为已完成？",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Candy.ink(DomainKind.TASK, dark),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = {
+                                        ProjectActions.setProjectStatus(db, proj._id, ProjectMath.ProjectStatus.COMPLETED, System.currentTimeMillis())
+                                        bump()
+                                    },
+                                ) { Text("标记项目完成", fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                                TextButton(
+                                    onClick = { allDonePromptDismissedIds = allDonePromptDismissedIds + proj._id },
+                                ) { Text("暂不", fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                            }
+                        }
+                        Spacer(Modifier.height(7.dp))
+                    }
+                    // 5.5 项目关联记事（可折叠资料区）
+                    Surface(
+                        shape = RoundedCornerShape(DesignTokens.card),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = Pal.softCardBorder(MaterialTheme.colorScheme),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f).clickable { linkedNotesExpanded = !linkedNotesExpanded },
+                                ) {
+                                    Text(if (linkedNotesExpanded) "▾" else "▸", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("关联记事 (${linkedNotes.size})", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                TextButton(
+                                    onClick = { linkNoteDialogProjectId = proj._id },
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                ) { Text("+ 关联已有记事", fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                                TextButton(
+                                    onClick = {
+                                        val newId = ProjectActions.createNoteForProject(
+                                            db = db,
+                                            projectId = proj._id,
+                                            title = "未命名记事",
+                                            body = "",
+                                            nowMillis = System.currentTimeMillis(),
+                                        )
+                                        if (newId != null) {
+                                            bump()
+                                            onOpenNote(newId)
+                                        }
+                                    },
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                ) { Text("+ 新建记事", fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                            }
+                            if (linkedNotesExpanded) {
+                                if (linkedNotes.isEmpty()) {
+                                    Text("暂无关联记事，可将已有记事关联到此项目，或在项目下新建记事。", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 16.dp, top = 2.dp, bottom = 4.dp))
+                                } else {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.fillMaxWidth().heightIn(max = 132.dp).padding(start = 16.dp, top = 2.dp, bottom = 4.dp).verticalScroll(rememberScrollState()),
+                                    ) {
+                                        linkedNotes.forEach { note ->
+                                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                                Column(
+                                                    Modifier.weight(1f).clickable { onOpenNote(note._id) }.padding(vertical = 3.dp),
+                                                ) {
+                                                    Text(note.title.ifBlank { "无标题记事" }, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text("更新于 ${dateHead(note.updated)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1)
+                                                }
+                                                TextButton(
+                                                    onClick = {
+                                                        val now = System.currentTimeMillis()
+                                                        ProjectActions.unlinkNoteFromProject(db, proj._id, note._id, now)
+                                                        undoBanner = DesktopUndoBanner(
+                                                            message = "已解除与「${note.title.ifBlank { "无标题记事" }}」的关联；原记事与附件完好保留",
+                                                            undoLabel = "重新关联",
+                                                            onUndo = {
+                                                                ProjectActions.linkNoteToProject(db, proj._id, note._id, System.currentTimeMillis())
+                                                                bump()
+                                                            },
+                                                        )
+                                                        bump()
+                                                    },
+                                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                                ) { Text("解除关联", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1, softWrap = false) }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(7.dp))
                     if (viewMode == ProjectViewMode.LIST) {
                         // Phase 4.4 项目内快速添加：接入 QuickAdd.parseRich 实时预览与 #项目 补全；
                         // 未输入明确 #其他项目 时默认继承当前项目 proj._id。
@@ -1022,54 +1293,138 @@ fun ProjectsPane(
                             }
                             DesktopVerticalScrollbar(detailListState)
                         }
-                    } else if (viewMode == ProjectViewMode.QUADRANTS) {
-                        val allItems = remember(selectedSummary, allSubs, version) {
-                            selectedSummary.allTasks.map { toProjectTaskItem(it, selectedSummary.subsByTask, desktopZone, nowMs) }
-                        }
-                        Column(Modifier.fillMaxSize()) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                            ) {
-                                listOf(
-                                    ProjectQuadrantMode.BY_PROJECT to "按待办优先级",
-                                    ProjectQuadrantMode.BY_SUBTASK to "按子任务优先级",
-                                ).forEach { (mode, label) ->
-                                    FilterPill(label = label, selected = quadrantMode == mode, dark = dark, onClick = { quadrantMode = mode })
+                    } else if (viewMode == ProjectViewMode.KANBAN) {
+                        ProjectKanbanBoard(
+                            dark = dark,
+                            projectId = proj._id,
+                            projectSummary = selectedSummary,
+                            onEditTask = { id -> onEditTask(id, null, null, false) },
+                            onToggleDone = { task -> toggleDone(task) },
+                            onSetFollowUpDate = { task, followUp ->
+                                ProjectActions.setTaskFollowUpDate(db, task._id, followUp, System.currentTimeMillis())
+                                bump()
+                            },
+                            onRescheduleDate = { task, date ->
+                                val now = System.currentTimeMillis()
+                                if (task.due == null) {
+                                    val due = if (date == local(now).date) TaskTime.defaultTodayDueMillis(now, desktopZone)
+                                    else TaskTime.defaultDateDueMillis(date, desktopZone)
+                                    ProjectActions.scheduleMainTask(db, task._id, due, null, now)
+                                } else {
+                                    TaskReschedule.rescheduleTaskToDate(db, task._id, date, desktopZone, now)
                                 }
-                            }
-                            if (quadrantMode == ProjectQuadrantMode.BY_PROJECT) {
-                                val buckets = remember(allItems) { ProjectTaskModel.bucketByPriority(allItems) }
-                                ProjectQuadrantsBoard(
-                                    dark = dark,
-                                    buckets = buckets,
-                                    onCreateWithPriority = { prio -> onCreateProjectTask(proj._id, null, prio, true) },
-                                    onToggleDone = { item -> toggleDone(item.task) },
-                                    onEdit = { id -> onEditTask(id, null, null, false) },
-                                    onChangePriority = { item, p -> updatePriority(item.task, p) },
-                                    onFocusInGraph = { viewMode = ProjectViewMode.GRAPH },
-                                    onDelete = { item -> deletingTask = item.task },
-                                    onRequestDeleteSub = ::requestDeleteSub,
-                                    modifier = Modifier.fillMaxSize(),
+                                bump()
+                            },
+                            onMoveTask = { taskId, targetStatus, orderedColumnIds ->
+                                val target = allTasks.firstOrNull { it._id == taskId }
+                                val now = System.currentTimeMillis()
+                                val ok = ProjectActions.moveTaskInKanban(
+                                    db = db,
+                                    projectId = proj._id,
+                                    taskId = taskId,
+                                    targetExecStatus = targetStatus,
+                                    orderedTargetColumnTaskIds = orderedColumnIds,
+                                    nowMillis = now,
                                 )
-                            } else {
-                                val subBuckets = remember(allItems) { ProjectTaskModel.bucketSubtasksByPriority(allItems) }
-                                SubtaskQuadrantsBoard(
-                                    dark = dark,
-                                    buckets = subBuckets,
-                                    onToggleSub = { sub -> ProjectActions.toggleSubtaskCascade(db, sub._id, sub.done == 0L, System.currentTimeMillis()); bump() },
-                                    onChangeSubPriority = { sub, p -> ProjectActions.setSubtaskPriority(db, sub._id, p, System.currentTimeMillis()); bump() },
-                                    onAddChildSub = { taskId, parentSubId, title ->
-                                        ProjectActions.addSubtask(db, taskId, title, System.currentTimeMillis(), parentId = parentSubId); bump()
-                                    },
-                                    onFocusTaskInGraph = { viewMode = ProjectViewMode.GRAPH },
-                                    onEditTask = { id -> onEditTask(id, null, null, false) },
-                                    onDeleteSub = ::requestDeleteSub,
-                                    modifier = Modifier.fillMaxSize(),
+                                if (ok) {
+                                    if (targetStatus == ProjectMath.TaskExecStatus.DONE && target != null && target.done == 0L) {
+                                        DesktopPetController.onYiqiGoalCompleted(target.title)
+                                    }
+                                    bump()
+                                }
+                                ok
+                            },
+                            onMoveInColumn = { task, up ->
+                                val status = ProjectMath.TaskExecStatus.normalize(task.exec_status, task.done)
+                                val columnIds = selectedSummary.tasksInExecStatus(status).map { it.task._id }.toMutableList()
+                                val idx = columnIds.indexOf(task._id)
+                                val swapIdx = if (up) idx - 1 else idx + 1
+                                if (idx >= 0 && swapIdx in columnIds.indices) {
+                                    val tmp = columnIds[idx]
+                                    columnIds[idx] = columnIds[swapIdx]
+                                    columnIds[swapIdx] = tmp
+                                    ProjectActions.moveTaskInKanban(
+                                        db = db,
+                                        projectId = proj._id,
+                                        taskId = task._id,
+                                        targetExecStatus = status,
+                                        orderedTargetColumnTaskIds = columnIds,
+                                        nowMillis = System.currentTimeMillis(),
+                                    )
+                                    bump()
+                                }
+                            },
+                            onCreateTask = { status, title ->
+                                val now = System.currentTimeMillis()
+                                val id = ProjectActions.addMainTask(
+                                    db = db,
+                                    projectId = proj._id,
+                                    title = title,
+                                    priority = 0L,
+                                    due = null,
+                                    nowMillis = now,
                                 )
-                            }
-                        }
+                                if (id != null && status != ProjectMath.TaskExecStatus.TODO) {
+                                    ProjectActions.setTaskExecStatus(db, id, status, now)
+                                }
+                                bump()
+                            },
+                            onDeleteTask = { deletingTask = it },
+                            onModalStateChange = { boardModal = it },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else if (viewMode == ProjectViewMode.CALENDAR) {
+                        ProjectCalendarView(
+                            dark = dark,
+                            projectId = proj._id,
+                            projectSummary = selectedSummary,
+                            onEditTask = { id -> onEditTask(id, null, null, false) },
+                            onToggleDone = { task -> toggleDone(task) },
+                            onCreateOnDate = { date ->
+                                val now = System.currentTimeMillis()
+                                val due = if (date == local(now).date) TaskTime.defaultTodayDueMillis(now, desktopZone)
+                                else TaskTime.defaultDateDueMillis(date, desktopZone)
+                                onCreateProjectTask(proj._id, due, null, false)
+                            },
+                            onScheduleUnscheduledToDate = { task, date ->
+                                val now = System.currentTimeMillis()
+                                val due = TaskTime.defaultDateDueMillis(date, desktopZone)
+                                ProjectActions.scheduleMainTask(db, task._id, due, null, now)
+                                bump()
+                            },
+                            onUnscheduleTask = { task ->
+                                ProjectActions.unscheduleMainTask(db, task._id, System.currentTimeMillis())
+                                bump()
+                            },
+                            onDeleteTask = { deletingTask = it },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else if (viewMode == ProjectViewMode.PRIORITY) {
+                        ProjectPriorityBoard(
+                            dark = dark,
+                            projectId = proj._id,
+                            projectSummary = selectedSummary,
+                            onEditTask = { id -> onEditTask(id, null, null, false) },
+                            onToggleDone = { task -> toggleDone(task) },
+                            onChangePriority = { task, target -> updatePriority(task, target) },
+                            onQuickAdd = { prio, title ->
+                                ProjectActions.addMainTask(
+                                    db = db,
+                                    projectId = proj._id,
+                                    title = title,
+                                    priority = prio,
+                                    due = null,
+                                    nowMillis = System.currentTimeMillis(),
+                                )
+                                bump()
+                            },
+                            onDeleteTask = { deletingTask = it },
+                            onFocusInGraph = { id ->
+                                setProjectView(proj._id, ProjectViewMode.GRAPH)
+                                onFocusTaskChange(id)
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     } else {
                         val effectiveCollapsed = graphCollapsedIds ?: emptySet()
                         ProjectHierarchyGraphCanvas(
@@ -1099,6 +1454,9 @@ fun ProjectsPane(
                             onDeleteSubtask = ::requestDeleteSub,
                             onPromoteSubtask = { sub, task -> promotingSub = sub to task },
                             onAddMainTask = { onCreateProjectTask(proj._id, null, null, false) },
+                            selectedTaskId = focusedTaskId,
+                            focusedTaskId = focusedTaskId,
+                            onFocusTask = { onFocusTaskChange(it) },
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -1180,6 +1538,40 @@ fun ProjectsPane(
             dismissButton = { TextButton(onClick = { deletingSub = null }) { Text("取消") } },
         )
     }
+    if (showTemplatePicker) {
+        ProjectTemplatePickerDialog(
+            dark = dark,
+            onCreated = { newId ->
+                bump()
+                onSelectProject(newId)
+            },
+            onClose = { showTemplatePicker = false },
+        )
+    }
+    saveTemplateProject?.let { p ->
+        SaveProjectTemplateDialog(
+            projectId = p._id,
+            defaultTitle = p.title,
+            defaultDescription = p.description,
+            dark = dark,
+            onSaved = { name ->
+                undoBanner = DesktopUndoBanner(message = "已保存项目模板「$name」")
+                bump()
+            },
+            onClose = { saveTemplateProject = null },
+        )
+    }
+    linkNoteDialogProjectId?.let { pid ->
+        LinkNoteToProjectDialog(
+            projectId = pid,
+            dark = dark,
+            onLinked = { note ->
+                undoBanner = DesktopUndoBanner(message = "已关联记事「${note.title.ifBlank { "无标题记事" }}」")
+                bump()
+            },
+            onClose = { linkNoteDialogProjectId = null },
+        )
+    }
 }
 
 @Composable
@@ -1194,6 +1586,7 @@ private fun ProjectListCard(
     onArchive: () -> Unit,
     onReopen: () -> Unit,
     onDelete: () -> Unit,
+    onSaveTemplate: () -> Unit = {},
 ) {
     val p = item.summary.project
     val tint = projectTint(p, dark)
@@ -1247,11 +1640,22 @@ private fun ProjectListCard(
                     Spacer(Modifier.height(5.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box(Modifier.width(130.dp).height(6.dp).clip(RoundedCornerShape(Pal.radiusCapsule)).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
-                            Box(Modifier.fillMaxWidth(item.summary.progress.coerceIn(0f, 1f)).height(6.dp).clip(RoundedCornerShape(Pal.radiusCapsule)).background(tint))
+                            if (item.summary.totalTasks > 0) {
+                                Box(Modifier.fillMaxWidth(item.summary.progress.coerceIn(0f, 1f)).height(6.dp).clip(RoundedCornerShape(Pal.radiusCapsule)).background(tint))
+                            }
                         }
-                        Text("${(item.summary.progress * 100).toInt()}%", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Pal.projectTextTint(Color(p.color.toInt()), dark))
+                        if (item.summary.totalTasks == 0) {
+                            Text("暂无任务", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        } else {
+                            Text(projectProgressText(item.summary.totalTasks, item.summary.progress), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Pal.projectTextTint(Color(p.color.toInt()), dark), maxLines = 1)
+                            Text(
+                                "主任务 ${item.summary.doneTasks}/${item.summary.totalTasks} · 待规划 ${item.summary.unscheduledCount}",
+                                fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         Text(
-                            "主任务 ${item.summary.doneTasks}/${item.summary.totalTasks} · 子任务 ${item.summary.doneSubs}/${item.summary.totalSubs} · 待规划 ${item.summary.unscheduledCount}",
+                            if (item.summary.totalSubs == 0) "子任务 暂无"
+                            else "子任务 ${item.summary.doneSubs}/${item.summary.totalSubs} (${(item.summary.subtaskProgress.coerceIn(0f, 1f) * 100).toInt()}%)",
                             fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -1273,6 +1677,7 @@ private fun ProjectListCard(
         DesktopContextMenu(expanded = menuOpen, offset = menuOffset, onDismissRequest = { menuOpen = false }) {
             DesktopMenuItem("打开项目详情", Icons.Filled.Edit) { menuOpen = false; onOpen() }
             DesktopMenuItem("编辑项目", Icons.Filled.Edit) { menuOpen = false; onEdit() }
+            DesktopMenuItem("保存为模板", Icons.Filled.Share) { menuOpen = false; onSaveTemplate() }
             DesktopMenuItem(if (p.pin == 0L) "置顶项目" else "取消置顶", IcPushPin) { menuOpen = false; onTogglePin() }
             DesktopMenuItem("上移", Icons.Filled.KeyboardArrowUp) { menuOpen = false; onMove(true) }
             DesktopMenuItem("下移", Icons.Filled.KeyboardArrowDown) { menuOpen = false; onMove(false) }

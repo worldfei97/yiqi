@@ -14,7 +14,25 @@ import kotlinx.datetime.toLocalDateTime
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 
-enum class ProjectViewMode { LIST, QUADRANTS, GRAPH }
+enum class ProjectViewMode(val key: String, val label: String) {
+    LIST(ProjectMath.ProjectView.LIST, "列表"),
+    KANBAN(ProjectMath.ProjectView.KANBAN, "状态看板"),
+    CALENDAR(ProjectMath.ProjectView.CALENDAR, "日历"),
+    PRIORITY(ProjectMath.ProjectView.PRIORITY, "优先级"),
+    GRAPH(ProjectMath.ProjectView.GRAPH, "连接图"),
+    ;
+
+    companion object {
+        fun fromKey(raw: String?): ProjectViewMode {
+            val key = ProjectMath.ProjectView.normalize(raw)
+            return entries.firstOrNull { it.key == key } ?: LIST
+        }
+    }
+}
+
+/** 项目进度口径文本：空项目显示「暂无任务」，绝不显示误导性的 0%。 */
+fun projectProgressText(totalTasks: Int, progress: Float): String =
+    if (totalTasks <= 0) "暂无任务" else "${(progress.coerceIn(0f, 1f) * 100).toInt()}%"
 
 enum class ProjectStatusFilter { ACTIVE, ALL, DONE }
 
@@ -307,7 +325,13 @@ data class DesktopProjectSummary(
     val doneTasks: List<ProjectMath.MainTaskSummary>,
     val allTasks: List<ProjectMath.MainTaskSummary>,
     val subsByTask: Map<Long, List<Subs>> = emptyMap(),
-)
+) {
+    /** 按状态看板 4 状态分组（与 done <-> exec_status 一致归一化），栏内按项目 sort 顺序。 */
+    fun tasksInExecStatus(status: Long): List<ProjectMath.MainTaskSummary> =
+        allTasks
+            .filter { ProjectMath.TaskExecStatus.normalize(it.task.exec_status, it.task.done) == status }
+            .sortedWith(compareBy<ProjectMath.MainTaskSummary> { it.task.sort }.thenBy { it.task._id })
+}
 
 /**
  * 桌面端显式多项目纯计算模型（Phase 2）：

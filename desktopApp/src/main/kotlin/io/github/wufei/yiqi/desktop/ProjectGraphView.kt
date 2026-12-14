@@ -8,7 +8,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -123,6 +125,53 @@ data class GraphLayoutResult(
     val canvasWidth: Float,
     val canvasHeight: Float,
 )
+
+/**
+ * 判断 dp 坐标矩形（经 pan/scale 变换到屏幕像素后）是否与视口相交（含 180dp 缓冲带）。
+ * 纯函数，便于单测验证视口裁剪；大项目只 compose 视口附近节点，避免全量渲染冻结。
+ */
+fun isRectVisibleInViewport(
+    xDp: Float,
+    yDp: Float,
+    wDp: Float,
+    hDp: Float,
+    viewportWidthPx: Float,
+    viewportHeightPx: Float,
+    panX: Float,
+    panY: Float,
+    scale: Float,
+    densityPxPerDp: Float,
+    marginDp: Float = 180f,
+): Boolean {
+    if (wDp <= 0f || hDp <= 0f) return false
+    val left = panX + xDp * densityPxPerDp * scale
+    val top = panY + yDp * densityPxPerDp * scale
+    val right = left + wDp * densityPxPerDp * scale
+    val bottom = top + hDp * densityPxPerDp * scale
+    val marginPx = marginDp * densityPxPerDp
+    return right >= -marginPx && left <= viewportWidthPx + marginPx &&
+        bottom >= -marginPx && top <= viewportHeightPx + marginPx
+}
+
+internal fun isEdgeVisibleInViewport(
+    edge: GraphEdge,
+    viewportWidthPx: Float,
+    viewportHeightPx: Float,
+    panX: Float,
+    panY: Float,
+    scale: Float,
+    densityPxPerDp: Float,
+    marginDp: Float = 180f,
+): Boolean {
+    val minX = minOf(edge.x1, edge.cx1, edge.cx2, edge.x2)
+    val maxX = maxOf(edge.x1, edge.cx1, edge.cx2, edge.x2)
+    val minY = minOf(edge.y1, edge.cy1, edge.cy2, edge.y2)
+    val maxY = maxOf(edge.y1, edge.cy1, edge.cy2, edge.y2)
+    return isRectVisibleInViewport(
+        minX, minY, (maxX - minX).coerceAtLeast(1f), (maxY - minY).coerceAtLeast(1f),
+        viewportWidthPx, viewportHeightPx, panX, panY, scale, densityPxPerDp, marginDp,
+    )
+}
 
 /**
  * 多级连接图纯布局引擎（单位：dp，无 Compose 运行时依赖，方便 JVM 单测）：
@@ -630,13 +679,13 @@ fun ProjectGraphCanvas(
     val itemById = remember(items) { items.associateBy { it.task._id } }
     val subNodeById = remember(items) {
         val map = HashMap<Long, SubtaskNode>()
-        fun collect(nodes: List<SubtaskNode>) {
-            for (n in nodes) {
-                map[n.sub._id] = n
-                collect(n.children)
-            }
+        val queue = ArrayDeque<SubtaskNode>()
+        items.forEach { item -> item.subTree.forEach { queue.addLast(it) } }
+        while (queue.isNotEmpty()) {
+            val n = queue.removeFirst()
+            map[n.sub._id] = n
+            n.children.forEach { queue.addLast(it) }
         }
-        items.forEach { collect(it.subTree) }
         map
     }
 
@@ -669,9 +718,11 @@ fun ProjectGraphCanvas(
                     panY = 0f
                     return
                 }
-                val fit = minOf((viewW - 48f) / cwPx, (viewH - 48f) / chPx).coerceIn(0.45f, 1.08f)
+                val rawFit = minOf((viewW - 48f) / cwPx, (viewH - 48f) / chPx)
+                val fit = rawFit.coerceIn(0.72f, 1.08f)
                 scale = fit
-                panX = (viewW - cwPx * fit) / 2f
+                val scaledW = cwPx * fit
+                panX = if (scaledW > viewW - 48f) 24f else (viewW - scaledW) / 2f
                 panY = (viewH - chPx * fit) / 2f
             }
 
@@ -737,6 +788,7 @@ fun ProjectGraphCanvas(
                 ) {
                     Canvas(Modifier.fillMaxSize()) {
                         layout.edges.forEach { edge ->
+                            if (!isEdgeVisibleInViewport(edge, viewW, viewH, panX, panY, scale, density.density)) return@forEach
                             val baseColor = when (edge.priority) {
                                 3L -> highColor
                                 2L -> midColor
@@ -775,6 +827,7 @@ fun ProjectGraphCanvas(
                     }
 
                     layout.nodes.forEach { node ->
+                        if (!isRectVisibleInViewport(node.x, node.y, node.width, node.height, viewW, viewH, panX, panY, scale, density.density)) return@forEach
                         val offsetModifier = Modifier
                             .offset { IntOffset(node.x.dp.roundToPx(), node.y.dp.roundToPx()) }
                             .size(node.width.dp, node.height.dp)
@@ -896,14 +949,28 @@ fun ProjectGraphCanvas(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp).horizontalScroll(rememberScrollState()),
                     ) {
-                        TextButton(onClick = { scale = (scale - 0.12f).coerceIn(0.45f, 1.45f) }) { Text("－", fontSize = 14.sp) }
-                        TextButton(onClick = { scale = 1f }) { Text("${(scale * 100).roundToInt()}%", fontSize = 12.sp) }
-                        TextButton(onClick = { scale = (scale + 0.12f).coerceIn(0.45f, 1.45f) }) { Text("＋", fontSize = 14.sp) }
-                        TextButton(onClick = { fitToView() }) { Text("适应画面", fontSize = 12.sp) }
+                        TextButton(
+                            enabled = focusedTaskId != null,
+                            onClick = {
+                                val targetNode = layout.nodes.firstOrNull { it.projectTaskId == focusedTaskId && it.kind == GraphNodeKind.PROJECT }
+                                if (targetNode != null) {
+                                    val nextScale = scale.coerceAtLeast(0.9f).coerceIn(0.45f, 1.45f)
+                                    scale = nextScale
+                                    val cxPx = with(density) { (targetNode.x + targetNode.width / 2f).dp.toPx() } * nextScale
+                                    val cyPx = with(density) { (targetNode.y + targetNode.height / 2f).dp.toPx() } * nextScale
+                                    panX = viewW / 2f - cxPx
+                                    panY = viewH / 2f - cyPx
+                                }
+                            },
+                        ) { Text("聚焦选中", fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                        TextButton(onClick = { scale = (scale - 0.12f).coerceIn(0.45f, 1.45f) }) { Text("−", fontSize = 14.sp) }
+                        TextButton(onClick = { fitToView() }) { Text("${(scale * 100).roundToInt()}%", fontSize = 12.sp) }
+                        TextButton(onClick = { scale = (scale + 0.12f).coerceIn(0.45f, 1.45f) }) { Text("+", fontSize = 14.sp) }
+                        TextButton(onClick = { fitToView() }) { Text("适应全图", fontSize = 12.sp) }
                         TextButton(onClick = onExpandAll) { Text("全部展开", fontSize = 12.sp) }
-                        TextButton(onClick = onCollapseAll) { Text("全部收起", fontSize = 12.sp) }
+                        TextButton(onClick = onCollapseAll) { Text("全部折叠", fontSize = 12.sp) }
                     }
                 }
             }
@@ -1097,6 +1164,7 @@ private fun GraphSubtaskCard(
     dark: Boolean,
     subNode: SubtaskNode,
     collapsed: Boolean,
+    highlighted: Boolean = false,
     onHoverChange: (Boolean) -> Unit,
     onToggle: () -> Unit,
     onToggleCollapse: () -> Unit,
@@ -1137,8 +1205,8 @@ private fun GraphSubtaskCard(
                     }
                 },
             shape = RoundedCornerShape(DesignTokens.card),
-            color = if (hovered) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surface,
-            border = BorderStroke(
+            color = if (highlighted) accent.copy(alpha = if (dark) 0.18f else 0.1f) else if (hovered) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surface,
+            border = if (highlighted) BorderStroke(2.dp, accent) else BorderStroke(
                 1.dp,
                 if (hovered) accent.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f),
             ),
@@ -1310,6 +1378,9 @@ fun ProjectHierarchyGraphCanvas(
     onDeleteSubtask: (Subs) -> Unit,
     onPromoteSubtask: (Subs, Tasks) -> Unit = { _, _ -> },
     onAddMainTask: (Long) -> Unit = {},
+    selectedTaskId: Long? = null,
+    focusedTaskId: Long? = null,
+    onFocusTask: (Long?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -1325,16 +1396,17 @@ fun ProjectHierarchyGraphCanvas(
     }
     val subNodeById = remember(projects) {
         val map = HashMap<Long, SubtaskNode>()
-        fun collect(nodes: List<SubtaskNode>) {
-            for (n in nodes) {
-                map[n.sub._id] = n
-                collect(n.children)
-            }
-        }
+        val queue = ArrayDeque<SubtaskNode>()
         projects.forEach { p ->
             p.allTasks.forEach { ms ->
-                collect(ProjectTaskModel.buildSubTree(p.subsByTask[ms.task._id].orEmpty()))
+                ProjectTaskModel.buildSubTree(p.subsByTask[ms.task._id].orEmpty())
+                    .forEach { queue.addLast(it) }
             }
+        }
+        while (queue.isNotEmpty()) {
+            val n = queue.removeFirst()
+            map[n.sub._id] = n
+            n.children.forEach { queue.addLast(it) }
         }
         map
     }
@@ -1366,9 +1438,11 @@ fun ProjectHierarchyGraphCanvas(
                 if (cwPx <= 0f || chPx <= 0f) {
                     scale = 1f; panX = 0f; panY = 0f; return
                 }
-                val fit = minOf((viewW - 48f) / cwPx, (viewH - 48f) / chPx).coerceIn(0.45f, 1.08f)
+                val rawFit = minOf((viewW - 48f) / cwPx, (viewH - 48f) / chPx)
+                val fit = rawFit.coerceIn(0.72f, 1.08f)
                 scale = fit
-                panX = (viewW - cwPx * fit) / 2f
+                val scaledW = cwPx * fit
+                panX = if (scaledW > viewW - 48f) 24f else (viewW - scaledW) / 2f
                 panY = (viewH - chPx * fit) / 2f
             }
             LaunchedEffect(focusedProjectId, projects.isEmpty()) { fitToView() }
@@ -1429,6 +1503,7 @@ fun ProjectHierarchyGraphCanvas(
                 ) {
                     Canvas(Modifier.fillMaxSize()) {
                         layout.edges.forEach { edge ->
+                            if (!isEdgeVisibleInViewport(edge, viewW, viewH, panX, panY, scale, density.density)) return@forEach
                             val baseColor = when (edge.priority) {
                                 3L -> highColor
                                 2L -> midColor
@@ -1467,6 +1542,7 @@ fun ProjectHierarchyGraphCanvas(
                     }
 
                     layout.nodes.forEach { node ->
+                        if (!isRectVisibleInViewport(node.x, node.y, node.width, node.height, viewW, viewH, panX, panY, scale, density.density)) return@forEach
                         val offsetModifier = Modifier
                             .offset { IntOffset(node.x.dp.roundToPx(), node.y.dp.roundToPx()) }
                             .size(node.width.dp, node.height.dp)
@@ -1508,6 +1584,7 @@ fun ProjectHierarchyGraphCanvas(
                                     dark = dark,
                                     task = task,
                                     expanded = expanded,
+                                    selected = selectedTaskId == task._id || focusedTaskId == task._id,
                                     accentColorLong = node.accentColor,
                                     onHoverChange = { inside ->
                                         hoveredTaskId = if (inside) task._id else if (hoveredTaskId == task._id) null else hoveredTaskId
@@ -1528,6 +1605,8 @@ fun ProjectHierarchyGraphCanvas(
                                     dark = dark,
                                     subNode = sNode,
                                     collapsed = node.id in collapsedNodeIds,
+                                    highlighted = node.projectTaskId != null &&
+                                        (node.projectTaskId == selectedTaskId || node.projectTaskId == focusedTaskId),
                                     onHoverChange = { inside ->
                                         val tid = node.projectTaskId
                                         if (tid != null) {
@@ -1604,14 +1683,32 @@ fun ProjectHierarchyGraphCanvas(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp).horizontalScroll(rememberScrollState()),
                     ) {
-                        TextButton(onClick = { scale = (scale - 0.12f).coerceIn(0.45f, 1.45f) }) { Text("－", fontSize = 14.sp) }
-                        TextButton(onClick = { scale = 1f }) { Text("${(scale * 100).roundToInt()}%", fontSize = 12.sp) }
-                        TextButton(onClick = { scale = (scale + 0.12f).coerceIn(0.45f, 1.45f) }) { Text("＋", fontSize = 14.sp) }
-                        TextButton(onClick = { fitToView() }) { Text("适应画面", fontSize = 12.sp) }
+                        val focusTargetId = selectedTaskId ?: focusedTaskId
+                        TextButton(
+                            enabled = focusTargetId != null,
+                            onClick = {
+                                val targetNode = layout.nodes.firstOrNull {
+                                    it.taskId == focusTargetId || (it.kind == GraphNodeKind.TASK && it.projectTaskId == focusTargetId)
+                                }
+                                if (targetNode != null) {
+                                    val nextScale = scale.coerceAtLeast(0.9f).coerceIn(0.45f, 1.45f)
+                                    scale = nextScale
+                                    val cxPx = with(density) { (targetNode.x + targetNode.width / 2f).dp.toPx() } * nextScale
+                                    val cyPx = with(density) { (targetNode.y + targetNode.height / 2f).dp.toPx() } * nextScale
+                                    panX = viewW / 2f - cxPx
+                                    panY = viewH / 2f - cyPx
+                                }
+                                onFocusTask(focusTargetId)
+                            },
+                        ) { Text("聚焦选中", fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                        TextButton(onClick = { scale = (scale - 0.12f).coerceIn(0.45f, 1.45f) }) { Text("−", fontSize = 14.sp) }
+                        TextButton(onClick = { fitToView() }) { Text("${(scale * 100).roundToInt()}%", fontSize = 12.sp) }
+                        TextButton(onClick = { scale = (scale + 0.12f).coerceIn(0.45f, 1.45f) }) { Text("+", fontSize = 14.sp) }
+                        TextButton(onClick = { fitToView() }) { Text("适应全图", fontSize = 12.sp) }
                         TextButton(onClick = onExpandAll) { Text("全部展开", fontSize = 12.sp) }
-                        TextButton(onClick = onCollapseAll) { Text("全部收起", fontSize = 12.sp) }
+                        TextButton(onClick = onCollapseAll) { Text("全部折叠", fontSize = 12.sp) }
                     }
                 }
             }
@@ -1711,6 +1808,7 @@ private fun HierarchyTaskCard(
     dark: Boolean,
     task: Tasks,
     expanded: Boolean,
+    selected: Boolean = false,
     accentColorLong: Long?,
     onHoverChange: (Boolean) -> Unit,
     onToggleDone: () -> Unit,
@@ -1749,8 +1847,8 @@ private fun HierarchyTaskCard(
                     }
                 },
             shape = RoundedCornerShape(DesignTokens.card),
-            color = if (hovered) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, if (hovered) tint.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)),
+            color = if (selected) tint.copy(alpha = if (dark) 0.2f else 0.12f) else if (hovered) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surface,
+            border = if (selected) BorderStroke(2.dp, tint) else BorderStroke(1.dp, if (hovered) tint.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)),
         ) {
             Row(Modifier.fillMaxSize()) {
                 Box(Modifier.width(3.dp).height(64.dp).background(tint.copy(alpha = if (done) 0.35f else 0.85f)))

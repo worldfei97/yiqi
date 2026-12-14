@@ -2,6 +2,7 @@
 
 package io.github.wufei.yiqi.desktop
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,6 +12,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -63,7 +66,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.wufei.yiqi.core.ProjectActions
 import io.github.wufei.yiqi.core.ProjectMath
+import io.github.wufei.yiqi.core.ProjectTemplates
 import io.github.wufei.yiqi.core.TaskTime
+import io.github.wufei.yiqi.db.Notes
 import io.github.wufei.yiqi.db.Projects
 import io.github.wufei.yiqi.db.Subs
 import io.github.wufei.yiqi.db.Tasks
@@ -122,7 +127,8 @@ fun UndoNoticeBanner(
                             banner.onUndo.invoke()
                             onDismiss()
                         },
-                        modifier = Modifier.height(28.dp),
+                        modifier = Modifier.heightIn(min = 28.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                     ) {
                         Text(banner.undoLabel, fontSize = 12.sp, maxLines = 1, softWrap = false)
                     }
@@ -928,6 +934,479 @@ fun LegacyConvertToProjectDialog(
                             onConverted(r)
                         },
                     ) { Text("转换为项目 (${selected.size})") }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 5.4 项目模板 UI
+// ---------------------------------------------------------------------------
+
+private data class ProjectTemplateChoice(
+    val key: String,
+    val title: String,
+    val description: String,
+    val color: Long,
+    val icon: Long,
+    val payload: ProjectTemplates.TemplatePayload,
+    val taskCount: Int,
+    val subtaskCount: Int,
+    val hasReminders: Boolean,
+    val userTemplateId: Long? = null,
+)
+
+private fun countTemplateSubtasks(roots: List<ProjectTemplates.TemplateSubItem>): Int {
+    var count = 0
+    val stack = ArrayDeque<ProjectTemplates.TemplateSubItem>()
+    roots.forEach { stack.addLast(it) }
+    while (stack.isNotEmpty()) {
+        val item = stack.removeLast()
+        count++
+        item.children.forEach { stack.addLast(it) }
+    }
+    return count
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ProjectTemplatePickerDialog(
+    dark: Boolean,
+    onCreated: (Long) -> Unit,
+    onClose: () -> Unit,
+) {
+    val db = DesktopApp.db
+    val version = DesktopApp.dataVersion.value
+    val today = remember { local(System.currentTimeMillis()).date }
+    val builtIns = remember {
+        ProjectTemplates.BUILT_IN.map { t ->
+            var subtaskCount = 0
+            var hasReminders = false
+            t.payload.tasks.forEach { task ->
+                if (task.reminderMinutes.isNotEmpty()) hasReminders = true
+                subtaskCount += countTemplateSubtasks(task.subtasks)
+            }
+            ProjectTemplateChoice(
+                key = "builtin:${t.key}",
+                title = t.title,
+                description = t.description,
+                color = t.color,
+                icon = t.icon,
+                payload = t.payload,
+                taskCount = t.payload.tasks.size,
+                subtaskCount = subtaskCount,
+                hasReminders = hasReminders,
+            )
+        }
+    }
+    val userTemplates = remember(version) {
+        ProjectTemplates.listUserTemplates(db).map { s ->
+            ProjectTemplateChoice(
+                key = "user:${s.template._id}",
+                title = s.template.title,
+                description = s.template.description,
+                color = s.template.color,
+                icon = s.template.icon,
+                payload = s.payload,
+                taskCount = s.taskCount,
+                subtaskCount = s.subtaskCount,
+                hasReminders = s.hasReminders,
+                userTemplateId = s.template._id,
+            )
+        }
+    }
+    val allChoices = builtIns + userTemplates
+    var selectedKey by remember { mutableStateOf(builtIns.first().key) }
+    val selected = allChoices.firstOrNull { it.key == selectedKey } ?: builtIns.first()
+    var title by remember(selectedKey) { mutableStateOf(selected.title) }
+    var description by remember(selectedKey) { mutableStateOf(selected.description) }
+    var color by remember(selectedKey) { mutableStateOf(Color(selected.color.toInt())) }
+    var icon by remember(selectedKey) { mutableStateOf(selected.icon) }
+    var anchorDate by remember { mutableStateOf(today) }
+    var copyReminders by remember { mutableStateOf(true) }
+    var showDatePick by remember { mutableStateOf(false) }
+    var feedback by remember { mutableStateOf("") }
+
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(DesignTokens.panel),
+            color = MaterialTheme.colorScheme.surface,
+            border = Pal.softCardBorder(MaterialTheme.colorScheme),
+            tonalElevation = 6.dp,
+            modifier = Modifier.widthIn(max = 860.dp).fillMaxWidth().padding(horizontal = 12.dp),
+        ) {
+            Column(Modifier.heightIn(max = 680.dp).padding(18.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("从模板新建项目", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    IconButton(onClick = onClose, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Filled.Close, "关闭", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth().weight(1f, fill = false), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    // 左侧模板列表
+                    Column(
+                        modifier = Modifier.width(290.dp).heightIn(max = 430.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text("内置模板", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                        builtIns.forEach { choice ->
+                            TemplateChoiceRow(
+                                choice = choice,
+                                selected = selected.key == choice.key,
+                                dark = dark,
+                                onClick = { selectedKey = choice.key },
+                            )
+                        }
+                        if (userTemplates.isNotEmpty()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text("我的模板", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                            userTemplates.forEach { choice ->
+                                TemplateChoiceRow(
+                                    choice = choice,
+                                    selected = selected.key == choice.key,
+                                    dark = dark,
+                                    onClick = { selectedKey = choice.key },
+                                    onDelete = {
+                                        choice.userTemplateId?.let { id ->
+                                            ProjectTemplates.deleteUserTemplate(db, id, System.currentTimeMillis())
+                                            DesktopApp.bump()
+                                            feedback = "已删除模板「${choice.title}」"
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)))
+                    // 右侧编辑区
+                    Column(
+                        modifier = Modifier.weight(1f).heightIn(max = 430.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(selected.title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "任务 ${selected.taskCount} · 子任务 ${selected.subtaskCount} · 默认视图 ${ProjectViewMode.fromKey(selected.payload.defaultView).label}" +
+                                if (selected.hasReminders) " · 含提醒" else " · 无提醒",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.outline,
+                        )
+                        OutlinedTextField(
+                            value = title,
+                            onValueChange = { title = it },
+                            singleLine = true,
+                            shape = RoundedCornerShape(DesignTokens.panel),
+                            placeholder = { Text("项目名称（必填）") },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = description,
+                            onValueChange = { description = it },
+                            shape = RoundedCornerShape(DesignTokens.panel),
+                            placeholder = { Text("项目描述（可选）") },
+                            minLines = 2,
+                            maxLines = 3,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text("项目颜色", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        ) {
+                            Pal.listColors.forEach { c ->
+                                val sel = c.toArgb() == color.toArgb()
+                                Box(
+                                    Modifier.size(24.dp).clip(CircleShape).background(c)
+                                        .border(if (sel) 3.dp else 1.dp, if (sel) MaterialTheme.colorScheme.onSurface else Color.Transparent, CircleShape)
+                                        .clickable { color = c },
+                                )
+                            }
+                        }
+                        Text("项目图标", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        ) {
+                            listIcons.indices.forEach { idx ->
+                                val sel = icon == idx.toLong()
+                                Box(
+                                    Modifier.size(28.dp).clip(RoundedCornerShape(8.dp))
+                                        .background(if (sel) color.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceContainerLow)
+                                        .border(1.dp, if (sel) color else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+                                        .clickable { icon = idx.toLong() },
+                                    contentAlignment = Alignment.Center,
+                                ) { Icon(listIcons[idx], null, Modifier.size(15.dp), tint = if (sel) color else MaterialTheme.colorScheme.onSurfaceVariant) }
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("起始基准日", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                            TextButton(onClick = { showDatePick = true }) {
+                                Text("${anchorDate.year}-${anchorDate.monthNumber.toString().padStart(2, '0')}-${anchorDate.dayOfMonth.toString().padStart(2, '0')}", fontSize = 12.sp)
+                            }
+                            TextButton(onClick = { anchorDate = today }) { Text("今天", fontSize = 12.sp) }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = copyReminders, onCheckedChange = { copyReminders = it })
+                            Text("复制模板中的提醒", fontSize = 12.5.sp)
+                        }
+                        if (feedback.isNotBlank()) {
+                            Text(feedback, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = onClose) { Text("取消") }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        enabled = title.isNotBlank(),
+                        onClick = {
+                            val newId = ProjectTemplates.createProjectFromTemplate(
+                                db = db,
+                                payload = selected.payload,
+                                title = title,
+                                description = description,
+                                color = color.toArgb().toLong(),
+                                icon = icon,
+                                defaultView = selected.payload.defaultView,
+                                anchorDate = anchorDate,
+                                zone = desktopZone,
+                                copyReminders = copyReminders,
+                                nowMillis = System.currentTimeMillis(),
+                            )
+                            if (newId != null) {
+                                DesktopApp.bump()
+                                onCreated(newId)
+                                onClose()
+                            } else {
+                                feedback = "创建失败：请检查项目名称"
+                            }
+                        },
+                        shape = RoundedCornerShape(Pal.radiusCapsule),
+                    ) { Text("从模板创建", maxLines = 1, softWrap = false) }
+                }
+            }
+        }
+    }
+    if (showDatePick) {
+        val state = rememberDatePickerState()
+        DatePickerDialog(
+            onDismissRequest = { showDatePick = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    state.selectedDateMillis?.let { picked ->
+                        anchorDate = JavaInstant.ofEpochMilli(picked).atZone(ZoneOffset.UTC).toLocalDate().let {
+                            LocalDate(it.year, it.monthValue, it.dayOfMonth)
+                        }
+                    }
+                    showDatePick = false
+                }) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = { showDatePick = false }) { Text("取消") } },
+        ) { DatePicker(state) }
+    }
+}
+
+@Composable
+private fun TemplateChoiceRow(
+    choice: ProjectTemplateChoice,
+    selected: Boolean,
+    dark: Boolean,
+    onClick: () -> Unit,
+    onDelete: (() -> Unit)? = null,
+) {
+    val tint = Pal.paint(Color(choice.color.toInt()), dark)
+    Surface(
+        shape = RoundedCornerShape(DesignTokens.card),
+        color = if (selected) tint.copy(alpha = if (dark) 0.2f else 0.12f) else MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, if (selected) tint else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Box(Modifier.size(26.dp).clip(RoundedCornerShape(8.dp)).background(tint.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
+                Icon(listIcon(choice.icon), null, Modifier.size(14.dp), tint = tint)
+            }
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text(choice.title, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    "任务 ${choice.taskCount} · 子任务 ${choice.subtaskCount}",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.outline,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (onDelete != null) {
+                IconButton(onClick = onDelete, modifier = Modifier.size(24.dp)) {
+                    Icon(Icons.Filled.Close, "删除模板", Modifier.size(13.dp), tint = MaterialTheme.colorScheme.outline)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SaveProjectTemplateDialog(
+    projectId: Long,
+    defaultTitle: String,
+    defaultDescription: String,
+    dark: Boolean,
+    onSaved: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    val db = DesktopApp.db
+    var title by remember(projectId) { mutableStateOf(defaultTitle) }
+    var description by remember(projectId) { mutableStateOf(defaultDescription) }
+    var error by remember { mutableStateOf("") }
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(DesignTokens.panel),
+            color = MaterialTheme.colorScheme.surface,
+            border = Pal.softCardBorder(MaterialTheme.colorScheme),
+            tonalElevation = 6.dp,
+            modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(horizontal = 12.dp),
+        ) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("保存为项目模板", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                Text("只保存任务结构与相对排期，不复制完成态、UUID 或历史记录。", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    singleLine = true,
+                    shape = RoundedCornerShape(DesignTokens.panel),
+                    placeholder = { Text("模板名称（必填）") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    shape = RoundedCornerShape(DesignTokens.panel),
+                    placeholder = { Text("模板说明（可选）") },
+                    minLines = 2,
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (error.isNotBlank()) Text(error, fontSize = 12.sp, color = Pal.dangerColor(dark))
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = onClose) { Text("取消") }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        enabled = title.isNotBlank(),
+                        onClick = {
+                            val clean = title.trim()
+                            val id = ProjectTemplates.saveProjectAsTemplate(
+                                db = db,
+                                projectId = projectId,
+                                title = clean,
+                                description = description,
+                                nowMillis = System.currentTimeMillis(),
+                                zone = desktopZone,
+                            )
+                            if (id != null) {
+                                DesktopApp.bump()
+                                onSaved(clean)
+                                onClose()
+                            } else {
+                                error = "保存失败：项目不存在或名称为空"
+                            }
+                        },
+                        shape = RoundedCornerShape(Pal.radiusCapsule),
+                    ) { Text("保存模板", maxLines = 1, softWrap = false) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun LinkNoteToProjectDialog(
+    projectId: Long,
+    dark: Boolean,
+    onLinked: (Notes) -> Unit,
+    onClose: () -> Unit,
+) {
+    val db = DesktopApp.db
+    val version = DesktopApp.dataVersion.value
+    var query by remember { mutableStateOf("") }
+    val linkedIds = remember(version, projectId) {
+        ProjectActions.selectLinkedNotesForProject(db, projectId).mapTo(HashSet()) { it._id }
+    }
+    val candidates = remember(version, projectId, linkedIds, query) {
+        val q = query.trim()
+        db.yiqi.notesQueries.selectAllNotes().executeAsList()
+            .filter { it.deleted == 0L && it._id !in linkedIds }
+            .filter { n ->
+                q.isEmpty() || n.title.contains(q, ignoreCase = true) || n.body.contains(q, ignoreCase = true)
+            }
+            .sortedByDescending { it.updated }
+    }
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(DesignTokens.panel),
+            color = MaterialTheme.colorScheme.surface,
+            border = Pal.softCardBorder(MaterialTheme.colorScheme),
+            tonalElevation = 6.dp,
+            modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth().padding(horizontal = 12.dp),
+        ) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("关联已有记事", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    IconButton(onClick = onClose, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Filled.Close, "关闭", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
+                    }
+                }
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    shape = RoundedCornerShape(DesignTokens.panel),
+                    placeholder = { Text("搜索未关联的记事") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (candidates.isEmpty()) {
+                    Text("没有可关联的记事", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(vertical = 12.dp))
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        candidates.forEach { note ->
+                            Surface(
+                                shape = RoundedCornerShape(DesignTokens.card),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    val linked = ProjectActions.linkNoteToProject(db, projectId, note._id, System.currentTimeMillis())
+                                    if (linked != null) {
+                                        DesktopApp.bump()
+                                        onLinked(note)
+                                        onClose()
+                                    }
+                                },
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(note.title.ifBlank { "无标题记事" }, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("更新于 ${dateHead(note.updated)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1)
+                                    }
+                                    Text("关联", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
