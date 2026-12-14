@@ -1,6 +1,16 @@
+@file:OptIn(ExperimentalTime::class)
+
 package io.github.wufei.yiqi.core
 
+import io.github.wufei.yiqi.db.Projects
+import io.github.wufei.yiqi.db.Tasks
+import kotlinx.datetime.DatePeriod
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
+import kotlinx.datetime.plus
+import kotlinx.datetime.toLocalDateTime
+import kotlin.time.ExperimentalTime
+import kotlin.time.Instant
 
 /**
  * 待办分组口径（两端共用）：逾期（COALESCE(end,due) 的自然日早于今天）→ 今天 → 明天
@@ -22,6 +32,32 @@ object TaskGrouper {
     data class PlanQuadrantBucket(
         val quadrant: PlanQuadrant,
         val tasks: List<io.github.wufei.yiqi.db.Tasks>,
+    )
+
+    enum class TodayGroupMode { TIME, PROJECT, PRIORITY }
+
+    enum class CompletionFilter { ALL, INCOMPLETE, COMPLETED }
+
+    data class TaskFilterSpec(
+        val projectId: Long? = null,
+        val onlyNoProject: Boolean = false,
+        val priority: Long? = null,
+        val onlyWithReminders: Boolean = false,
+        val onlyWithSubtasks: Boolean = false,
+        val completionFilter: CompletionFilter = CompletionFilter.ALL,
+    ) {
+        val isDefault: Boolean
+            get() = projectId == null && !onlyNoProject && priority == null &&
+                !onlyWithReminders && !onlyWithSubtasks && completionFilter == CompletionFilter.ALL
+    }
+
+    data class TaskSection(
+        val key: String,
+        val title: String,
+        val tasks: List<Tasks>,
+        val collapsible: Boolean = true,
+        val defaultCollapsed: Boolean = false,
+        val targetDate: LocalDate? = null,
     )
 
     fun quadrantOf(priority: Long): PlanQuadrant = when (priority) {
@@ -124,4 +160,298 @@ object TaskGrouper {
             "done" to tasks.count { it.done != 0L },
         )
     }
+
+    // ------------------------------------------------------------------
+    // Phase 4：今天 5 分区 / 分组切换 / 组合筛选 / 未来 7 天
+    // ------------------------------------------------------------------
+
+    private fun normalizePriority(priority: Long): Long = when (priority) {
+        3L -> 3L
+        2L -> 2L
+        else -> 0L
+    }
+
+    private fun deadlineTasks(t: Tasks): Long = TaskTime.deadlineOf(t.due, t.end) ?: 0L
+
+    /** 组合筛选（纯函数）；总是忽略软删记录，priority 将历史 1 归并到 0。 */
+    fun filterTasks(
+        tasks: List<Tasks>,
+        spec: TaskFilterSpec,
+        reminderTaskIds: Set<Long>,
+        subtaskTaskIds: Set<Long>,
+    ): List<Tasks> {
+        return tasks.filter { t ->
+            if (t.deleted != 0L) return@filter false
+            if (spec.onlyNoProject) {
+                if (t.project_id != null) return@filter false
+            } else if (spec.projectId != null) {
+                if (t.project_id != spec.projectId) return@filter false
+            }
+            if (spec.priority != null && normalizePriority(t.priority) != normalizePriority(spec.priority)) {
+                return@filter false
+            }
+            if (spec.onlyWithReminders && t._id !in reminderTaskIds) return@filter false
+            if (spec.onlyWithSubtasks && t._id !in subtaskTaskIds) return@filter false
+            when (spec.completionFilter) {
+                CompletionFilter.ALL -> Unit
+                CompletionFilter.INCOMPLETE -> if (t.done != 0L) return@filter false
+                CompletionFilter.COMPLETED -> if (t.done == 0L) return@filter false
+            }
+            true
+        }
+    }
+
+    /** 是否为「今日定时安排」：存在有效结束时间，或开始时间不是默认 09:00。 */
+    fun isTimedTodayTask(task: Tasks, zone: TimeZone): Boolean {
+        val due = task.due ?: return false
+        val end = task.end
+        if (end != null && end > due) return true
+        val local = Instant.fromEpochMilliseconds(due).toLocalDateTime(zone)
+        return local.hour != 9 || local.minute != 0
+    }
+
+    /** 今天视图分区：TIME 为默认 5 分区，PROJECT / PRIORITY 为分组切换；各分区严格互斥。 */
+    fun todaySections(
+        tasks: List<Tasks>,
+        projectsById: Map<Long, Projects>,
+        focusTaskIds: List<Long>,
+        groupMode: TodayGroupMode,
+        zone: TimeZone,
+        nowMillis: Long,
+    ): List<TaskSection> {
+        val anchors = TaskTime.dayAnchors(zone, nowMillis)
+        val todayStart = anchors.todayStart
+        val tomorrowStart = anchors.tomorrowStart
+        val alive = tasks.filter { it.deleted == 0L }
+        val activeTodayPool = alive.filter {
+            it.done == 0L && it.due != null && deadlineTasks(it) < tomorrowStart
+        }
+        val completedTodayPool = alive.filter {
+            it.done != 0L && (it.completed ?: 0L) in todayStart until tomorrowStart
+        }.sortedWith(
+            compareByDescending<Tasks> { it.completed ?: 0L }.thenBy { it._id },
+        )
+
+        val sections = ArrayList<TaskSection>()
+        when (groupMode) {
+            TodayGroupMode.TIME -> {
+                val activeById = activeTodayPool.associateBy { it._id }
+                val focusTasks = focusTaskIds.distinct().take(3).mapNotNull { activeById[it] }
+                val focusIdSet = focusTasks.map { it._id }.toSet()
+                val remaining = activeTodayPool.filterNot { it._id in focusIdSet }
+
+                val overdue = remaining.filter { deadlineTasks(it) < todayStart }.sortedWith(
+                    compareBy<Tasks> { it.due ?: Long.MAX_VALUE }
+                        .thenByDescending { it.priority }
+                        .thenBy { it._id },
+                )
+                val notOverdue = remaining.filter { deadlineTasks(it) >= todayStart }
+                val timed = notOverdue.filter { isTimedTodayTask(it, zone) }.sortedWith(
+                    compareBy<Tasks> { it.due ?: Long.MAX_VALUE }
+                        .thenByDescending { it.priority }
+                        .thenBy { it._id },
+                )
+                val other = notOverdue.filterNot { isTimedTodayTask(it, zone) }.sortedWith(
+                    compareByDescending<Tasks> { it.priority }
+                        .thenBy { it.due ?: Long.MAX_VALUE }
+                        .thenBy { it._id },
+                )
+
+                if (overdue.isNotEmpty()) {
+                    sections += TaskSection(
+                        key = "overdue",
+                        title = "逾期",
+                        tasks = overdue,
+                        collapsible = true,
+                        defaultCollapsed = false,
+                    )
+                }
+                if (focusTasks.isNotEmpty()) {
+                    sections += TaskSection(
+                        key = "focus",
+                        title = "今日重点",
+                        tasks = focusTasks,
+                        collapsible = false,
+                        defaultCollapsed = false,
+                    )
+                }
+                if (timed.isNotEmpty()) {
+                    sections += TaskSection(
+                        key = "timed",
+                        title = "今日定时安排",
+                        tasks = timed,
+                        collapsible = false,
+                        defaultCollapsed = false,
+                    )
+                }
+                if (other.isNotEmpty()) {
+                    sections += TaskSection(
+                        key = "other",
+                        title = "今日其他待办",
+                        tasks = other,
+                        collapsible = false,
+                        defaultCollapsed = false,
+                    )
+                }
+                if (completedTodayPool.isNotEmpty()) {
+                    sections += TaskSection(
+                        key = "done",
+                        title = "今日已完成",
+                        tasks = completedTodayPool,
+                        collapsible = true,
+                        defaultCollapsed = true,
+                    )
+                }
+            }
+
+            TodayGroupMode.PROJECT -> {
+                val grouped = activeTodayPool.groupBy { task ->
+                    task.project_id?.takeIf { it in projectsById }
+                }
+                val activeProjects = grouped.keys.filterNotNull().mapNotNull { projectsById[it] }
+                for (project in ProjectMath.sortProjects(activeProjects)) {
+                    val projectTasks = grouped[project._id].orEmpty().sortedWith(
+                        compareBy<Tasks> { it.due ?: Long.MAX_VALUE }
+                            .thenByDescending { it.priority }
+                            .thenBy { it._id },
+                    )
+                    if (projectTasks.isNotEmpty()) {
+                        sections += TaskSection(
+                            key = "project:${project._id}",
+                            title = project.title,
+                            tasks = projectTasks,
+                            collapsible = true,
+                            defaultCollapsed = false,
+                        )
+                    }
+                }
+                val noProject = grouped[null].orEmpty().sortedWith(
+                    compareBy<Tasks> { it.due ?: Long.MAX_VALUE }
+                        .thenByDescending { it.priority }
+                        .thenBy { it._id },
+                )
+                if (noProject.isNotEmpty()) {
+                    sections += TaskSection(
+                        key = "no_project",
+                        title = "无所属项目",
+                        tasks = noProject,
+                        collapsible = true,
+                        defaultCollapsed = false,
+                    )
+                }
+                if (completedTodayPool.isNotEmpty()) {
+                    sections += TaskSection(
+                        key = "done",
+                        title = "今日已完成",
+                        tasks = completedTodayPool,
+                        collapsible = true,
+                        defaultCollapsed = true,
+                    )
+                }
+            }
+
+            TodayGroupMode.PRIORITY -> {
+                val grouped = activeTodayPool.groupBy { normalizePriority(it.priority) }
+                val buckets = listOf(
+                    Triple(3L, "priority:high", "高优先级"),
+                    Triple(2L, "priority:medium", "中优先级"),
+                    Triple(0L, "priority:low", "低优先级"),
+                )
+                for ((prio, key, title) in buckets) {
+                    val bucketTasks = grouped[prio].orEmpty().sortedWith(
+                        compareBy<Tasks> { it.due ?: Long.MAX_VALUE }.thenBy { it._id },
+                    )
+                    if (bucketTasks.isNotEmpty()) {
+                        sections += TaskSection(
+                            key = key,
+                            title = title,
+                            tasks = bucketTasks,
+                            collapsible = true,
+                            defaultCollapsed = false,
+                        )
+                    }
+                }
+                if (completedTodayPool.isNotEmpty()) {
+                    sections += TaskSection(
+                        key = "done",
+                        title = "今日已完成",
+                        tasks = completedTodayPool,
+                        collapsible = true,
+                        defaultCollapsed = true,
+                    )
+                }
+            }
+        }
+        return sections
+    }
+
+    /** 未来 7 天视图：逾期单独首组，随后今天及未来 6 个自然日；第 8 天及更远期不纳入。 */
+    fun next7DaysSections(
+        tasks: List<Tasks>,
+        zone: TimeZone,
+        nowMillis: Long,
+        includeEmptyDays: Boolean = false,
+    ): List<TaskSection> {
+        val anchors = TaskTime.dayAnchors(zone, nowMillis)
+        val todayStart = anchors.todayStart
+        val weekEnd = anchors.weekEnd
+        val today = TaskTime.localDateOf(nowMillis, zone)
+        val pool = tasks.filter {
+            it.deleted == 0L && it.done == 0L && it.due != null && deadlineTasks(it) < weekEnd
+        }
+        val sections = ArrayList<TaskSection>()
+        val overdue = pool.filter { deadlineTasks(it) < todayStart }.sortedWith(
+            compareBy<Tasks> { it.due ?: Long.MAX_VALUE }
+                .thenByDescending { it.priority }
+                .thenBy { it._id },
+        )
+        if (overdue.isNotEmpty()) {
+            sections += TaskSection(
+                key = "overdue",
+                title = "逾期",
+                tasks = overdue,
+                collapsible = true,
+                defaultCollapsed = false,
+                targetDate = null,
+            )
+        }
+        val weekdays = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+        for (offset in 0..6) {
+            val day = today.plus(DatePeriod(days = offset))
+            val dayStart = TaskTime.dayStartMillis(day, zone)
+            val nextDayStart = TaskTime.dayStartMillis(day.plus(DatePeriod(days = 1)), zone)
+            val dayTasks = pool.filter {
+                val d = deadlineTasks(it)
+                d >= todayStart && d in dayStart until nextDayStart
+            }.sortedWith(
+                compareBy<Tasks> { it.due ?: Long.MAX_VALUE }
+                    .thenByDescending { it.priority }
+                    .thenBy { it._id },
+            )
+            if (includeEmptyDays || dayTasks.isNotEmpty()) {
+                val week = weekdays[day.dayOfWeek.ordinal]
+                val month = day.monthNumber
+                val dayOfMonth = day.dayOfMonth
+                val title = when (offset) {
+                    0 -> "今天 · ${month}月${dayOfMonth}日 $week"
+                    1 -> "明天 · ${month}月${dayOfMonth}日 $week"
+                    else -> "${month}月${dayOfMonth}日 $week"
+                }
+                sections += TaskSection(
+                    key = "day:$day",
+                    title = title,
+                    tasks = dayTasks,
+                    collapsible = true,
+                    defaultCollapsed = false,
+                    targetDate = day,
+                )
+            }
+        }
+        return sections
+    }
 }
+
+typealias TodayGroupMode = TaskGrouper.TodayGroupMode
+typealias CompletionFilter = TaskGrouper.CompletionFilter
+typealias TaskFilterSpec = TaskGrouper.TaskFilterSpec
+typealias TaskSection = TaskGrouper.TaskSection

@@ -25,6 +25,38 @@ object QuickAdd {
         var summary = ""
     }
 
+    data class ProjectOption(val id: Long, val title: String)
+
+    enum class ProjectMatchState { NONE, MATCHED, AMBIGUOUS, UNMATCHED }
+
+    data class ProjectMention(
+        val rawQuery: String,
+        val start: Int,
+        val end: Int,
+        val state: ProjectMatchState,
+        val matchedProjectId: Long? = null,
+        val matchedProjectTitle: String? = null,
+        val candidates: List<ProjectOption> = emptyList(),
+    )
+
+    data class RichResult(
+        val title: String,
+        val due: Long,
+        val end: Long,
+        val priority: Int,
+        val summary: String,
+        val projectMention: ProjectMention = ProjectMention("", -1, -1, ProjectMatchState.NONE),
+        val hasExplicitDateOrTime: Boolean = due > 0L,
+        val hasExplicitPriority: Boolean = false,
+    )
+
+    data class ProjectAutocompleteContext(
+        val hashStart: Int,
+        val replaceEnd: Int,
+        val query: String,
+        val suggestions: List<ProjectOption>,
+    )
+
     private class Token {
         var start = -1
         var end = -1
@@ -70,6 +102,245 @@ object QuickAdd {
         out.title = text.replace(SPACES, " ").trim()
         out.summary = summary(out, zone)
         return out
+    }
+
+    /**
+     * Phase 4 富解析：在 [parse] 的中文日期 / 时间 / 优先级语义之上识别 `#项目名称`。
+     * - 支持引号包裹 `#"项目 名称"` 与含空格项目名的「最长前缀匹配」；
+     * - 重名项目返回 [ProjectMatchState.AMBIGUOUS]，可由 [explicitProjectId] 消除歧义；
+     * - 未匹配项目返回 [ProjectMatchState.UNMATCHED] 且原 `#...` 文本完整保留在标题中，绝不丢字、绝不静默创建。
+     */
+    fun parseRich(
+        raw: String?,
+        nowMillis: Long,
+        zone: TimeZone = TimeZone.currentSystemDefault(),
+        projects: List<ProjectOption> = emptyList(),
+        explicitProjectId: Long? = null,
+    ): RichResult {
+        val now = Instant.fromEpochMilliseconds(nowMillis).toLocalDateTime(zone)
+        val trimmed = (raw ?: "").trim()
+        val explicitPriority = PRIORITY.containsMatchIn(trimmed)
+        val temp = Result()
+        val text = readPriority(trimmed, temp)
+        val mention = resolveProjectMention(text, projects, explicitProjectId)
+
+        // 在时间 / 日期解析前用等长空格遮蔽 #项目 片段，避免项目名中的日期 / 时间字样被误吞。
+        val parseText = if (mention.start >= 0 && mention.end > mention.start) {
+            text.substring(0, mention.start) + " ".repeat(mention.end - mention.start) + text.substring(mention.end)
+        } else {
+            text
+        }
+        val time = readTime(parseText)
+        val date = readDate(parseText, now.date)
+        val found = ArrayList<Token>()
+        if (time.start >= 0) found.add(time)
+        if (date.start >= 0) found.add(date)
+        if (mention.state == ProjectMatchState.MATCHED && mention.start >= 0) {
+            val projectToken = Token()
+            projectToken.start = mention.start
+            projectToken.end = mention.end
+            found.add(projectToken)
+        }
+        val title = cut(text, found).replace(SPACES, " ").trim()
+
+        var due = 0L
+        var end = 0L
+        if (date.day != null || time.hour >= 0) {
+            val target = date.day ?: now.date
+            due = target
+                .atTime(if (time.hour < 0) 9 else time.hour, if (time.minute < 0) 0 else time.minute)
+                .toInstant(zone).toEpochMilliseconds()
+            if (time.endHour >= 0) {
+                val finish = target.atTime(time.endHour, time.endMinute).toInstant(zone).toEpochMilliseconds()
+                if (finish > due) end = finish
+            }
+        }
+        temp.due = due
+        temp.end = end
+        return RichResult(
+            title = title,
+            due = due,
+            end = end,
+            priority = temp.priority,
+            summary = summary(temp, zone),
+            projectMention = mention,
+            hasExplicitDateOrTime = due > 0L,
+            hasExplicitPriority = explicitPriority,
+        )
+    }
+
+    private fun resolveProjectMention(
+        text: String,
+        projects: List<ProjectOption>,
+        explicitProjectId: Long?,
+    ): ProjectMention {
+        fun boundary(index: Int): Boolean = index == 0 || text[index - 1].isWhitespace()
+
+        // 1) 引号包裹形式 `#"..."`
+        var quotedStart = -1
+        var quotedEnd = -1
+        var quotedQuery = ""
+        var i = 0
+        while (i < text.length) {
+            if (text[i] == '#' && boundary(i) && i + 1 < text.length && text[i + 1] == '"') {
+                val close = text.indexOf('"', i + 2)
+                if (close > i + 2) {
+                    quotedStart = i
+                    quotedEnd = close + 1
+                    quotedQuery = text.substring(i + 2, close).trim()
+                    break
+                }
+            }
+            i++
+        }
+
+        val hashStart: Int
+        val spanEnd: Int
+        val rawQuery: String
+        if (quotedStart >= 0) {
+            hashStart = quotedStart
+            spanEnd = quotedEnd
+            rawQuery = quotedQuery
+        } else {
+            // 2) 第一个有效 `#`：行首或前为空白，后至少跟 1 个非空白 / `!` / `#` 字符
+            var hash = -1
+            var idx = 0
+            while (idx < text.length) {
+                if (text[idx] == '#' && boundary(idx) && idx + 1 < text.length) {
+                    val next = text[idx + 1]
+                    if (!next.isWhitespace() && next != '!' && next != '#') {
+                        hash = idx
+                        break
+                    }
+                }
+                idx++
+            }
+            if (hash < 0) {
+                return ProjectMention("", -1, -1, ProjectMatchState.NONE)
+            }
+            hashStart = hash
+            val after = hash + 1
+
+            // 优先按已知项目标题做最长前缀匹配（忽略大小写，终点须为空白 / `!` / 结尾）
+            val sortedProjects = projects.sortedByDescending { it.title.length }
+            var prefixTitle: String? = null
+            var prefixEnd = -1
+            for (project in sortedProjects) {
+                if (project.title.isEmpty()) continue
+                val end = after + project.title.length
+                if (end > text.length) continue
+                if (!text.regionMatches(after, project.title, 0, project.title.length, ignoreCase = true)) continue
+                if (end < text.length && !text[end].isWhitespace() && text[end] != '!') continue
+                prefixTitle = project.title
+                prefixEnd = end
+                break
+            }
+            if (prefixTitle != null) {
+                spanEnd = prefixEnd
+                rawQuery = text.substring(after, prefixEnd).trim()
+            } else {
+                var end = after
+                while (end < text.length) {
+                    val c = text[end]
+                    if (c.isWhitespace() || c == '!' || c == '#') break
+                    end++
+                }
+                spanEnd = end
+                rawQuery = text.substring(after, end)
+            }
+        }
+
+        val exact = projects.filter { it.title.trim().equals(rawQuery, ignoreCase = true) }
+        return when {
+            exact.isEmpty() -> ProjectMention(
+                rawQuery = rawQuery,
+                start = hashStart,
+                end = spanEnd,
+                state = ProjectMatchState.UNMATCHED,
+            )
+            exact.size >= 2 -> {
+                val chosen = explicitProjectId?.let { id -> exact.firstOrNull { it.id == id } }
+                if (chosen != null) {
+                    ProjectMention(
+                        rawQuery = rawQuery,
+                        start = hashStart,
+                        end = spanEnd,
+                        state = ProjectMatchState.MATCHED,
+                        matchedProjectId = chosen.id,
+                        matchedProjectTitle = chosen.title,
+                    )
+                } else {
+                    ProjectMention(
+                        rawQuery = rawQuery,
+                        start = hashStart,
+                        end = spanEnd,
+                        state = ProjectMatchState.AMBIGUOUS,
+                        candidates = exact,
+                    )
+                }
+            }
+            else -> {
+                val only = exact.single()
+                ProjectMention(
+                    rawQuery = rawQuery,
+                    start = hashStart,
+                    end = spanEnd,
+                    state = ProjectMatchState.MATCHED,
+                    matchedProjectId = only.id,
+                    matchedProjectTitle = only.title,
+                )
+            }
+        }
+    }
+
+    /**
+     * 查找光标所处的 `#项目` 补全上下文：
+     * - 取光标前最近的有效 `#`（前为行首或空白，且 `#` 到光标之间不含换行、`!` 与 `"`）；
+     * - 建议列表按「前缀匹配优先、再包含匹配」排序，`query` 为空时列出全部。
+     */
+    fun findProjectAutocomplete(
+        text: String,
+        cursorPos: Int,
+        projects: List<ProjectOption>,
+    ): ProjectAutocompleteContext? {
+        val cursor = cursorPos.coerceIn(0, text.length)
+        var hash = -1
+        for (i in cursor - 1 downTo 0) {
+            if (text[i] != '#') continue
+            if (i != 0 && !text[i - 1].isWhitespace()) continue
+            val between = text.substring(i + 1, cursor)
+            if (between.any { it == '\n' || it == '\r' || it == '!' || it == '"' }) continue
+            hash = i
+            break
+        }
+        if (hash < 0) return null
+        val query = text.substring(hash + 1, cursor).trim()
+        val suggestions = if (query.isEmpty()) {
+            projects
+        } else {
+            projects
+                .filter { it.title.contains(query, ignoreCase = true) }
+                .sortedWith(compareBy<ProjectOption> { if (it.title.startsWith(query, ignoreCase = true)) 0 else 1 })
+        }
+        return ProjectAutocompleteContext(
+            hashStart = hash,
+            replaceEnd = cursor,
+            query = query,
+            suggestions = suggestions,
+        )
+    }
+
+    /** 接受 `#项目` 补全：用 `#项目名 ` 替换 `#...` 片段并返回新文本与新光标位置。 */
+    fun applyProjectAutocomplete(
+        text: String,
+        ctx: ProjectAutocompleteContext,
+        project: ProjectOption,
+    ): Pair<String, Int> {
+        val start = ctx.hashStart.coerceIn(0, text.length)
+        val end = ctx.replaceEnd.coerceIn(start, text.length)
+        val insertion = "#${project.title} "
+        val updated = text.substring(0, start) + insertion + text.substring(end)
+        return updated to (start + insertion.length)
     }
 
     /** 摘掉已识别的片段，剩下的就是标题。 */
@@ -212,3 +483,9 @@ object QuickAdd {
         return parts.joinToString("   ·   ")
     }
 }
+
+typealias ProjectOption = QuickAdd.ProjectOption
+typealias ProjectMatchState = QuickAdd.ProjectMatchState
+typealias ProjectMention = QuickAdd.ProjectMention
+typealias RichResult = QuickAdd.RichResult
+typealias ProjectAutocompleteContext = QuickAdd.ProjectAutocompleteContext
