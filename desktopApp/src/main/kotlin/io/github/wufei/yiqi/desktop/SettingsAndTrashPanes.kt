@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -787,7 +788,7 @@ private fun AboutInfoRow(label: String, value: String) {
     }
 }
 
-/** Windows 宽屏回收站主工作区（想法/待办/习惯/记事四域恢复与彻底删除，清空时同步清理闲置媒体）。 */
+/** Windows 宽屏回收站主工作区（想法/待办/项目/习惯/记事恢复与彻底删除，清空时同步清理闲置媒体）。 */
 @Composable
 fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
     val db = DesktopApp.db
@@ -798,6 +799,8 @@ fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
     val deletedTasks = remember(version) {
         db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted != 0L }.sortedByDescending { it.deleted }
     }
+    val recoveryReport = remember(version) { inspectProjectRecovery(db) }
+    val deletedProjects = recoveryReport.deletedProjects
     val deletedHabits = remember(version) {
         db.yiqi.habitsQueries.selectAllHabits().executeAsList().filter { it.deleted != 0L }.sortedByDescending { it.deleted }
     }
@@ -807,29 +810,17 @@ fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
     var tab by remember { mutableIntStateOf(1) }
     var confirmEmpty by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
+    var pendingProjectRestore by remember { mutableStateOf<DeletedProjectCandidate?>(null) }
     LaunchedEffect(confirmEmpty) { onModalStateChange(confirmEmpty) }
     DisposableEffect(Unit) { onDispose { onModalStateChange(false) } }
     val listState = rememberLazyListState()
-    val totalCount = deletedIdeas.size + deletedTasks.size + deletedHabits.size + deletedNotes.size
+    val totalCount = deletedIdeas.size + deletedTasks.size + deletedProjects.size + deletedHabits.size + deletedNotes.size
     val trashBusy = clearing || dissolve?.hasBusy() == true
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 960.dp).fillMaxSize().padding(24.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text("回收站", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.width(16.dp))
-                SingleChoiceSegmentedButtonRow(Modifier.width(470.dp)) {
-                    listOf(
-                        "想法 (${deletedIdeas.size})",
-                        "待办 (${deletedTasks.size})",
-                        "习惯 (${deletedHabits.size})",
-                        "记事 (${deletedNotes.size})",
-                    ).forEachIndexed { idx, label ->
-                        SegmentedButton(tab == idx, { tab = idx }, icon = {}, shape = SegmentedButtonDefaults.itemShape(idx, 4)) {
-                            Text(label, fontSize = 12.sp, maxLines = 1)
-                        }
-                    }
-                }
                 Spacer(Modifier.weight(1f))
                 if (totalCount > 0) {
                     TextButton(
@@ -843,6 +834,23 @@ fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
                             if (clearing) "清空中…" else "清空回收站",
                             color = if (trashBusy) MaterialTheme.colorScheme.outline else Pal.danger,
                         )
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            val tabScroll = rememberScrollState()
+            Row(Modifier.fillMaxWidth().horizontalScroll(tabScroll)) {
+                SingleChoiceSegmentedButtonRow {
+                    listOf(
+                        "想法 (${deletedIdeas.size})",
+                        "待办 (${deletedTasks.size})",
+                        "项目 (${deletedProjects.size})",
+                        "习惯 (${deletedHabits.size})",
+                        "记事 (${deletedNotes.size})",
+                    ).forEachIndexed { idx, label ->
+                        SegmentedButton(tab == idx, { tab = idx }, icon = {}, shape = SegmentedButtonDefaults.itemShape(idx, 5)) {
+                            Text(label, fontSize = 12.sp, maxLines = 1)
+                        }
                     }
                 }
             }
@@ -913,6 +921,34 @@ fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
                             if (deletedTasks.isEmpty()) item { EmptyMascotState("回收站里没有待办", kind = DomainKind.TASK) }
                         }
                         2 -> {
+                            items(deletedProjects.size, key = { "trash-p-${deletedProjects[it].project._id}" }) { i ->
+                                val candidate = deletedProjects[i]
+                                val project = candidate.project
+                                val dKey = "trash-p-${project._id}"
+                                val subtitle = buildString {
+                                    append("项目 · 删除于 ${dateHead(project.deleted)} ${timeOf(project.deleted)}")
+                                    if (candidate.coDeletedTaskCount > 0) {
+                                        append(" · 同批任务 ${candidate.coDeletedTaskCount} 条")
+                                    }
+                                }
+                                TrashRow(
+                                    dKey,
+                                    project.title.ifBlank { "（无标题项目）" },
+                                    subtitle,
+                                    onRestore = { pendingProjectRestore = candidate },
+                                    onPurge = {
+                                        val commit = {
+                                            // 永久删除项目时绝不静默删除其任务：同批任务留在待办回收站，存活任务保持原样
+                                            db.yiqi.projectsQueries.deleteProjectHard(project._id)
+                                            DesktopApp.bump()
+                                        }
+                                        if (dissolve != null) dissolve.trigger(dKey, DissolvePreset.SHATTER, commit) else commit()
+                                    },
+                                )
+                            }
+                            if (deletedProjects.isEmpty()) item { EmptyMascotState("回收站里没有项目", kind = DomainKind.TASK) }
+                        }
+                        3 -> {
                             items(deletedHabits.size, key = { "trash-h-${deletedHabits[it]._id}" }) { i ->
                                 val h = deletedHabits[i]
                                 val dKey = "trash-h-${h._id}"
@@ -970,11 +1006,52 @@ fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
         }
     }
 
+    pendingProjectRestore?.let { candidate ->
+        val project = candidate.project
+        val coDeleted = candidate.coDeletedTaskCount
+        AlertDialog(
+            onDismissRequest = { pendingProjectRestore = null },
+            title = { Text("恢复项目") },
+            text = {
+                Text(
+                    if (coDeleted > 0) {
+                        "将恢复项目「${project.title}」及其原始 UUID。该项目有 $coDeleted 条同批删除的待办：请明确选择仅恢复项目，还是连同同批任务一起恢复（不会恢复其他未选中的回收站记录）。"
+                    } else {
+                        "将恢复项目「${project.title}」及其原始 UUID。本次仅恢复该项目，不会自动恢复其他回收站记录，也不会自动为无归属待办推断项目。"
+                    },
+                )
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (coDeleted > 0) {
+                        TextButton(onClick = {
+                            restoreSelectedProjects(db, listOf(project._id), restoreCoDeletedTasks = false, nowMillis = System.currentTimeMillis())
+                            pendingProjectRestore = null
+                            DesktopApp.bump()
+                        }) { Text("仅恢复项目") }
+                        Button(onClick = {
+                            restoreSelectedProjects(db, listOf(project._id), restoreCoDeletedTasks = true, nowMillis = System.currentTimeMillis())
+                            pendingProjectRestore = null
+                            DesktopApp.bump()
+                        }) { Text("恢复项目及同批任务") }
+                    } else {
+                        Button(onClick = {
+                            restoreSelectedProjects(db, listOf(project._id), restoreCoDeletedTasks = false, nowMillis = System.currentTimeMillis())
+                            pendingProjectRestore = null
+                            DesktopApp.bump()
+                        }) { Text("恢复项目") }
+                    }
+                }
+            },
+            dismissButton = { TextButton(onClick = { pendingProjectRestore = null }) { Text("取消") } },
+        )
+    }
+
     if (confirmEmpty) {
         AlertDialog(
             onDismissRequest = { confirmEmpty = false },
             title = { Text("清空回收站") },
-            text = { Text("将永久删除回收站内全部 ${deletedIdeas.size} 条想法、${deletedTasks.size} 条待办、${deletedHabits.size} 个习惯与 ${deletedNotes.size} 条记事（及不再被引用的附件文件），无法恢复。") },
+            text = { Text("将永久删除回收站内全部 ${deletedIdeas.size} 条想法、${deletedTasks.size} 条待办、${deletedProjects.size} 个项目、${deletedHabits.size} 个习惯与 ${deletedNotes.size} 条记事（及不再被引用的附件文件），无法恢复。") },
             confirmButton = {
                 TextButton(
                     enabled = !trashBusy,

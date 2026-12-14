@@ -112,6 +112,10 @@ private data class SubDraft(
     val uid: String = UUID.randomUUID().toString(),
     val title: String,
     val done: Boolean = false,
+    val existingId: Long? = null,
+    val parentId: Long? = null,
+    val priority: Long = 0L,
+    val uuid: String? = null,
 )
 
 /** 默认今天排期时间戳（今天下一个整点，至少 09:00、至多 23:00）。 */
@@ -153,7 +157,17 @@ fun EditorSheet(
     val originalSubs = remember(taskId) {
         existing?.let {
             app.db.yiqi.subsQueries.selectForTask(it._id).executeAsList()
-                .map { sub -> SubDraft(title = sub.title, done = sub.done != 0L) }
+                .map { sub ->
+                    SubDraft(
+                        uid = sub.uuid?.takeIf { u -> u.isNotBlank() } ?: "sub-${sub._id}",
+                        title = sub.title,
+                        done = sub.done != 0L,
+                        existingId = sub._id,
+                        parentId = sub.parent_id,
+                        priority = sub.priority,
+                        uuid = sub.uuid,
+                    )
+                }
         } ?: emptyList()
     }
     val initialDue = remember(taskId, existing, prefillDue, prefillProjectId) {
@@ -198,7 +212,15 @@ fun EditorSheet(
             restored?.optJSONArray("subs")?.let { values ->
                 List(values.length()) {
                     val sub = values.getJSONObject(it)
-                    SubDraft(title = sub.getString("title"), done = sub.getBoolean("done"))
+                    SubDraft(
+                        uid = sub.optString("uid").takeIf { u -> u.isNotBlank() } ?: UUID.randomUUID().toString(),
+                        title = sub.getString("title"),
+                        done = sub.getBoolean("done"),
+                        existingId = sub.nullableLong("existingId"),
+                        parentId = sub.nullableLong("parentId"),
+                        priority = if (sub.has("priority")) sub.optLong("priority") else 0L,
+                        uuid = if (sub.isNull("uuid")) null else sub.optString("uuid").takeIf { u -> u.isNotBlank() },
+                    )
                 }
             } ?: originalSubs,
         )
@@ -208,7 +230,8 @@ fun EditorSheet(
         due != initialDue || end != existing?.end || priority != initialPriority ||
         projectId != initialProjectId ||
         reminders != originalReminders || newSubTitle.isNotEmpty() ||
-        subs.map { it.title to it.done } != originalSubs.map { it.title to it.done }
+        subs.map { listOf(it.uid, it.existingId, it.parentId, it.title, it.done, it.priority, it.uuid) } !=
+        originalSubs.map { listOf(it.uid, it.existingId, it.parentId, it.title, it.done, it.priority, it.uuid) }
     val payload = JSONObject().put("title", title).put("note", note)
         .put("due", due ?: JSONObject.NULL).put("end", end ?: JSONObject.NULL)
         .put("priority", priority).put("reminders", JSONArray(reminders))
@@ -216,7 +239,16 @@ fun EditorSheet(
         .put("newSubTitle", newSubTitle)
         .put("subs", JSONArray().apply {
             subs.forEach {
-                put(JSONObject().put("title", it.title).put("done", it.done))
+                put(
+                    JSONObject()
+                        .put("uid", it.uid)
+                        .put("title", it.title)
+                        .put("done", it.done)
+                        .put("existingId", it.existingId ?: JSONObject.NULL)
+                        .put("parentId", it.parentId ?: JSONObject.NULL)
+                        .put("priority", it.priority)
+                        .put("uuid", it.uuid ?: JSONObject.NULL),
+                )
             }
         })
     SideEffect { draft.write(if (hasDraft) payload else null) }
@@ -256,10 +288,10 @@ fun EditorSheet(
         val finalSubs = buildList {
             subs.forEach { s ->
                 val t = s.title.trim()
-                if (t.isNotEmpty()) add(t to s.done)
+                if (t.isNotEmpty()) add(s.copy(title = t))
             }
             val pending = newSubTitle.trim()
-            if (pending.isNotEmpty()) add(pending to false)
+            if (pending.isNotEmpty()) add(SubDraft(title = pending, done = false))
         }
         // 无项目普通待办维持四域口径：必须排期；项目主任务允许待排期（due=null 不写提醒）
         val effectiveDue = when {
@@ -997,9 +1029,24 @@ private fun saveTask(
     listId: Long?,
     projectId: Long?,
     reminders: List<Int>,
-    subs: List<Pair<String, Boolean>>,
+    subs: List<SubDraft>,
 ) {
     val now = System.currentTimeMillis()
+    fun insertNewSubs(taskId: Long) {
+        subs.forEachIndexed { idx, sub ->
+            app.db.yiqi.subsQueries.insertSubTree(
+                task = taskId,
+                parent_id = sub.parentId,
+                title = sub.title,
+                done = if (sub.done) 1L else 0L,
+                priority = sub.priority,
+                sort = idx.toLong(),
+                deleted = 0L,
+                uuid = UUID.randomUUID().toString(),
+                updated_at = now,
+            )
+        }
+    }
     if (existing != null) {
         app.db.yiqi.transaction {
             // 已有任务走 updateTaskWithProject 路径：项目归属与日期一并落库
@@ -1011,11 +1058,41 @@ private fun saveTask(
                 val sort = (app.db.yiqi.tasksQueries.selectMaxSortInProject(projectId).executeAsOneOrNull()?.MAX ?: 0L) + 1L
                 app.db.yiqi.tasksQueries.setTaskSort(sort, now, existing._id)
             }
-            app.db.yiqi.subsQueries.softDeleteForTask(now, now, existing._id)
-            subs.forEachIndexed { idx, (subTitle, done) ->
-                app.db.yiqi.subsQueries.insertSubFull(
-                    existing._id, subTitle, if (done) 1L else 0L, idx.toLong(), 0L, UUID.randomUUID().toString(), now,
-                )
+            val prevSubs = app.db.yiqi.subsQueries.selectForTask(existing._id).executeAsList()
+            val prevById = prevSubs.associateBy { it._id }
+            val keptIds = subs.mapNotNullTo(HashSet()) { it.existingId }
+            // 仅软删被用户移除的旧子任务，绝不整组销毁多级树与 UUID
+            for (old in prevSubs) {
+                if (old._id !in keptIds) {
+                    app.db.yiqi.subsQueries.softDeleteSub(now, now, old._id)
+                }
+            }
+            subs.forEachIndexed { idx, sub ->
+                val old = sub.existingId?.let { prevById[it] }
+                if (old != null) {
+                    val resolvedParentId = sub.parentId ?: old.parent_id
+                    app.db.yiqi.subsQueries.updateSubFull(
+                        parent_id = resolvedParentId,
+                        title = sub.title,
+                        done = if (sub.done) 1L else 0L,
+                        priority = sub.priority,
+                        sort = idx.toLong(),
+                        updated_at = now,
+                        _id = old._id,
+                    )
+                } else {
+                    app.db.yiqi.subsQueries.insertSubTree(
+                        task = existing._id,
+                        parent_id = sub.parentId,
+                        title = sub.title,
+                        done = if (sub.done) 1L else 0L,
+                        priority = sub.priority,
+                        sort = idx.toLong(),
+                        deleted = 0L,
+                        uuid = UUID.randomUUID().toString(),
+                        updated_at = now,
+                    )
+                }
             }
             // 待排期（due=null）不保留提醒；已排期按编辑器提醒偏移整组替换
             Reminds.replace(app.db, existing._id, if (due != null) reminders else emptyList(), now)
@@ -1024,11 +1101,7 @@ private fun saveTask(
         // 新任务直接建在项目里：sort=max+1，仅排期时挂默认提醒
         val id = ProjectActions.addMainTask(app.db, projectId, title, note, priority, due, end, now) ?: return
         app.db.yiqi.transaction {
-            subs.forEachIndexed { idx, (subTitle, done) ->
-                app.db.yiqi.subsQueries.insertSubFull(
-                    id, subTitle, if (done) 1L else 0L, idx.toLong(), 0L, UUID.randomUUID().toString(), now,
-                )
-            }
+            insertNewSubs(id)
             if (due != null && reminders != listOf(0)) {
                 Reminds.replace(app.db, id, reminders, now)
             }
@@ -1041,11 +1114,7 @@ private fun saveTask(
                 requireNotNull(due) { "普通待办必须排期" }, end, listId, uuid, now,
             )
             val id = app.db.yiqi.tasksQueries.selectTaskIdByUuid(uuid).executeAsOne()
-            subs.forEachIndexed { idx, (subTitle, done) ->
-                app.db.yiqi.subsQueries.insertSubFull(
-                    id, subTitle, if (done) 1L else 0L, idx.toLong(), 0L, UUID.randomUUID().toString(), now,
-                )
-            }
+            insertNewSubs(id)
             if (reminders.isNotEmpty()) Reminds.replace(app.db, id, reminders, now)
         }
     }

@@ -15,6 +15,7 @@ import kotlin.time.Instant
  * 2. 保留所有已完成的历史重复实例 `tasks(series IS NOT NULL AND done != 0)`，清空 `series`/`slot` 并补齐 `uuid`；
  * 3. 在册重复规则 `series(deleted = 0)` 自动转为 `habits`，并软删原 `series` 防止重跑；
  * 4. 无日期待办 `tasks(due IS NULL AND done = 0 AND deleted = 0 AND project_id IS NULL)`（拼入子任务）迁入 `ideas`，并物理清理源行（不污染回收站）；
+ *    `preserveUndatedTasksWithSubs = true`（已升级到 v5+/v7 的重复启动路径）时，带未删子任务的任务保留，不再硬删转想法；
  * 5. 未归类闪念 `notes(list_id IS NULL AND deleted = 0)` 迁入 `ideas`，并将附件改挂 `attachments.idea`，物理清理源 `notes` 行；
  * 6. 为 10 张同步事实表统一回填缺失的 UUID。
  */
@@ -35,7 +36,11 @@ object DataMigrator {
                 migratedSeries + migratedUndatedTasks + migratedUnfiledNotes + backfilledUuids
     }
 
-    fun migrate(db: Db, nowMillis: Long): Result {
+    fun migrate(
+        db: Db,
+        nowMillis: Long,
+        preserveUndatedTasksWithSubs: Boolean = false,
+    ): Result {
         var result = Result()
         db.yiqi.transaction {
             var cleanedRecurring = 0
@@ -121,9 +126,23 @@ object DataMigrator {
             }
 
             // 4. 无日期待办 tasks(due IS NULL AND done = 0 AND deleted = 0 AND project_id IS NULL) -> ideas
-            //    项目主任务（project_id != null）允许 due = NULL 待排期，绝不可迁入 ideas
+            //    项目主任务（project_id != null）允许 due = NULL 待排期，绝不可迁入 ideas；
+            //    已升级数据库（v5+/v7）重复启动时，拥有至少一条未删子任务的任务也绝不可硬删转想法，
+            //    防止曾被旧版解绑或旧桌面「有子任务无日期」待办在重启时丢失多级子任务树。
+            val taskIdsWithActiveSubs = if (preserveUndatedTasksWithSubs) {
+                db.yiqi.subsQueries.selectAllSubs().executeAsList()
+                    .asSequence()
+                    .filter { it.deleted == 0L }
+                    .map { it.task }
+                    .toHashSet()
+            } else {
+                emptySet()
+            }
             val undatedActiveTasks = db.yiqi.tasksQueries.selectAllTasks().executeAsList()
-                .filter { it.due == null && it.done == 0L && it.deleted == 0L && it.series == null && it.project_id == null }
+                .filter {
+                    it.due == null && it.done == 0L && it.deleted == 0L && it.series == null &&
+                        it.project_id == null && it._id !in taskIdsWithActiveSubs
+                }
             for (t in undatedActiveTasks) {
                 val activeSubs = db.yiqi.subsQueries.selectForTask(t._id).executeAsList()
                     .map { it.title to (it.done != 0L) }
@@ -173,7 +192,7 @@ object DataMigrator {
                 migratedNotes++
             }
 
-            // 6. 统一回填 9 张同步表缺失的 UUID
+            // 6. 统一回填 10 张同步表缺失的 UUID
             val backfilled = SchemaMigrations.backfillUuidsInTx(db, nowMillis)
 
             result = Result(

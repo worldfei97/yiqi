@@ -1209,6 +1209,115 @@ class SyncEngineTest {
         }
     }
 
+    @Test
+    fun projectsSurviveWindowsRepeatedRestartsWithProjectLinksSubtreesAndUuidsIntact() {
+        val root = Files.createTempDirectory("yiqi-sync-windows-restart-").toFile()
+        val serverData = File(root, "server").apply { mkdirs() }
+        val server = YiqiServer(
+            ServerConfig(host = "127.0.0.1", port = 0, dataDir = serverData.toPath()),
+        ).start()
+        val baseUrl = "http://127.0.0.1:${server.port}"
+        val now = 1_765_000_000_000L
+        val a = openDevice(root, "android-a", "android-a", now)
+        val winDir = File(root, "windows-b").apply { mkdirs() }
+        fun openWindows(at: Long): Device {
+            val media = File(winDir, "media").apply { mkdirs() }
+            val driver = JdbcSqliteDriver("jdbc:sqlite:" + File(winDir, "yiqi.db").absolutePath)
+            val db = SchemaMigrations.openAndMigrate(driver, at)
+            val engine = SyncEngine(
+                db = db,
+                mediaDir = media,
+                stateDir = File(winDir, "sync").apply { mkdirs() },
+                deviceId = "windows-b-1",
+                deviceName = "Windows 11",
+                clock = { at },
+            )
+            return Device(engine, db, media)
+        }
+        var b = openWindows(now)
+        try {
+            // ---- Android 创建项目 + 已排期/待排期任务 + 多级子任务 ----
+            val pid = ProjectActions.createProject(
+                a.db, "跨端项目", "同步后 Windows 重启不得清理", 0xFF4778E8L,
+                uuid = "p-sync-restart-1", nowMillis = now,
+            )!!
+            val t1 = ProjectActions.addMainTask(
+                a.db, pid, "主任务一", due = now + 3_600_000L, nowMillis = now + 1, uuid = "t-sync-restart-1",
+            )!!
+            val rootSub = ProjectActions.addSubtask(
+                a.db, t1, "父级子任务", now + 2, uuid = "s-sync-restart-1", priority = 2L,
+            )!!
+            val childSub = ProjectActions.addSubtask(
+                a.db, t1, "孙级子任务", now + 3, uuid = "s-sync-restart-2", parentId = rootSub, priority = 0L,
+            )!!
+            ProjectActions.addMainTask(
+                a.db, pid, "待排期主任务", due = null, nowMillis = now + 4, uuid = "t-sync-restart-2",
+            )
+
+            a.engine.register(baseUrl, "restart@example.com", "secret123")
+            a.engine.syncNow(includeMedia = false)
+
+            b.engine.login(baseUrl, "restart@example.com", "secret123")
+            b.engine.syncNow(includeMedia = false)
+
+            fun assertBothSidesConsistent(device: Device, expectChildDone: Long) {
+                val projects = device.db.yiqi.projectsQueries.selectAliveProjects().executeAsList()
+                assertEquals(1, projects.size)
+                val project = projects.single()
+                assertEquals("p-sync-restart-1", project.uuid)
+                assertEquals("跨端项目", project.title)
+
+                val tasks = device.db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L }
+                assertEquals(setOf("t-sync-restart-1", "t-sync-restart-2"), tasks.map { it.uuid }.toSet())
+                assertTrue(tasks.all { it.project_id == project._id }, "项目归属不得丢失")
+                val scheduled = tasks.single { it.uuid == "t-sync-restart-1" }
+                assertEquals(now + 3_600_000L, scheduled.due)
+                val unscheduled = tasks.single { it.uuid == "t-sync-restart-2" }
+                assertNull(unscheduled.due)
+
+                val subs = device.db.yiqi.subsQueries.selectForTask(scheduled._id).executeAsList()
+                assertEquals(setOf("s-sync-restart-1", "s-sync-restart-2"), subs.map { it.uuid }.toSet())
+                val rootRow = subs.single { it.uuid == "s-sync-restart-1" }
+                val childRow = subs.single { it.uuid == "s-sync-restart-2" }
+                assertNull(rootRow.parent_id)
+                assertEquals(2L, rootRow.priority)
+                assertEquals(rootRow._id, childRow.parent_id)
+                assertEquals(expectChildDone, childRow.done)
+            }
+
+            // ---- Windows 连续多次重启（关闭再打开同一数据库并反复 openAndMigrate） ----
+            repeat(3) { round ->
+                b.db.driver.close()
+                b = openWindows(now + 10_000L * (round + 1))
+                assertBothSidesConsistent(b, expectChildDone = 0L)
+            }
+
+            // ---- 重启后 Windows 勾选孙级子任务并再次双向同步 ----
+            val taskB = b.db.yiqi.tasksQueries.selectTaskById(
+                b.db.yiqi.tasksQueries.selectTaskIdByUuid("t-sync-restart-1").executeAsOne(),
+            ).executeAsOne()
+            val childB = b.db.yiqi.subsQueries.selectForTask(taskB._id).executeAsList()
+                .single { it.uuid == "s-sync-restart-2" }
+            ProjectActions.toggleSubtask(b.db, childB._id, true, now + 50_000L)
+            b.engine.syncNow(includeMedia = false)
+            a.engine.syncNow(includeMedia = false)
+
+            assertBothSidesConsistent(a, expectChildDone = 1L)
+            assertBothSidesConsistent(b, expectChildDone = 1L)
+            assertEquals(
+                a.db.yiqi.projectsQueries.selectAliveProjects().executeAsList().single().uuid,
+                b.db.yiqi.projectsQueries.selectAliveProjects().executeAsList().single().uuid,
+            )
+            val subA = a.db.yiqi.subsQueries.selectSubById(childSub).executeAsOne()
+            assertEquals(1L, subA.done)
+        } finally {
+            runCatching { a.db.driver.close() }
+            runCatching { b.db.driver.close() }
+            runCatching { server.stop() }
+            root.deleteRecursively()
+        }
+    }
+
     private fun respondJson(ex: com.sun.net.httpserver.HttpExchange, status: Int, jsonBody: String) {
         val bytes = jsonBody.toByteArray(StandardCharsets.UTF_8)
         ex.responseHeaders.add("Content-Type", "application/json")

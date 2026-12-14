@@ -132,9 +132,15 @@ class YiqiServerIntegrationTest {
         return json
     }
 
-    private fun pushChanges(token: String, deviceId: String, changes: JsonArray): JsonObject {
+    private fun pushChanges(
+        token: String,
+        deviceId: String,
+        changes: JsonArray,
+        protocolVersion: Long? = null,
+    ): JsonObject {
         val payload = buildJsonObject {
             put("device_id", deviceId)
+            if (protocolVersion != null) put("protocol_version", protocolVersion)
             put("changes", changes)
         }.toString()
         val (status, json) = request("POST", "/api/v1/sync/push", payload, token = token)
@@ -1016,6 +1022,194 @@ class YiqiServerIntegrationTest {
         assertEquals(0, res["accepted"]!!.jsonArray.size)
         assertEquals(1, res["rejected"]!!.jsonArray.size)
         assertEquals(0L, res["rejected"]!!.jsonArray[0].jsonObject["deleted"]!!.jsonPrimitive.long)
+    }
+
+    private fun projectSyncChange(
+        uuid: String,
+        title: String,
+        updatedAt: Long,
+        deleted: Long = 0L,
+        created: Long = updatedAt,
+    ): JsonObject = buildJsonObject {
+        put("table", "projects")
+        put("uuid", uuid)
+        put("updated_at", updatedAt)
+        put("deleted", deleted)
+        put("data", buildJsonObject {
+            put("title", title)
+            put("description", "")
+            put("color", 1L)
+            put("icon", 0L)
+            put("target_date", JsonNull)
+            put("status", 0L)
+            put("pin", 0L)
+            put("sort", 0L)
+            put("created", created)
+        })
+    }
+
+    private fun taskSyncChange(
+        uuid: String,
+        title: String,
+        updatedAt: Long,
+        deleted: Long = 0L,
+        projectUuid: String?,
+        created: Long = updatedAt,
+    ): JsonObject = buildJsonObject {
+        put("table", "tasks")
+        put("uuid", uuid)
+        put("updated_at", updatedAt)
+        put("deleted", deleted)
+        put("data", buildJsonObject {
+            put("title", title)
+            put("done", 0L)
+            put("created", created)
+            put("due", JsonNull)
+            put("end", JsonNull)
+            put("note", "")
+            put("priority", 0L)
+            put("completed", JsonNull)
+            put("list_uuid", JsonNull)
+            put("remind", JsonNull)
+            put("private", 0L)
+            if (projectUuid == null) put("project_uuid", JsonNull) else put("project_uuid", projectUuid)
+            put("sort", 0L)
+        })
+    }
+
+    @Test
+    fun legacyWindowsClientCannotDeleteProjectsOrUnlinkProjectTasks() {
+        val seedReg = register("mixed@example.com", deviceId = "android-legacy-1", deviceName = "Pixel 9")
+        val oldAndroidToken = seedReg["access_token"]!!.jsonPrimitive.content
+        val legacyWinLogin = login("mixed@example.com", deviceId = "windows-legacy-1", deviceName = "Windows 11")
+        val legacyWinToken = legacyWinLogin["access_token"]!!.jsonPrimitive.content
+
+        // 旧 Android（device_id 不以 windows- 开头、设备名不含 windows、无 protocol_version）创建项目与关联任务
+        val seeded = pushChanges(
+            oldAndroidToken,
+            "android-legacy-1",
+            buildJsonArray {
+                add(projectSyncChange("p-mixed-safe", "安全项目", updatedAt = 1000L, created = 1000L))
+                add(taskSyncChange("t-mixed-safe", "原始任务", updatedAt = 1001L, projectUuid = "p-mixed-safe"))
+            },
+        )
+        assertEquals(2, seeded["accepted"]!!.jsonArray.size)
+        assertEquals(0, seeded["rejected"]!!.jsonArray.size)
+
+        // 旧 Windows 启动清理：推送项目软删墓碑 + 任务 project_uuid = null，两项均应被拒绝并返回存活原行
+        val rejected = pushChanges(
+            legacyWinToken,
+            "windows-legacy-1",
+            buildJsonArray {
+                add(projectSyncChange("p-mixed-safe", "安全项目", updatedAt = 9000L, deleted = 9000L, created = 1000L))
+                add(taskSyncChange("t-mixed-safe", "原始任务", updatedAt = 9001L, projectUuid = null))
+            },
+        )
+        assertEquals(0, rejected["accepted"]!!.jsonArray.size)
+        val rejectedRows = rejected["rejected"]!!.jsonArray
+        assertEquals(2, rejectedRows.size)
+        val rejectedProject = rejectedRows.single {
+            it.jsonObject["table"]!!.jsonPrimitive.content == "projects"
+        }.jsonObject
+        assertEquals("p-mixed-safe", rejectedProject["uuid"]!!.jsonPrimitive.content)
+        assertEquals(0L, rejectedProject["deleted"]!!.jsonPrimitive.long)
+        assertEquals(1000L, rejectedProject["updated_at"]!!.jsonPrimitive.long)
+        assertEquals("安全项目", rejectedProject["data"]!!.jsonObject["title"]!!.jsonPrimitive.content)
+        val rejectedTask = rejectedRows.single {
+            it.jsonObject["table"]!!.jsonPrimitive.content == "tasks"
+        }.jsonObject
+        assertEquals("t-mixed-safe", rejectedTask["uuid"]!!.jsonPrimitive.content)
+        assertEquals(1001L, rejectedTask["updated_at"]!!.jsonPrimitive.long)
+        assertEquals("p-mixed-safe", rejectedTask["data"]!!.jsonObject["project_uuid"]!!.jsonPrimitive.content)
+
+        // 旧 Windows 对普通任务字段的正常编辑（保留原 project_uuid）必须放行
+        val edited = pushChanges(
+            legacyWinToken,
+            "windows-legacy-1",
+            buildJsonArray {
+                add(taskSyncChange("t-mixed-safe", "旧 Windows 改标题", updatedAt = 10_000L, projectUuid = "p-mixed-safe"))
+            },
+        )
+        assertEquals(1, edited["accepted"]!!.jsonArray.size)
+        assertEquals(0, edited["rejected"]!!.jsonArray.size)
+
+        // 仅凭 device_name 含 windows 的旧客户端同样被识别为旧版 Windows
+        val nameOnlyLogin = login("mixed@example.com", deviceId = "desktop-name-only-1", deviceName = "My Windows PC")
+        val nameOnlyToken = nameOnlyLogin["access_token"]!!.jsonPrimitive.content
+        val nameOnlyRejected = pushChanges(
+            nameOnlyToken,
+            "desktop-name-only-1",
+            buildJsonArray {
+                add(projectSyncChange("p-mixed-safe", "安全项目", updatedAt = 11_000L, deleted = 11_000L, created = 1000L))
+                add(taskSyncChange("t-mixed-safe", "旧 Windows 改标题", updatedAt = 11_001L, projectUuid = null))
+            },
+        )
+        assertEquals(0, nameOnlyRejected["accepted"]!!.jsonArray.size)
+        assertEquals(2, nameOnlyRejected["rejected"]!!.jsonArray.size)
+
+        val afterProtected = pullChanges(oldAndroidToken, sinceSeq = 0L)
+        val pulledProject = afterProtected["changes"]!!.jsonArray.map { it.jsonObject }
+            .single { it["table"]!!.jsonPrimitive.content == "projects" && it["uuid"]!!.jsonPrimitive.content == "p-mixed-safe" }
+        assertEquals(0L, pulledProject["deleted"]!!.jsonPrimitive.long)
+        val pulledTask = afterProtected["changes"]!!.jsonArray.map { it.jsonObject }
+            .single { it["table"]!!.jsonPrimitive.content == "tasks" && it["uuid"]!!.jsonPrimitive.content == "t-mixed-safe" }
+        assertEquals(10_000L, pulledTask["updated_at"]!!.jsonPrimitive.long)
+        assertEquals("旧 Windows 改标题", pulledTask["data"]!!.jsonObject["title"]!!.jsonPrimitive.content)
+        assertEquals("p-mixed-safe", pulledTask["data"]!!.jsonObject["project_uuid"]!!.jsonPrimitive.content)
+
+        // 新版 Windows（protocol_version = 2）显式删除项目/解绑任务应正常放行
+        val newWinLogin = login("mixed@example.com", deviceId = "windows-new-1", deviceName = "Windows 11")
+        val newWinToken = newWinLogin["access_token"]!!.jsonPrimitive.content
+        val newWinPush = pushChanges(
+            newWinToken,
+            "windows-new-1",
+            buildJsonArray {
+                add(projectSyncChange("p-mixed-safe", "安全项目", updatedAt = 20_000L, deleted = 20_000L, created = 1000L))
+                add(taskSyncChange("t-mixed-safe", "旧 Windows 改标题", updatedAt = 20_001L, projectUuid = null))
+            },
+            protocolVersion = 2L,
+        )
+        assertEquals(2, newWinPush["accepted"]!!.jsonArray.size)
+        assertEquals(0, newWinPush["rejected"]!!.jsonArray.size)
+
+        // 旧 Android（device_id = android-legacy-1、设备名 Pixel 9、无 protocol_version）显式删除项目/解绑任务也应放行
+        val oldAndroidSeed = pushChanges(
+            oldAndroidToken,
+            "android-legacy-1",
+            buildJsonArray {
+                add(projectSyncChange("p-mixed-android", "Android 项目", updatedAt = 30_000L, created = 30_000L))
+                add(taskSyncChange("t-mixed-android", "Android 任务", updatedAt = 30_001L, projectUuid = "p-mixed-android"))
+            },
+        )
+        assertEquals(2, oldAndroidSeed["accepted"]!!.jsonArray.size)
+        val oldAndroidDelete = pushChanges(
+            oldAndroidToken,
+            "android-legacy-1",
+            buildJsonArray {
+                add(projectSyncChange("p-mixed-android", "Android 项目", updatedAt = 31_000L, deleted = 31_000L, created = 30_000L))
+                add(taskSyncChange("t-mixed-android", "Android 任务", updatedAt = 31_001L, projectUuid = null))
+            },
+        )
+        assertEquals(2, oldAndroidDelete["accepted"]!!.jsonArray.size)
+        assertEquals(0, oldAndroidDelete["rejected"]!!.jsonArray.size)
+
+        val finalPulled = pullChanges(oldAndroidToken, sinceSeq = 0L)["changes"]!!.jsonArray.map { it.jsonObject }
+        val finalProject = finalPulled.single {
+            it["table"]!!.jsonPrimitive.content == "projects" && it["uuid"]!!.jsonPrimitive.content == "p-mixed-safe"
+        }
+        assertEquals(20_000L, finalProject["deleted"]!!.jsonPrimitive.long)
+        val finalTask = finalPulled.single {
+            it["table"]!!.jsonPrimitive.content == "tasks" && it["uuid"]!!.jsonPrimitive.content == "t-mixed-safe"
+        }
+        assertTrue(finalTask["data"]!!.jsonObject["project_uuid"] is JsonNull)
+        val finalAndroidProject = finalPulled.single {
+            it["table"]!!.jsonPrimitive.content == "projects" && it["uuid"]!!.jsonPrimitive.content == "p-mixed-android"
+        }
+        assertEquals(31_000L, finalAndroidProject["deleted"]!!.jsonPrimitive.long)
+        val finalAndroidTask = finalPulled.single {
+            it["table"]!!.jsonPrimitive.content == "tasks" && it["uuid"]!!.jsonPrimitive.content == "t-mixed-android"
+        }
+        assertTrue(finalAndroidTask["data"]!!.jsonObject["project_uuid"] is JsonNull)
     }
 
     private fun ideaChange(

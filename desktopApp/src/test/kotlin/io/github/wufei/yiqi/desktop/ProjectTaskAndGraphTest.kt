@@ -4,6 +4,7 @@ package io.github.wufei.yiqi.desktop
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import io.github.wufei.yiqi.core.ProjectActions
+import io.github.wufei.yiqi.core.Reminds
 import io.github.wufei.yiqi.core.TaskGrouper
 import io.github.wufei.yiqi.db.SchemaMigrations
 import io.github.wufei.yiqi.db.Subs
@@ -228,37 +229,231 @@ class ProjectTaskAndGraphTest {
     }
 
     @Test
-    fun cleanupLegacyProjectsUnassignsAndPreservesDataIdempotently() {
+    fun repeatedStartupsPreserveProjectsTasksSubtreesAndUuids() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            var db = SchemaMigrations.openAndMigrate(driver, now)
+            val pId = ProjectActions.createProject(
+                db, "历史项目", "不应被启动清理", 0xFF4778E8L,
+                uuid = "p-original", nowMillis = now,
+            )!!
+            val tScheduled = ProjectActions.addMainTask(
+                db, pId, "有日期主任务", due = todayMorning, nowMillis = now,
+                uuid = "t-scheduled",
+            )!!
+            val rootSub = ProjectActions.addSubtask(db, tScheduled, "阶段1", now, uuid = "s-root")!!
+            val childSub = ProjectActions.addSubtask(
+                db, tScheduled, "模块A", now, uuid = "s-child", parentId = rootSub, priority = 2L,
+            )!!
+            val grandSub = ProjectActions.addSubtask(
+                db, tScheduled, "细节A1", now, uuid = "s-grand", parentId = childSub,
+            )!!
+            val tUnscheduled = ProjectActions.addMainTask(
+                db, pId, "待排期主任务", due = null, nowMillis = now, uuid = "t-unscheduled",
+            )!!
+            // 模拟历史上已被旧版清理解绑、但带未删子任务的无日期任务：反复启动后也必须保留
+            val tHistoricalUnlinked = ProjectActions.addMainTask(
+                db, pId, "历史解绑带子任务", due = null, nowMillis = now, uuid = "t-historical",
+            )!!
+            val histSub = ProjectActions.addSubtask(
+                db, tHistoricalUnlinked, "历史子任务", now, uuid = "s-historical",
+            )!!
+            db.yiqi.tasksQueries.setTaskProject(null, now + 1, tHistoricalUnlinked)
+            // 普通无项目待办
+            db.yiqi.tasksQueries.insertOneOff(
+                "普通待办", "", 0L, 0L, yesterdayMorning, todayMorning, null, null, "t-ordinary", now,
+            )
+            val ordinaryId = db.yiqi.tasksQueries.selectTaskIdByUuid("t-ordinary").executeAsOne()
+
+            // 连续多次模拟启动（openAndMigrate 反复运行）
+            repeat(3) { round ->
+                db = SchemaMigrations.openAndMigrate(driver, now + 1_000L * (round + 1), runDataMigration = true)
+            }
+
+            val aliveProjects = db.yiqi.projectsQueries.selectAliveProjects().executeAsList()
+            assertEquals(1, aliveProjects.size)
+            val project = aliveProjects.single()
+            assertEquals(pId, project._id)
+            assertEquals("p-original", project.uuid)
+            assertEquals(0L, project.deleted)
+
+            val scheduled = db.yiqi.tasksQueries.selectTaskById(tScheduled).executeAsOne()
+            assertEquals("t-scheduled", scheduled.uuid)
+            assertEquals(0L, scheduled.deleted)
+            assertEquals(pId, scheduled.project_id)
+            assertEquals(todayMorning, scheduled.due)
+
+            val unscheduled = db.yiqi.tasksQueries.selectTaskById(tUnscheduled).executeAsOne()
+            assertEquals("t-unscheduled", unscheduled.uuid)
+            assertEquals(0L, unscheduled.deleted)
+            assertEquals(pId, unscheduled.project_id)
+            assertNull(unscheduled.due)
+
+            val historical = db.yiqi.tasksQueries.selectTaskById(tHistoricalUnlinked).executeAsOne()
+            assertEquals("t-historical", historical.uuid)
+            assertEquals(0L, historical.deleted)
+            assertNull(historical.due)
+            assertNull(historical.project_id)
+            assertTrue(
+                db.yiqi.ideasQueries.selectAliveIdeas().executeAsList().none { it.content.contains("历史解绑带子任务") },
+                "带未删子任务的无日期任务不得被迁入想法",
+            )
+
+            val ordinary = db.yiqi.tasksQueries.selectTaskById(ordinaryId).executeAsOne()
+            assertEquals("t-ordinary", ordinary.uuid)
+            assertEquals(0L, ordinary.deleted)
+            assertNull(ordinary.project_id)
+            assertEquals(todayMorning, ordinary.due)
+
+            val subs = db.yiqi.subsQueries.selectForTask(tScheduled).executeAsList()
+            assertEquals(setOf("s-root", "s-child", "s-grand"), subs.map { it.uuid }.toSet())
+            assertEquals(rootSub, subs.single { it.uuid == "s-child" }.parent_id)
+            assertEquals(childSub, subs.single { it.uuid == "s-grand" }.parent_id)
+            assertEquals(2L, subs.single { it.uuid == "s-child" }.priority)
+            assertEquals(grandSub, subs.single { it.uuid == "s-grand" }._id)
+
+            val histSubs = db.yiqi.subsQueries.selectForTask(tHistoricalUnlinked).executeAsList()
+            assertEquals(listOf("s-historical"), histSubs.map { it.uuid })
+            assertEquals(histSub, histSubs.single()._id)
+            assertEquals(0L, histSubs.single().deleted)
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun optionalProjectRecoveryOnlyRestoresSelectedRecordsAndRelinksExplicitTasks() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         try {
             val db = SchemaMigrations.openAndMigrate(driver, now)
-            val pId = ProjectActions.createProject(db, "历史项目", "", 0xFF4778E8L, nowMillis = now)!!
-            // 1. 有日期主任务 -> 保留为普通待办
-            val tScheduled = ProjectActions.addMainTask(db, pId, "有日期主任务", due = todayMorning, nowMillis = now)!!
-            // 2. 无日期但有子任务 -> 保留（自动出现在项目视图）
-            val tWithSub = ProjectActions.addMainTask(db, pId, "带子任务主任务", due = null, nowMillis = now)!!
-            ProjectActions.addSubtask(db, tWithSub, "子1", now)
-            // 3. 无日期无子任务未完成 -> 安全退回想法
-            val tOrphan = ProjectActions.addMainTask(db, pId, "无日期孤立任务", due = null, nowMillis = now)!!
+            val pKeep = ProjectActions.createProject(db, "保留项目", "", 0xFF4778E8L, uuid = "p-keep", nowMillis = now)!!
+            val pWithTasks = ProjectActions.createProject(
+                db, "随任务删除项目", "", 0xFF4778E8L, uuid = "p-del-tasks", nowMillis = now,
+            )!!
+            val coTask1 = ProjectActions.addMainTask(
+                db, pWithTasks, "同批任务1", due = todayMorning, nowMillis = now, uuid = "t-co-1",
+            )!!
+            val coSub = ProjectActions.addSubtask(
+                db, coTask1, "子任务", now, uuid = "s-co-1", priority = 2L,
+            )!!
+            val coTask2 = ProjectActions.addMainTask(
+                db, pWithTasks, "同批任务2", due = null, nowMillis = now, uuid = "t-co-2",
+            )!!
+            val deleteAt1 = now + 10
+            ProjectActions.deleteProject(db, pWithTasks, deleteTasks = true, nowMillis = deleteAt1)
 
-            val cleaned = cleanupLegacyProjects(db, now + 100)
-            assertEquals(1, cleaned)
-            assertTrue(db.yiqi.projectsQueries.selectAliveProjects().executeAsList().isEmpty())
+            val pOther = ProjectActions.createProject(
+                db, "另一个删除项目", "", 0xFF4778E8L, uuid = "p-other", nowMillis = now,
+            )!!
+            val otherTask = ProjectActions.addMainTask(
+                db, pOther, "另一项目任务", due = tomorrowMorning, nowMillis = now, uuid = "t-other",
+            )!!
+            val deleteAt2 = now + 20
+            ProjectActions.deleteProject(db, pOther, deleteTasks = true, nowMillis = deleteAt2)
 
-            val scheduledRow = db.yiqi.tasksQueries.selectTaskById(tScheduled).executeAsOne()
-            assertEquals(0L, scheduledRow.deleted)
-            assertNull(scheduledRow.project_id)
+            val pNoTasks = ProjectActions.createProject(
+                db, "仅删项目", "", 0xFF4778E8L, uuid = "p-only", nowMillis = now,
+            )!!
+            val unlinkedTask = ProjectActions.addMainTask(
+                db, pNoTasks, "被解绑的待办", priority = 3L, due = todayMorning,
+                end = todayMorning + 3_600_000L, nowMillis = now, uuid = "t-unlinked",
+            )!!
+            val unlinkedSub = ProjectActions.addSubtask(
+                db, unlinkedTask, "保留子任务", now, uuid = "s-unlinked", priority = 2L,
+            )!!
+            Reminds.replace(db, unlinkedTask, listOf(15), now)
+            val deleteAtNoTasks = now + 30
+            ProjectActions.deleteProject(db, pNoTasks, deleteTasks = false, nowMillis = deleteAtNoTasks)
 
-            val subTaskRow = db.yiqi.tasksQueries.selectTaskById(tWithSub).executeAsOne()
-            assertEquals(0L, subTaskRow.deleted)
-            assertNull(subTaskRow.project_id)
+            // 普通无归属待办（不得被自动推断归属）
+            db.yiqi.tasksQueries.insertOneOff(
+                "普通无归属", "", 0L, 0L, yesterdayMorning, tomorrowMorning, null, null, "t-free", now,
+            )
+            val freeTaskId = db.yiqi.tasksQueries.selectTaskIdByUuid("t-free").executeAsOne()
 
-            val orphanRow = db.yiqi.tasksQueries.selectTaskById(tOrphan).executeAsOne()
-            assertTrue(orphanRow.deleted != 0L)
-            assertTrue(db.yiqi.ideasQueries.selectAliveIdeas().executeAsList().any { it.content == "无日期孤立任务" })
+            // 只读诊断：列出全部软删项目、同墓碑任务数量与无归属存活待办；不修改任何数据
+            val report = inspectProjectRecovery(db)
+            assertEquals(1, report.aliveProjectCount)
+            assertEquals(setOf("p-del-tasks", "p-other", "p-only"), report.deletedProjects.map { it.project.uuid }.toSet())
+            assertEquals(2, report.deletedProjects.single { it.project.uuid == "p-del-tasks" }.coDeletedTaskCount)
+            assertEquals(1, report.deletedProjects.single { it.project.uuid == "p-other" }.coDeletedTaskCount)
+            assertEquals(0, report.deletedProjects.single { it.project.uuid == "p-only" }.coDeletedTaskCount)
+            val unlinkedUuids = report.unlinkedAliveTasks.map { it.uuid }.toSet()
+            assertTrue("t-unlinked" in unlinkedUuids)
+            assertTrue("t-free" in unlinkedUuids)
+            assertFalse("t-co-1" in unlinkedUuids)
+            assertNull(db.yiqi.tasksQueries.selectTaskById(unlinkedTask).executeAsOne().project_id)
+            assertNull(db.yiqi.tasksQueries.selectTaskById(freeTaskId).executeAsOne().project_id)
 
-            // 再次运行幂等返回 0
-            assertEquals(0, cleanupLegacyProjects(db, now + 200))
+            // 仅恢复明确选中的 pWithTasks，并联动其同批任务；其他软删项目/任务不得被一并恢复
+            val restored1 = restoreSelectedProjects(db, listOf(pWithTasks), restoreCoDeletedTasks = true, nowMillis = now + 100)
+            assertEquals(1, restored1)
+            val restoredProject = db.yiqi.projectsQueries.selectProjectById(pWithTasks).executeAsOne()
+            assertEquals(0L, restoredProject.deleted)
+            assertEquals("p-del-tasks", restoredProject.uuid)
+            val restoredTask1 = db.yiqi.tasksQueries.selectTaskById(coTask1).executeAsOne()
+            assertEquals(0L, restoredTask1.deleted)
+            assertEquals(pWithTasks, restoredTask1.project_id)
+            assertEquals("t-co-1", restoredTask1.uuid)
+            val restoredTask2 = db.yiqi.tasksQueries.selectTaskById(coTask2).executeAsOne()
+            assertEquals(0L, restoredTask2.deleted)
+            assertEquals(pWithTasks, restoredTask2.project_id)
+            assertEquals("t-co-2", restoredTask2.uuid)
+            val restoredSub = db.yiqi.subsQueries.selectSubById(coSub).executeAsOne()
+            assertEquals("s-co-1", restoredSub.uuid)
+            assertEquals(2L, restoredSub.priority)
+
+            assertEquals(deleteAt2, db.yiqi.projectsQueries.selectProjectById(pOther).executeAsOne().deleted)
+            assertEquals(deleteAt2, db.yiqi.tasksQueries.selectTaskById(otherTask).executeAsOne().deleted)
+            assertEquals(deleteAtNoTasks, db.yiqi.projectsQueries.selectProjectById(pNoTasks).executeAsOne().deleted)
+
+            // 恢复另一项目时明确选择“仅恢复项目”：同批任务仍留在回收站
+            val restored2 = restoreSelectedProjects(db, listOf(pOther), restoreCoDeletedTasks = false, nowMillis = now + 200)
+            assertEquals(1, restored2)
+            assertEquals(0L, db.yiqi.projectsQueries.selectProjectById(pOther).executeAsOne().deleted)
+            assertEquals(deleteAt2, db.yiqi.tasksQueries.selectTaskById(otherTask).executeAsOne().deleted)
+            assertTrue(db.yiqi.projectsQueries.selectProjectById(pNoTasks).executeAsOne().deleted != 0L)
+            // 已存活项目再次请求恢复不会重复计数
+            assertEquals(0, restoreSelectedProjects(db, listOf(pOther), restoreCoDeletedTasks = true, nowMillis = now + 250))
+
+            val afterRestoreReport = inspectProjectRecovery(db)
+            assertEquals(3, afterRestoreReport.aliveProjectCount)
+            assertEquals(listOf("p-only"), afterRestoreReport.deletedProjects.map { it.project.uuid })
+            assertEquals(0, afterRestoreReport.deletedProjects.single().coDeletedTaskCount)
+
+            // 用户明确勾选一条无归属任务重新归属到指定存活项目；其他无归属任务保持原样
+            val beforeUnlinked = db.yiqi.tasksQueries.selectTaskById(unlinkedTask).executeAsOne()
+            val beforeReminders = db.yiqi.remindersQueries.selectAllReminders().executeAsList()
+                .filter { it.task == unlinkedTask }
+            val relinkAt = now + 300
+            val relinked = relinkSelectedTasksToProject(db, listOf(unlinkedTask), pKeep, relinkAt)
+            assertEquals(1, relinked)
+            val afterUnlinked = db.yiqi.tasksQueries.selectTaskById(unlinkedTask).executeAsOne()
+            assertEquals(pKeep, afterUnlinked.project_id)
+            assertEquals(relinkAt, afterUnlinked.updated_at)
+            assertEquals(beforeUnlinked.uuid, afterUnlinked.uuid)
+            assertEquals(beforeUnlinked.due, afterUnlinked.due)
+            assertEquals(beforeUnlinked.end, afterUnlinked.end)
+            assertEquals(beforeUnlinked.priority, afterUnlinked.priority)
+            assertEquals(beforeUnlinked.created, afterUnlinked.created)
+            assertEquals(beforeUnlinked.note, afterUnlinked.note)
+            val afterSub = db.yiqi.subsQueries.selectSubById(unlinkedSub).executeAsOne()
+            assertEquals("s-unlinked", afterSub.uuid)
+            assertEquals(2L, afterSub.priority)
+            assertEquals(0L, afterSub.deleted)
+            val afterReminders = db.yiqi.remindersQueries.selectAllReminders().executeAsList()
+                .filter { it.task == unlinkedTask }
+            assertEquals(beforeReminders.map { it.uuid to it.minutes }, afterReminders.map { it.uuid to it.minutes })
+            assertEquals(listOf(15), Reminds.load(db, unlinkedTask))
+
+            val freeBefore = db.yiqi.tasksQueries.selectTaskById(freeTaskId).executeAsOne()
+            assertNull(freeBefore.project_id)
+            // 目标项目不存在或已删除：返回 0 且不写入
+            assertEquals(0, relinkSelectedTasksToProject(db, listOf(freeTaskId), pNoTasks, now + 400))
+            assertEquals(0, relinkSelectedTasksToProject(db, listOf(freeTaskId), 999_999L, now + 500))
+            val freeAfter = db.yiqi.tasksQueries.selectTaskById(freeTaskId).executeAsOne()
+            assertNull(freeAfter.project_id)
+            assertEquals(freeBefore.updated_at, freeAfter.updated_at)
         } finally {
             driver.close()
         }

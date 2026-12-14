@@ -2,6 +2,7 @@
 
 package io.github.wufei.yiqi.db
 
+import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import io.github.wufei.yiqi.core.HabitMath
 import io.github.wufei.yiqi.core.Recurrence
 import io.github.wufei.yiqi.core.Reminds
@@ -214,6 +215,112 @@ class DataMigratorTest {
             assertEquals(1, db.yiqi.ideasQueries.selectAliveIdeas().executeAsList().size, "想法不再增加")
         } finally {
             db.driver.close()
+        }
+    }
+
+    @Test fun `无日期无项目但带未删子任务的任务在反复迁移后仍完整保留`() {
+        val db = memDb()
+        try {
+            // 1. 曾被旧版解绑的无日期任务，但拥有未删多级子任务 -> 必须保留
+            db.yiqi.tasksQueries.insertOneOff("带子任务无日期", "备注", 2L, 0L, 1000L, null, null, null, "t-with-subs", 1500L)
+            val keepId = db.yiqi.tasksQueries.selectTaskIdByUuid("t-with-subs").executeAsOne()
+            db.yiqi.subsQueries.insertSubFull(keepId, "父级子任务", 0L, 0L, 0L, "s-parent", 1500L)
+            val parentSubId = db.yiqi.subsQueries.selectSubIdByUuid("s-parent").executeAsOne()
+            db.yiqi.subsQueries.insertSubTree(
+                task = keepId,
+                parent_id = parentSubId,
+                title = "孙级子任务",
+                done = 0L,
+                priority = 2L,
+                sort = 0L,
+                deleted = 0L,
+                uuid = "s-child",
+                updated_at = 1500L,
+            )
+
+            // 2. 无日期、无项目且无活跃子任务的普通任务 -> 仍按既有规则迁入想法
+            db.yiqi.tasksQueries.insertOneOff("普通无日期", "", 0L, 0L, 1000L, null, null, null, "t-plain", 1000L)
+            // 3. 仅有已软删子任务的无日期任务不享受保护，仍应迁入想法
+            db.yiqi.tasksQueries.insertOneOff("仅删除子任务的无日期", "", 0L, 0L, 1000L, null, null, null, "t-deleted-sub", 1000L)
+            val deletedSubTaskId = db.yiqi.tasksQueries.selectTaskIdByUuid("t-deleted-sub").executeAsOne()
+            db.yiqi.subsQueries.insertSubFull(deletedSubTaskId, "已删子任务", 0L, 0L, 777L, "s-deleted", 777L)
+
+            repeat(3) { round ->
+                val res = DataMigrator.migrate(db, now + round * 1_000L, preserveUndatedTasksWithSubs = true)
+                assertEquals(if (round == 0) 2 else 0, res.migratedUndatedTasks)
+            }
+
+            val remaining = db.yiqi.tasksQueries.selectAllTasks().executeAsList()
+            assertEquals(setOf("t-with-subs"), remaining.map { it.uuid }.toSet())
+            val kept = remaining.single()
+            assertEquals("带子任务无日期", kept.title)
+            assertEquals("备注", kept.note)
+            assertEquals(2L, kept.priority)
+            assertNull(kept.due)
+            assertNull(kept.project_id)
+            assertEquals(0L, kept.deleted)
+            assertEquals("t-with-subs", kept.uuid)
+            assertEquals(1000L, kept.created)
+
+            val keptSubs = db.yiqi.subsQueries.selectForTask(keepId).executeAsList()
+            assertEquals(setOf("s-parent", "s-child"), keptSubs.map { it.uuid }.toSet())
+            val child = keptSubs.single { it.uuid == "s-child" }
+            assertEquals(parentSubId, child.parent_id)
+            assertEquals(2L, child.priority)
+
+            val ideas = db.yiqi.ideasQueries.selectAliveIdeas().executeAsList()
+            assertEquals(2, ideas.size)
+            assertTrue(ideas.any { it.content == "普通无日期" })
+            assertTrue(ideas.any { it.content == "仅删除子任务的无日期" })
+        } finally {
+            db.driver.close()
+        }
+    }
+
+    @Test fun `已升级到v7的数据库反复openAndMigrate保护带子任务无日期任务并继续迁移普通无日期任务`() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            var db = SchemaMigrations.openAndMigrate(driver, now)
+            assertEquals(7L, SchemaMigrations.readUserVersion(driver))
+
+            db.yiqi.tasksQueries.insertOneOff("带未删子任务", "备注", 2L, 0L, 1000L, null, null, null, "t-v7-subs", 1000L)
+            val withSubsId = db.yiqi.tasksQueries.selectTaskIdByUuid("t-v7-subs").executeAsOne()
+            db.yiqi.subsQueries.insertSubFull(withSubsId, "父任务", 0L, 0L, 0L, "s-v7-parent", 1000L)
+            val parentId = db.yiqi.subsQueries.selectSubIdByUuid("s-v7-parent").executeAsOne()
+            db.yiqi.subsQueries.insertSubTree(
+                task = withSubsId,
+                parent_id = parentId,
+                title = "子任务",
+                done = 0L,
+                priority = 2L,
+                sort = 0L,
+                deleted = 0L,
+                uuid = "s-v7-child",
+                updated_at = 1000L,
+            )
+            db.yiqi.tasksQueries.insertOneOff("普通无日期", "", 0L, 0L, 1000L, null, null, null, "t-v7-plain", 1000L)
+
+            repeat(3) { round ->
+                db = SchemaMigrations.openAndMigrate(driver, now + (round + 1) * 1_000L)
+                assertEquals(7L, SchemaMigrations.readUserVersion(driver))
+                val tasks = db.yiqi.tasksQueries.selectAllTasks().executeAsList()
+                assertEquals(setOf("t-v7-subs"), tasks.map { it.uuid }.toSet())
+                val kept = tasks.single()
+                assertEquals(2L, kept.priority)
+                assertNull(kept.due)
+                assertNull(kept.project_id)
+                assertEquals(0L, kept.deleted)
+                assertEquals(1000L, kept.created)
+                val subs = db.yiqi.subsQueries.selectForTask(withSubsId).executeAsList()
+                assertEquals(setOf("s-v7-parent", "s-v7-child"), subs.map { it.uuid }.toSet())
+                assertEquals(parentId, subs.single { it.uuid == "s-v7-child" }.parent_id)
+                assertEquals(2L, subs.single { it.uuid == "s-v7-child" }.priority)
+                val ideas = db.yiqi.ideasQueries.selectAliveIdeas().executeAsList()
+                assertEquals(1, ideas.size)
+                assertEquals("普通无日期", ideas.single().content)
+            }
+        } finally {
+            driver.close()
         }
     }
 }
