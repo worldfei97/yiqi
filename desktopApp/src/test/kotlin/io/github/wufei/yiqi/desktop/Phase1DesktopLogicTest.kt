@@ -217,6 +217,36 @@ class Phase1DesktopLogicTest {
     }
 
     @Test
+    fun formatTaskTimeBadgeUsesProvidedZoneForDateAndTime() {
+        val utc = TimeZone.UTC
+        val newYork = TimeZone.of("America/New_York")
+        // 2026-12-16 02:00 UTC == 2026-12-15 21:00 America/New_York
+        val due = LocalDateTime(2026, 12, 16, 2, 0).toInstant(utc).toEpochMilliseconds()
+        val end = LocalDateTime(2026, 12, 16, 3, 30).toInstant(utc).toEpochMilliseconds()
+        val todayDate = LocalDate(2026, 12, 15)
+        val status = TaskTimeStatus.UPCOMING
+
+        val utcBadge = formatTaskTimeBadge(status, due, end, todayDate, utc)
+        assertEquals("明天 02:00–03:30", utcBadge.text)
+        assertEquals(TaskTimeBadgeTone.NORMAL, utcBadge.tone)
+
+        val nyBadge = formatTaskTimeBadge(status, due, end, todayDate, newYork)
+        assertEquals("今天 21:00–22:30", nyBadge.text)
+        assertEquals(TaskTimeBadgeTone.ACCENT, nyBadge.tone)
+
+        // 状态前缀存在时同样必须使用传入 zone 的日期与时分
+        val overdueStatus = TaskTimeStatus.OVERDUE_PAST_DAY
+        assertEquals(
+            "逾期 · 明天 02:00–03:30",
+            formatTaskTimeBadge(overdueStatus, due, end, todayDate, utc).text,
+        )
+        assertEquals(
+            "逾期 · 今天 21:00–22:30",
+            formatTaskTimeBadge(overdueStatus, due, end, todayDate, newYork).text,
+        )
+    }
+
+    @Test
     fun projectTaskModelAndFiltersUseTaskTimeOnDstDays() {
         // 夏令时结束日（25h）：2026-11-01 America/New_York
         val fallZone = TimeZone.of("America/New_York")

@@ -721,7 +721,7 @@ private fun ProjectTaskListCard(
                                 color = when (timeBadge.tone) {
                                     TaskTimeBadgeTone.DANGER -> Pal.danger
                                     TaskTimeBadgeTone.WARNING -> Pal.priorityMid
-                                    TaskTimeBadgeTone.ACCENT -> Pal.accent
+                                    TaskTimeBadgeTone.ACCENT -> Candy.ink(DomainKind.TASK, dark)
                                     TaskTimeBadgeTone.NORMAL, TaskTimeBadgeTone.MUTED -> MaterialTheme.colorScheme.onSurfaceVariant
                                 },
                                 maxLines = 1,

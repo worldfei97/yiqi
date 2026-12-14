@@ -168,7 +168,11 @@ fun formatTaskTimeBadge(
         todayDate.plus(DatePeriod(days = 1)) -> "明天"
         else -> "${localDue.month.number}月${localDue.day}日"
     }
-    val range = timeOf(due) + (end?.takeIf { it > 0L && it > due }?.let { "–" + timeOf(it) } ?: "")
+    val dueTime = "%02d:%02d".format(localDue.hour, localDue.minute)
+    val range = dueTime + (end?.takeIf { it > 0L && it > due }?.let { endMillis ->
+        val localEnd = Instant.fromEpochMilliseconds(endMillis).toLocalDateTime(zone)
+        "–" + "%02d:%02d".format(localEnd.hour, localEnd.minute)
+    } ?: "")
     val timeText = "$dayPrefix $range"
     return when (status) {
         TaskTime.TaskTimeStatus.COMPLETED -> TaskTimeBadge(timeText, TaskTimeBadgeTone.MUTED)

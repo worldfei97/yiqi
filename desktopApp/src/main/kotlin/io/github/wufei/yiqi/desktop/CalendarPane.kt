@@ -892,7 +892,7 @@ private fun TimelineCard(
                 )
             } else if (block.groupCount <= 1 && !isDragging && statusTag != null) {
                 Text(
-                    "$statusTag · $timeBadge.text",
+                    timeBadge.text,
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = when (timeBadge.tone) {
