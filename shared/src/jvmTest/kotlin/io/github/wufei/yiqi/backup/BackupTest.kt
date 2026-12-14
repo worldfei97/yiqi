@@ -416,13 +416,14 @@ class BackupTest {
                 val subs = db2.yiqi.subsQueries.selectForTask(scheduled._id).executeAsList()
                 assertEquals(listOf("水电验收" to 1L, "防水闭水" to 0L), subs.map { it.title to it.done })
 
-                // 进度口径双端一致：约师傅（有子任务 1/2）贡献 0.5，选瓷砖贡献 0 → 总进度 0.25
+                // Phase 5.3 进度口径双端一致：两条有效主任务均未完成 → 项目总进度 0，子任务进度 1/2
                 val summary = ProjectMath.summarizeProject(
                     restoredProject, restoredTasks,
                     db2.yiqi.subsQueries.selectAllSubs().executeAsList().filter { it.deleted == 0L }.groupBy { it.task },
                     kotlinx.datetime.TimeZone.UTC, now,
                 )
-                assertEquals(0.25f, summary.progress)
+                assertEquals(0f, summary.progress)
+                assertEquals(0.5f, summary.subtaskProgress)
             } finally {
                 mediaDir.deleteRecursively()
                 db2.driver.close()

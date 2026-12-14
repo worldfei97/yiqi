@@ -34,7 +34,7 @@ class ProjectMathTest {
     ) = Projects(
         _id = _id, title = "项目$_id", description = "", color = 0xFF4778E8L, icon = 0L,
         target_date = null, status = status, pin = pin, sort = sort, created = created,
-        deleted = 0L, uuid = "p-$_id", updated_at = now,
+        deleted = 0L, uuid = "p-$_id", updated_at = now, default_view = ProjectMath.ProjectView.LIST,
     )
 
     private fun task(
@@ -47,7 +47,7 @@ class ProjectMathTest {
         _id = _id, title = "任务$_id", done = done, created = now, due = due, remind = null,
         note = "", priority = 0L, private_ = 0L, series = null, slot = null, completed = null,
         list_id = null, end = null, deleted = 0L, project_id = projectId, sort = sort,
-        uuid = "t-$_id", updated_at = now,
+        uuid = "t-$_id", updated_at = now, exec_status = if (done != 0L) 3L else 0L, follow_up_date = null,
     )
 
     private fun sub(_id: Long, taskId: Long, done: Boolean, sort: Long = 0L) = Subs(
@@ -63,15 +63,18 @@ class ProjectMathTest {
         assertEquals(1, summary.doneTasks)
     }
 
-    @Test fun `加权进度-未完成按子任务比例`() {
+    @Test fun `主任务进度与子任务进度分离-未完成主任务不给项目进度加分`() {
         val subs = listOf(sub(1, 10, true), sub(2, 10, true), sub(3, 10, false), sub(4, 10, false))
         val summary = ProjectMath.summarizeProject(
             project(1), listOf(task(10)), mapOf(10L to subs), zone, now,
         )
-        assertEquals(0.5f, summary.progress)
+        assertEquals(0f, summary.progress, "项目总进度按已完成主任务数 / 有效主任务总数计算")
+        assertEquals(0.5f, summary.subtaskProgress)
         assertEquals(4, summary.totalSubs)
         assertEquals(2, summary.doneSubs)
         assertEquals(0, summary.allSubsDoneTasks, "未勾完不应计入全完成提示")
+        assertEquals(1, summary.openTasks)
+        assertEquals(false, summary.allMainTasksDone)
     }
 
     @Test fun `加权进度-未完成无子任务计零`() {
@@ -81,8 +84,8 @@ class ProjectMathTest {
         assertEquals(0.5f, summary.progress)
     }
 
-    @Test fun `加权进度-混合多任务汇总`() {
-        // 任务A：完成 → 1.0；任务B：2/4 子任务 → 0.5；任务C：未完成无子任务 → 0.0
+    @Test fun `混合多任务汇总-总进度只看主任务且子任务进度独立`() {
+        // 任务A：已完成；任务B：2/4 子任务但主任务未完成；任务C：未完成无子任务
         val subs = mapOf(20L to listOf(sub(1, 20, true), sub(2, 20, true), sub(3, 20, false), sub(4, 20, false)))
         val summary = ProjectMath.summarizeProject(
             project(1),
@@ -91,9 +94,12 @@ class ProjectMathTest {
         )
         assertEquals(3, summary.totalTasks)
         assertEquals(1, summary.doneTasks)
-        assertTrue(summary.progress - 0.5f < 1e-6f)
+        assertTrue(kotlin.math.abs(summary.progress - (1f / 3f)) < 1e-6f)
+        assertEquals(0.5f, summary.subtaskProgress)
         assertEquals(4, summary.totalSubs)
         assertEquals(2, summary.doneSubs)
+        assertEquals(2, summary.openTasks)
+        assertFalse(summary.allMainTasksDone)
     }
 
     @Test fun `加权进度-空项目零进度且已完成项目满进度`() {

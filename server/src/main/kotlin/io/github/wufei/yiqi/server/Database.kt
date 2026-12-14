@@ -43,7 +43,17 @@ class ServerDatabase(dataDir: Path) : AutoCloseable {
                 }
             }
             // 存量库升级：CREATE TABLE IF NOT EXISTS 不会给已有 yiqi-server.db 补列，
-            // 用 PRAGMA table_info(tasks) 检测后幂等执行 ALTER TABLE。
+            // 用 PRAGMA table_info(...) 检测后幂等执行 ALTER TABLE。
+            val projectColumns = conn.createStatement().use { st ->
+                st.executeQuery("PRAGMA table_info(projects)").use { rs ->
+                    val cols = HashSet<String>()
+                    while (rs.next()) cols += rs.getString(2)
+                    cols
+                }
+            }
+            if ("default_view" !in projectColumns) {
+                conn.createStatement().use { it.execute("ALTER TABLE projects ADD COLUMN default_view TEXT NOT NULL DEFAULT 'list'") }
+            }
             val taskColumns = conn.createStatement().use { st ->
                 st.executeQuery("PRAGMA table_info(tasks)").use { rs ->
                     val cols = HashSet<String>()
@@ -56,6 +66,16 @@ class ServerDatabase(dataDir: Path) : AutoCloseable {
             }
             if ("sort" !in taskColumns) {
                 conn.createStatement().use { it.execute("ALTER TABLE tasks ADD COLUMN sort INTEGER NOT NULL DEFAULT 0") }
+            }
+            val addedExecStatus = "exec_status" !in taskColumns
+            if (addedExecStatus) {
+                conn.createStatement().use { it.execute("ALTER TABLE tasks ADD COLUMN exec_status INTEGER NOT NULL DEFAULT 0") }
+            }
+            if ("follow_up_date" !in taskColumns) {
+                conn.createStatement().use { it.execute("ALTER TABLE tasks ADD COLUMN follow_up_date INTEGER") }
+            }
+            if (addedExecStatus) {
+                conn.createStatement().use { it.execute("UPDATE tasks SET exec_status = 3 WHERE done <> 0 AND exec_status = 0") }
             }
             val subColumns = conn.createStatement().use { st ->
                 st.executeQuery("PRAGMA table_info(subs)").use { rs ->
@@ -251,6 +271,7 @@ class ServerDatabase(dataDir: Path) : AutoCloseable {
               pin INTEGER NOT NULL DEFAULT 0,
               sort INTEGER NOT NULL DEFAULT 0,
               created INTEGER NOT NULL,
+              default_view TEXT NOT NULL DEFAULT 'list',
               PRIMARY KEY (account_id, uuid)
             )
             """.trimIndent(),
@@ -275,6 +296,8 @@ class ServerDatabase(dataDir: Path) : AutoCloseable {
               private INTEGER NOT NULL DEFAULT 0,
               project_uuid TEXT,
               sort INTEGER NOT NULL DEFAULT 0,
+              exec_status INTEGER NOT NULL DEFAULT 0,
+              follow_up_date INTEGER,
               PRIMARY KEY (account_id, uuid)
             )
             """.trimIndent(),
@@ -390,6 +413,37 @@ class ServerDatabase(dataDir: Path) : AutoCloseable {
             )
             """.trimIndent(),
             "CREATE INDEX IF NOT EXISTS idx_attachments_seq ON attachments(account_id, server_seq)",
+            """
+            CREATE TABLE IF NOT EXISTS project_notes (
+              account_id TEXT NOT NULL,
+              uuid TEXT NOT NULL,
+              server_seq INTEGER NOT NULL,
+              updated_at INTEGER NOT NULL DEFAULT 0,
+              deleted INTEGER NOT NULL DEFAULT 0,
+              project_uuid TEXT NOT NULL,
+              note_uuid TEXT NOT NULL,
+              created INTEGER NOT NULL,
+              PRIMARY KEY (account_id, uuid)
+            )
+            """.trimIndent(),
+            "CREATE INDEX IF NOT EXISTS idx_project_notes_seq ON project_notes(account_id, server_seq)",
+            """
+            CREATE TABLE IF NOT EXISTS project_templates (
+              account_id TEXT NOT NULL,
+              uuid TEXT NOT NULL,
+              server_seq INTEGER NOT NULL,
+              updated_at INTEGER NOT NULL DEFAULT 0,
+              deleted INTEGER NOT NULL DEFAULT 0,
+              title TEXT NOT NULL,
+              description TEXT NOT NULL DEFAULT '',
+              color INTEGER NOT NULL,
+              icon INTEGER NOT NULL DEFAULT 0,
+              payload_json TEXT NOT NULL DEFAULT '{}',
+              created INTEGER NOT NULL,
+              PRIMARY KEY (account_id, uuid)
+            )
+            """.trimIndent(),
+            "CREATE INDEX IF NOT EXISTS idx_project_templates_seq ON project_templates(account_id, server_seq)",
         )
     }
 }

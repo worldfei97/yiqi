@@ -10,6 +10,8 @@ import io.github.wufei.yiqi.db.Habits
 import io.github.wufei.yiqi.db.Ideas
 import io.github.wufei.yiqi.db.Lists
 import io.github.wufei.yiqi.db.Notes
+import io.github.wufei.yiqi.db.Project_notes
+import io.github.wufei.yiqi.db.Project_templates
 import io.github.wufei.yiqi.db.Projects
 import io.github.wufei.yiqi.db.Reminders
 import io.github.wufei.yiqi.db.SchemaMigrations
@@ -47,22 +49,25 @@ import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 
 /**
- * 完整备份：data.json + 全部被引用的媒体文件（ZIP：`data.json + media/`，`app=yiqi`，`schema=15`）。
- * 旧版 schema <= 14 的 ZIP/JSON 仍可读——动态插行后自动运行 `DataMigrator.migrate` 完成四域数据归位；
- * 旧备份缺 `projects` 表或 `tasks.project_id/sort` 时安全落默认值。
+ * 完整备份：data.json + 全部被引用的媒体文件（ZIP：`data.json + media/`，`app=yiqi`，`schema=17`）。
+ * 旧版 schema <= 16 的 ZIP/JSON 仍可读——动态插行后自动运行 `DataMigrator.migrate` 完成四域数据归位；
+ * 旧备份缺 `projects.default_view` / `tasks.exec_status/follow_up_date` / `project_notes` / `project_templates`
+ * 时安全落默认值。
  */
 object Backup {
     const val MIME = "application/zip"
     const val APP = "yiqi"
     const val FORMAT = 1L
-    const val SCHEMA = 16L
+    const val SCHEMA = 17L
     private const val BLOB_PREFIX = "\u0001b64:"
     private val COLUMN = Regex("[A-Za-z_][A-Za-z0-9_]*")
     val TABLES = listOf(
         "lists", "ideas", "habits", "habit_logs", "series",
         "projects", "tasks", "reminders", "subs", "tags", "notes", "attachments",
+        "project_notes", "project_templates",
     )
     val CLEAR_ORDER = listOf(
+        "project_notes", "project_templates",
         "attachments", "habit_logs", "habits", "ideas", "notes",
         "reminders", "subs", "tags", "tasks", "projects", "series", "lists",
     )
@@ -181,6 +186,9 @@ object Backup {
             }
             // 旧备份可能带「跟随输入」清单；现在每个清单只服务一种内容
             db.driver.execute(null, "UPDATE lists SET default_kind=1 WHERE default_kind=0", 0, null)
+            // 强制 done <-> exec_status 一致（兼容 schema <= 16 旧备份缺列或矛盾数据）
+            db.driver.execute(null, "UPDATE tasks SET exec_status = 3 WHERE done <> 0 AND exec_status <> 3", 0, null)
+            db.driver.execute(null, "UPDATE tasks SET exec_status = 0 WHERE done = 0 AND exec_status = 3", 0, null)
 
             if (schema <= 13L) {
                 DataMigrator.migrate(db, nowMillis)
@@ -270,6 +278,8 @@ object Backup {
             put("tags", JsonArray(db.yiqi.tagsQueries.selectAllTags().executeAsList().map(::tagJson)))
             put("notes", JsonArray(db.yiqi.notesQueries.selectAllNotes().executeAsList().map(::noteJson)))
             put("attachments", JsonArray(db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList().map(::attachmentJson)))
+            put("project_notes", JsonArray(db.yiqi.project_notesQueries.selectAllProjectNotes().executeAsList().map(::projectNoteJson)))
+            put("project_templates", JsonArray(db.yiqi.project_templatesQueries.selectAllProjectTemplates().executeAsList().map(::projectTemplateJson)))
         })
         if (settings != null) put("settings", settings)
     }
@@ -315,6 +325,7 @@ object Backup {
         put("color", r.color); put("icon", r.icon); put("target_date", r.target_date)
         put("status", r.status); put("pin", r.pin); put("sort", r.sort); put("created", r.created)
         put("deleted", r.deleted); put("uuid", r.uuid); put("updated_at", r.updated_at)
+        put("default_view", r.default_view)
     }
 
     private fun taskJson(r: Tasks): JsonObject = buildJsonObject {
@@ -323,6 +334,7 @@ object Backup {
         put("private", r.private_); put("series", r.series); put("slot", r.slot); put("completed", r.completed)
         put("list_id", r.list_id); put("end", r.end?.takeIf { it > 0L }); put("deleted", r.deleted)
         put("project_id", r.project_id); put("sort", r.sort)
+        put("exec_status", r.exec_status); put("follow_up_date", r.follow_up_date)
         put("uuid", r.uuid); put("updated_at", r.updated_at)
     }
 
@@ -354,6 +366,19 @@ object Backup {
         put("_id", r._id); put("note", r.note); put("idea", r.idea); put("path", r.path); put("mime", r.mime)
         put("size", r.size); put("duration", r.duration); put("sort", r.sort)
         put("sha256", r.sha256); put("deleted", r.deleted)
+        put("uuid", r.uuid); put("updated_at", r.updated_at)
+    }
+
+    private fun projectNoteJson(r: Project_notes): JsonObject = buildJsonObject {
+        put("_id", r._id); put("project_id", r.project_id); put("note_id", r.note_id)
+        put("created", r.created); put("deleted", r.deleted)
+        put("uuid", r.uuid); put("updated_at", r.updated_at)
+    }
+
+    private fun projectTemplateJson(r: Project_templates): JsonObject = buildJsonObject {
+        put("_id", r._id); put("title", r.title); put("description", r.description)
+        put("color", r.color); put("icon", r.icon); put("payload_json", r.payload_json)
+        put("created", r.created); put("deleted", r.deleted)
         put("uuid", r.uuid); put("updated_at", r.updated_at)
     }
 

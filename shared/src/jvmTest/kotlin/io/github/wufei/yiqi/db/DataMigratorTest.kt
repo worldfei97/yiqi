@@ -281,7 +281,7 @@ class DataMigratorTest {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         try {
             var db = SchemaMigrations.openAndMigrate(driver, now)
-            assertEquals(7L, SchemaMigrations.readUserVersion(driver))
+            assertEquals(8L, SchemaMigrations.readUserVersion(driver))
 
             db.yiqi.tasksQueries.insertOneOff("带未删子任务", "备注", 2L, 0L, 1000L, null, null, null, "t-v7-subs", 1000L)
             val withSubsId = db.yiqi.tasksQueries.selectTaskIdByUuid("t-v7-subs").executeAsOne()
@@ -302,7 +302,7 @@ class DataMigratorTest {
 
             repeat(3) { round ->
                 db = SchemaMigrations.openAndMigrate(driver, now + (round + 1) * 1_000L)
-                assertEquals(7L, SchemaMigrations.readUserVersion(driver))
+                assertEquals(8L, SchemaMigrations.readUserVersion(driver))
                 val tasks = db.yiqi.tasksQueries.selectAllTasks().executeAsList()
                 assertEquals(setOf("t-v7-subs"), tasks.map { it.uuid }.toSet())
                 val kept = tasks.single()

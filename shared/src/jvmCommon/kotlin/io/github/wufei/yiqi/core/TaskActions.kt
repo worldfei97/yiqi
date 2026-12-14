@@ -28,6 +28,8 @@ object TaskActions {
         val end: Long?,
         val deleted: Long,
         val reminderSnoozes: Map<Long, Long?> = emptyMap(),
+        val execStatus: Long = 0L,
+        val followUpDate: Long? = null,
     )
 
     data class BatchActionUndo(
@@ -46,6 +48,8 @@ object TaskActions {
             end = task.end,
             deleted = task.deleted,
             reminderSnoozes = reminders.associate { it._id to it.snooze },
+            execStatus = task.exec_status,
+            followUpDate = task.follow_up_date,
         )
     }
 
@@ -267,11 +271,21 @@ object TaskActions {
                     updated_at = nowMillis,
                     _id = snapshot.id,
                 )
-                if (snapshot.done != 0L) {
-                    db.yiqi.tasksQueries.markCompleted(snapshot.completed, nowMillis, snapshot.id)
+                val restoredExecStatus = if (snapshot.done != 0L) {
+                    ProjectMath.TaskExecStatus.DONE
+                } else if (snapshot.execStatus in ProjectMath.TaskExecStatus.TODO..ProjectMath.TaskExecStatus.WAITING) {
+                    snapshot.execStatus
                 } else {
-                    db.yiqi.tasksQueries.unmarkTask(nowMillis, snapshot.id)
+                    ProjectMath.TaskExecStatus.TODO
                 }
+                db.yiqi.tasksQueries.setTaskExecStatus(
+                    exec_status = restoredExecStatus,
+                    done = if (snapshot.done != 0L) 1L else 0L,
+                    completed = if (snapshot.done != 0L) snapshot.completed else null,
+                    updated_at = nowMillis,
+                    _id = snapshot.id,
+                )
+                db.yiqi.tasksQueries.setTaskFollowUpDate(snapshot.followUpDate, nowMillis, snapshot.id)
                 if (snapshot.deleted == 0L) {
                     db.yiqi.tasksQueries.restoreTask(nowMillis, snapshot.id)
                 } else if (current.deleted == 0L) {

@@ -7,8 +7,11 @@ import kotlinx.datetime.TimeZone
 
 /**
  * 项目域纯计算层（双端共用）：
- * - 加权进度口径：每条未删除主任务权重 1.0——`done != 0` 计 1.0；未完成且有子任务按 `doneSubs / totalSubs`；
- *   未完成且无子任务计 0.0；项目总进度 = sum(贡献) / totalTasks；
+ * - 进度口径（Phase 5.3 双端统一）：
+ *   - 有效主任务 = 项目下全部未删除主任务（包含已排期与待规划主任务）；已删除主任务不计入；
+ *   - 项目总体进度 = 已完成主任务数 / 有效主任务总数（子任务不重复计入总进度，空项目 0、已完成项目 1）；
+ *   - 子任务进度单独以 `doneSubs / totalSubs`（`subtaskProgress`）展示；
+ *   - 主任务自身 `contribution` 仅保留兼容字段：完成 1f / 未完成 0f；
  * - 排序：项目按「置顶 → sort → created 倒序」，主任务按「完成态 → sort → 排期 → _id」。
  */
 object ProjectMath {
@@ -20,6 +23,43 @@ object ProjectMath {
         const val ARCHIVED = 2L
     }
 
+    /** 任务状态看板 4 状态：待处理 / 进行中 / 等待反馈 / 已完成。 */
+    object TaskExecStatus {
+        const val TODO = 0L
+        const val IN_PROGRESS = 1L
+        const val WAITING = 2L
+        const val DONE = 3L
+
+        /**
+         * 归一化 `exec_status` 并强制与 `done` 一致：
+         * - `done != 0` 强制 DONE；
+         * - 否则仅允许 TODO / IN_PROGRESS / WAITING，非法值或 DONE 回退 TODO。
+         */
+        fun normalize(raw: Long, done: Long): Long {
+            if (done != 0L) return DONE
+            return when (raw) {
+                TODO, IN_PROGRESS, WAITING -> raw
+                else -> TODO
+            }
+        }
+    }
+
+    /** 项目默认视图标识。 */
+    object ProjectView {
+        const val LIST = "list"
+        const val KANBAN = "kanban"
+        const val CALENDAR = "calendar"
+        const val PRIORITY = "priority"
+        const val GRAPH = "graph"
+
+        val ALL: List<String> = listOf(LIST, KANBAN, CALENDAR, PRIORITY, GRAPH)
+
+        fun normalize(raw: String?): String {
+            val value = raw?.trim()?.lowercase()
+            return if (value != null && value in ALL) value else LIST
+        }
+    }
+
     /** 单项目详情过滤条。 */
     enum class TaskFilter { ALL, ACTIVE, UNSCHEDULED, SCHEDULED, DONE }
 
@@ -27,7 +67,7 @@ object ProjectMath {
         val task: Tasks,
         val totalSubs: Int,
         val doneSubs: Int,
-        /** 该主任务对项目进度的贡献权重（0.0..1.0）。 */
+        /** 兼容字段：仅代表主任务自身完成态（完成 1f / 未完成 0f），不再按子任务比例折算。 */
         val contribution: Float,
         val scheduled: Boolean,
         val overdue: Boolean,
@@ -46,17 +86,57 @@ object ProjectMath {
         val scheduledCount: Int,
         val allSubsDoneTasks: Int,
         val tasks: List<MainTaskSummary>,
+        /** 子任务独立进度：doneSubs / totalSubs（无子任务为 0f）。 */
+        val subtaskProgress: Float = if (totalSubs == 0) 0f else doneSubs.toFloat() / totalSubs,
+        /** 未完成有效主任务数。 */
+        val openTasks: Int = (totalTasks - doneTasks).coerceAtLeast(0),
+        /** 是否存在有效主任务且全部完成。 */
+        val allMainTasksDone: Boolean = totalTasks > 0 && doneTasks == totalTasks,
+        /** 下一项建议处理的主任务（选择规则见 [nextOpenTask]）。 */
+        val nextTask: MainTaskSummary? = ProjectMath.nextOpenTask(tasks),
     )
 
-    fun taskContribution(task: Tasks, totalSubs: Int, doneSubs: Int): Float = when {
-        task.done != 0L -> 1f
-        totalSubs > 0 -> doneSubs.toFloat() / totalSubs
-        else -> 0f
+    fun taskContribution(task: Tasks, totalSubs: Int, doneSubs: Int): Float =
+        if (task.done != 0L) 1f else 0f
+
+    /**
+     * 选择下一项主任务：
+     * - 仅考虑未完成且未删除的主任务；
+     * - 有已排期（`due != null`）任务时，仅在其中取截止时间 `deadlineOf(due, end)` 最早者，
+     *   同截止时间按 priority 降序 → sort 升序 → `_id` 升序；
+     * - 若全部为待规划未完成任务，则按 priority 降序 → sort 升序 → `_id` 升序。
+     */
+    fun nextOpenTask(summaries: List<MainTaskSummary>): MainTaskSummary? {
+        val open = summaries.filter { it.task.deleted == 0L && it.task.done == 0L }
+        if (open.isEmpty()) return null
+        val scheduled = open.filter { it.task.due != null }
+        return if (scheduled.isNotEmpty()) {
+            scheduled.sortedWith(
+                compareBy<MainTaskSummary> { TaskTime.deadlineOf(it.task.due, it.task.end) ?: Long.MAX_VALUE }
+                    .thenByDescending { priorityRank(it.task.priority) }
+                    .thenBy { it.task.sort }
+                    .thenBy { it.task._id },
+            ).first()
+        } else {
+            open.sortedWith(
+                compareByDescending<MainTaskSummary> { priorityRank(it.task.priority) }
+                    .thenBy { it.task.sort }
+                    .thenBy { it.task._id },
+            ).first()
+        }
+    }
+
+    private fun priorityRank(priority: Long): Long = when (priority) {
+        3L -> 3L
+        2L -> 2L
+        else -> 0L
     }
 
     /**
-     * 汇总单个项目：
-     * [tasks] 为该项目全部未删除主任务，[subsByTask] 为各主任务名下未删除子任务。
+     * 汇总单个项目（Phase 5.3 口径）：
+     * 有效主任务 = 项目下全部未删除主任务（已删除主任务不计入）；子任务不重复计入总进度，
+     * 而是单独通过 `subtaskProgress` 提供。[tasks] 允许传入未过滤列表（内部过滤 `deleted == 0`），
+     * [subsByTask] 中各主任务名下也会过滤软删子任务。
      */
     fun summarizeProject(
         project: Projects,
@@ -65,7 +145,8 @@ object ProjectMath {
         zone: TimeZone = TimeZone.currentSystemDefault(),
         nowMillis: Long,
     ): ProjectSummary {
-        val summaries = ArrayList<MainTaskSummary>(tasks.size)
+        val aliveTasks = tasks.filter { it.deleted == 0L }
+        val summaries = ArrayList<MainTaskSummary>(aliveTasks.size)
         var totalSubs = 0
         var doneSubs = 0
         var doneTasks = 0
@@ -76,8 +157,8 @@ object ProjectMath {
 
         val todayStart = TaskTime.dayBounds(zone, nowMillis).first
 
-        for (t in sortProjectTasks(tasks)) {
-            val subs = subsByTask[t._id].orEmpty()
+        for (t in sortProjectTasks(aliveTasks)) {
+            val subs = subsByTask[t._id].orEmpty().filter { it.deleted == 0L }
             val tTotal = subs.size
             val tDone = subs.count { it.done != 0L }
             totalSubs += tTotal
@@ -102,15 +183,15 @@ object ProjectMath {
             )
         }
 
-        val progress = if (tasks.isEmpty()) {
+        val progress = if (aliveTasks.isEmpty()) {
             if (project.status == ProjectStatus.COMPLETED) 1f else 0f
         } else {
-            summaries.sumOf { it.contribution.toDouble() }.toFloat() / tasks.size
+            doneTasks.toFloat() / aliveTasks.size
         }
 
         return ProjectSummary(
             project = project,
-            totalTasks = tasks.size,
+            totalTasks = aliveTasks.size,
             doneTasks = doneTasks,
             totalSubs = totalSubs,
             doneSubs = doneSubs,
@@ -120,6 +201,10 @@ object ProjectMath {
             scheduledCount = scheduledCount,
             allSubsDoneTasks = allSubsDoneTasks,
             tasks = summaries,
+            subtaskProgress = if (totalSubs == 0) 0f else doneSubs.toFloat() / totalSubs,
+            openTasks = (aliveTasks.size - doneTasks).coerceAtLeast(0),
+            allMainTasksDone = aliveTasks.isNotEmpty() && doneTasks == aliveTasks.size,
+            nextTask = nextOpenTask(summaries),
         )
     }
 

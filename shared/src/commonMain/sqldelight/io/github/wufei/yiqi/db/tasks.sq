@@ -19,7 +19,11 @@ CREATE TABLE tasks (
   sort INTEGER NOT NULL DEFAULT 0,
   -- 同步地基：一次性任务发 uuid；重复实例 uuid 为 NULL，按 (series, slot) 幂等
   uuid TEXT,
-  updated_at INTEGER NOT NULL DEFAULT 0
+  updated_at INTEGER NOT NULL DEFAULT 0,
+  -- 状态看板：0 待处理 / 1 进行中 / 2 等待反馈 / 3 已完成，与 done 严格联动
+  exec_status INTEGER NOT NULL DEFAULT 0,
+  -- 等待反馈的下次跟进日期（仅状态看板/跟进使用，绝不改排期与提醒）
+  follow_up_date INTEGER
 );
 
 CREATE UNIQUE INDEX task_occurrence ON tasks(series, slot);
@@ -41,10 +45,16 @@ selectAllTasks:
 SELECT * FROM tasks;
 
 markCompleted:
-UPDATE tasks SET done = 1, completed = ?, updated_at = ? WHERE _id = ?;
+UPDATE tasks SET done = 1, completed = ?, exec_status = 3, updated_at = ? WHERE _id = ?;
 
 unmarkTask:
-UPDATE tasks SET done = 0, completed = NULL, updated_at = ? WHERE _id = ?;
+UPDATE tasks SET done = 0, completed = NULL, exec_status = CASE WHEN exec_status = 3 THEN 0 ELSE exec_status END, updated_at = ? WHERE _id = ?;
+
+setTaskExecStatus:
+UPDATE tasks SET exec_status = ?, done = ?, completed = ?, updated_at = ? WHERE _id = ?;
+
+setTaskFollowUpDate:
+UPDATE tasks SET follow_up_date = ?, updated_at = ? WHERE _id = ?;
 
 softDeleteTask:
 UPDATE tasks SET deleted = ?, updated_at = ? WHERE _id = ? AND deleted = 0;

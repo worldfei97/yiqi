@@ -43,7 +43,7 @@ class MultiLevelSubtasksTest {
             )
 
             val db = SchemaMigrations.openAndMigrate(driver, now)
-            assertEquals(7L, SchemaMigrations.readUserVersion(driver))
+            assertEquals(8L, SchemaMigrations.readUserVersion(driver))
             val cols = SchemaMigrations.tableColumns(driver, "subs")
             assertTrue("parent_id" in cols)
             assertTrue("priority" in cols)

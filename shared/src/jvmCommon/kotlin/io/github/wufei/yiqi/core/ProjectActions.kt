@@ -1,8 +1,10 @@
 ﻿package io.github.wufei.yiqi.core
 
 import io.github.wufei.yiqi.db.Db
+import io.github.wufei.yiqi.db.Notes
 import io.github.wufei.yiqi.db.Projects
 import io.github.wufei.yiqi.db.Tasks
+import io.github.wufei.yiqi.db.SchemaMigrations
 import java.util.UUID
 
 /**
@@ -84,8 +86,187 @@ object ProjectActions {
         db.yiqi.projectsQueries.setProjectPin(pin, nowMillis, projectId)
     }
 
+    /** 持久化项目默认视图（非法值统一回退 list）。 */
+    fun setProjectDefaultView(db: Db, projectId: Long, view: String, nowMillis: Long) {
+        val normalized = ProjectMath.ProjectView.normalize(view)
+        db.yiqi.projectsQueries.setProjectDefaultView(normalized, nowMillis, projectId)
+    }
+
     fun selectProject(db: Db, projectId: Long): Projects? =
         db.yiqi.projectsQueries.selectProjectById(projectId).executeAsOneOrNull()
+
+    // ------------------------------------------------------------------
+    // 状态看板 / 跟进日期 / 项目内重排（Phase 5.1–5.2）
+    // ------------------------------------------------------------------
+
+    /**
+     * 切换任务状态看板 4 状态，并严格维护 `done <-> exec_status` 一致性：
+     * - DONE：done = 1，completed 保留原值或写 nowMillis，exec_status = 3；
+     * - TODO / IN_PROGRESS / WAITING：done = 0，completed = NULL，exec_status = 目标状态；
+     * - 绝不动 due / end / reminders / priority / project_id / subs / uuid。
+     * 返回 false 表示任务不存在/已软删或目标状态非法。
+     */
+    fun setTaskExecStatus(
+        db: Db,
+        taskId: Long,
+        targetExecStatus: Long,
+        nowMillis: Long,
+        followUpDate: Long? = null,
+        updateFollowUp: Boolean = false,
+    ): Boolean {
+        if (targetExecStatus !in 0L..3L) return false
+        var applied = false
+        db.yiqi.transaction {
+            applied = applyTaskExecStatusInTx(db, taskId, targetExecStatus, nowMillis, followUpDate, updateFollowUp)
+        }
+        return applied
+    }
+
+    private fun applyTaskExecStatusInTx(
+        db: Db,
+        taskId: Long,
+        targetExecStatus: Long,
+        nowMillis: Long,
+        followUpDate: Long?,
+        updateFollowUp: Boolean,
+    ): Boolean {
+        val existing = db.yiqi.tasksQueries.selectTaskById(taskId).executeAsOneOrNull() ?: return false
+        if (existing.deleted != 0L) return false
+        if (targetExecStatus !in 0L..3L) return false
+        val toDone = targetExecStatus == ProjectMath.TaskExecStatus.DONE
+        val done = if (toDone) 1L else 0L
+        val completed = if (toDone) (existing.completed ?: nowMillis) else null
+        db.yiqi.tasksQueries.setTaskExecStatus(
+            exec_status = targetExecStatus,
+            done = done,
+            completed = completed,
+            updated_at = nowMillis,
+            _id = taskId,
+        )
+        if (updateFollowUp) {
+            db.yiqi.tasksQueries.setTaskFollowUpDate(followUpDate, nowMillis, taskId)
+        }
+        return true
+    }
+
+    /** 仅更新等待反馈跟进日期与 updated_at，不触碰提醒、排期或状态。 */
+    fun setTaskFollowUpDate(db: Db, taskId: Long, followUpDate: Long?, nowMillis: Long): Boolean {
+        var applied = false
+        db.yiqi.transaction {
+            val existing = db.yiqi.tasksQueries.selectTaskById(taskId).executeAsOneOrNull()
+            if (existing != null && existing.deleted == 0L) {
+                db.yiqi.tasksQueries.setTaskFollowUpDate(followUpDate, nowMillis, taskId)
+                applied = true
+            }
+        }
+        return applied
+    }
+
+    /**
+     * 重排项目内存活主任务 sort = 1..N：先按 [orderedTaskIds] 顺序写入，
+     * 未列出的同项目存活任务按原有相对顺序排在后面；跳过已删或不属于该项目的任务。
+     */
+    fun reorderProjectTasks(
+        db: Db,
+        projectId: Long,
+        orderedTaskIds: List<Long>,
+        nowMillis: Long,
+    ) {
+        db.yiqi.transaction {
+            reorderProjectTasksInTx(db, projectId, orderedTaskIds, nowMillis, targetOrderOnly = null)
+        }
+    }
+
+    /**
+     * 看板跨栏移动（单事务原子）：更新 exec_status（维护 done <-> exec_status 一致性并保留全部排期/提醒/子任务）
+     * 并按目标栏顺序重排项目内 sort；非目标列任务保持原有相对顺序。
+     */
+    fun moveTaskInKanban(
+        db: Db,
+        projectId: Long,
+        taskId: Long,
+        targetExecStatus: Long,
+        orderedTargetColumnTaskIds: List<Long>,
+        nowMillis: Long,
+        followUpDate: Long? = null,
+        updateFollowUp: Boolean = false,
+    ): Boolean {
+        if (targetExecStatus !in 0L..3L) return false
+        var applied = false
+        db.yiqi.transaction {
+            val task = db.yiqi.tasksQueries.selectTaskById(taskId).executeAsOneOrNull() ?: return@transaction
+            if (task.deleted != 0L || task.project_id != projectId) return@transaction
+            if (!applyTaskExecStatusInTx(db, taskId, targetExecStatus, nowMillis, followUpDate, updateFollowUp)) {
+                return@transaction
+            }
+            reorderProjectTasksInTx(
+                db = db,
+                projectId = projectId,
+                orderedTaskIds = orderedTargetColumnTaskIds,
+                nowMillis = nowMillis,
+                targetOrderOnly = targetExecStatus,
+            )
+            applied = true
+        }
+        return applied
+    }
+
+    private fun reorderProjectTasksInTx(
+        db: Db,
+        projectId: Long,
+        orderedTaskIds: List<Long>,
+        nowMillis: Long,
+        targetOrderOnly: Long?,
+    ) {
+        val aliveTasks = db.yiqi.tasksQueries.selectTasksByProject(projectId).executeAsList()
+            .filter { it.deleted == 0L }
+        if (aliveTasks.isEmpty()) return
+        val aliveById = aliveTasks.associateBy { it._id }
+        val currentOrder = aliveTasks.sortedWith(compareBy<Tasks> { it.sort }.thenBy { it._id })
+
+        val finalOrder: List<Tasks> = if (targetOrderOnly == null) {
+            val seen = HashSet<Long>()
+            val ordered = ArrayList<Tasks>(currentOrder.size)
+            for (id in orderedTaskIds) {
+                if (seen.add(id)) {
+                    aliveById[id]?.let { ordered += it }
+                }
+            }
+            for (task in currentOrder) {
+                if (task._id !in seen) {
+                    ordered += task
+                }
+            }
+            ordered
+        } else {
+            // 先确定目标栏顺序：显式给出的目标栏任务优先，其余目标栏任务保持原有相对顺序
+            val targetTasks = currentOrder.filter {
+                ProjectMath.TaskExecStatus.normalize(it.exec_status, it.done) == targetOrderOnly
+            }
+            val targetById = targetTasks.associateBy { it._id }
+            val seenTarget = HashSet<Long>()
+            val desiredTarget = ArrayList<Tasks>(targetTasks.size)
+            for (id in orderedTaskIds) {
+                if (seenTarget.add(id)) {
+                    targetById[id]?.let { desiredTarget += it }
+                }
+            }
+            for (task in targetTasks) {
+                if (task._id !in seenTarget) desiredTarget += task
+            }
+            // 将原顺序中的目标栏位置依次替换为 desiredTarget，非目标栏相对顺序保持不变
+            val injected = desiredTarget.iterator()
+            currentOrder.map { task ->
+                val isTarget = ProjectMath.TaskExecStatus.normalize(task.exec_status, task.done) == targetOrderOnly
+                if (isTarget && injected.hasNext()) injected.next() else task
+            }
+        }
+
+        finalOrder.forEachIndexed { idx, task ->
+            val newSort = (idx + 1).toLong()
+            db.yiqi.tasksQueries.setTaskSort(newSort, nowMillis, task._id)
+        }
+    }
 
     // ------------------------------------------------------------------
     // 项目手动排序（2.2）
@@ -515,6 +696,144 @@ object ProjectActions {
     }
 
     // ------------------------------------------------------------------
+    // 项目关联记事（Phase 5.5）
+    // ------------------------------------------------------------------
+
+    /**
+     * 关联已有记事到项目（幂等）：项目与记事都必须存活；
+     * 同一 (project_id, note_id) 再次关联时复活原行（符合唯一索引，不创建重复行）。
+     */
+    fun linkNoteToProject(
+        db: Db,
+        projectId: Long,
+        noteId: Long,
+        nowMillis: Long,
+        uuid: String = UUID.randomUUID().toString(),
+    ): Long? {
+        val project = db.yiqi.projectsQueries.selectProjectById(projectId).executeAsOneOrNull()
+        if (project == null || project.deleted != 0L) return null
+        val note = db.yiqi.notesQueries.selectAllNotes().executeAsList().firstOrNull { it._id == noteId }
+        if (note == null || note.deleted != 0L) return null
+        var linkId: Long? = null
+        db.yiqi.transaction {
+            val existing = db.yiqi.project_notesQueries.selectProjectNoteByPair(projectId, noteId).executeAsOneOrNull()
+            if (existing != null) {
+                if (existing.deleted == 0L) {
+                    linkId = existing._id
+                } else {
+                    db.yiqi.project_notesQueries.reviveProjectNote(nowMillis, nowMillis, existing._id)
+                    linkId = existing._id
+                }
+            } else {
+                db.yiqi.project_notesQueries.insertProjectNote(
+                    project_id = projectId,
+                    note_id = noteId,
+                    created = nowMillis,
+                    uuid = uuid,
+                    updated_at = nowMillis,
+                )
+                linkId = db.yiqi.project_notesQueries.selectProjectNoteIdByUuid(uuid).executeAsOneOrNull()
+                    ?: db.yiqi.project_notesQueries.selectProjectNoteByPair(projectId, noteId).executeAsOneOrNull()?._id
+            }
+        }
+        return linkId
+    }
+
+    /** 解除项目-记事关联：仅软删 project_notes 行，绝不触碰 notes / attachments / 媒体文件。 */
+    fun unlinkNoteFromProject(db: Db, projectId: Long, noteId: Long, nowMillis: Long): Boolean {
+        var unlinked = false
+        db.yiqi.transaction {
+            val existing = db.yiqi.project_notesQueries.selectProjectNoteByPair(projectId, noteId).executeAsOneOrNull()
+            if (existing != null && existing.deleted == 0L) {
+                db.yiqi.project_notesQueries.softDeleteProjectNote(nowMillis, nowMillis, existing._id)
+                unlinked = true
+            }
+        }
+        return unlinked
+    }
+
+    /** 在项目下新建记事并自动建立关联（单事务）；清单无效/为空时归入未分类清单。 */
+    fun createNoteForProject(
+        db: Db,
+        projectId: Long,
+        title: String,
+        body: String = "",
+        listId: Long? = null,
+        bodyFormat: String = "plain",
+        nowMillis: Long,
+    ): Long? {
+        var noteId: Long? = null
+        db.yiqi.transaction {
+            val project = db.yiqi.projectsQueries.selectProjectById(projectId).executeAsOneOrNull()
+            if (project == null || project.deleted != 0L) return@transaction
+            val allLists = db.yiqi.listsQueries.selectAllLists().executeAsList()
+            val validListId = listId?.takeIf { id -> allLists.any { it._id == id && it.deleted == 0L } }
+            val resolvedListId = validListId ?: ensureUnfiledListIdInTx(db, nowMillis)
+            val noteUuid = UUID.randomUUID().toString()
+            db.yiqi.notesQueries.insertNote(
+                list_id = resolvedListId,
+                title = title.trim(),
+                body = body,
+                url = null,
+                created = nowMillis,
+                updated = nowMillis,
+                uuid = noteUuid,
+                updated_at = nowMillis,
+            )
+            val createdId = db.yiqi.notesQueries.selectNoteIdByUuid(noteUuid).executeAsOne()
+            if (bodyFormat != "plain") {
+                db.yiqi.notesQueries.setNoteFormat(bodyFormat, nowMillis, createdId)
+            }
+            db.yiqi.project_notesQueries.insertProjectNote(
+                project_id = projectId,
+                note_id = createdId,
+                created = nowMillis,
+                uuid = UUID.randomUUID().toString(),
+                updated_at = nowMillis,
+            )
+            noteId = createdId
+        }
+        return noteId
+    }
+
+    private fun ensureUnfiledListIdInTx(db: Db, nowMillis: Long): Long {
+        val existing = db.yiqi.listsQueries.selectAllLists().executeAsList()
+            .firstOrNull { it.uuid == SchemaMigrations.UNFILED_LIST_UUID }
+        if (existing != null) {
+            if (existing.deleted != 0L) {
+                db.driver.execute(
+                    null,
+                    "UPDATE lists SET deleted = 0, updated_at = ? WHERE _id = ?",
+                    2,
+                ) {
+                    bindLong(0, nowMillis)
+                    bindLong(1, existing._id)
+                }
+            }
+            return existing._id
+        }
+        db.yiqi.listsQueries.insertList(
+            name = "未分类",
+            color = 0xFF8E8E93L,
+            icon = 0L,
+            default_kind = 2L,
+            uuid = SchemaMigrations.UNFILED_LIST_UUID,
+            updated_at = nowMillis,
+        )
+        return db.yiqi.listsQueries.selectListIdByUuid(SchemaMigrations.UNFILED_LIST_UUID).executeAsOne()
+    }
+
+    /** 查询项目关联的存活记事（关联与记事本身均未软删），按置顶/更新/ID 倒序。 */
+    fun selectLinkedNotesForProject(db: Db, projectId: Long): List<Notes> =
+        db.yiqi.project_notesQueries.selectLinkedNotesForProject(projectId).executeAsList()
+
+    /** 查询记事关联的存活项目（关联与项目本身均未软删），按项目统一排序口径。 */
+    fun selectLinkedProjectsForNote(db: Db, noteId: Long): List<Projects> =
+        ProjectMath.sortProjects(
+            db.yiqi.project_notesQueries.selectLinkedProjectsForNote(noteId).executeAsList(),
+        )
+
+    // ------------------------------------------------------------------
     // 删除与恢复（双策略）
     // ------------------------------------------------------------------
 
@@ -532,6 +851,7 @@ object ProjectActions {
             if (deleteTasks) {
                 db.yiqi.projectsQueries.softDeleteProject(nowMillis, nowMillis, projectId)
                 db.yiqi.tasksQueries.softDeleteProjectTasks(nowMillis, nowMillis, projectId)
+                db.yiqi.project_notesQueries.softDeleteForProject(nowMillis, nowMillis, projectId)
             } else {
                 val tasks = db.yiqi.tasksQueries.selectTasksByProject(projectId).executeAsList()
                 db.yiqi.tasksQueries.unassignProjectTasks(nowMillis, projectId)
@@ -541,6 +861,7 @@ object ProjectActions {
                     }
                 }
                 db.yiqi.projectsQueries.softDeleteProject(nowMillis, nowMillis, projectId)
+                db.yiqi.project_notesQueries.softDeleteForProject(nowMillis, nowMillis, projectId)
             }
         }
     }
@@ -552,6 +873,7 @@ object ProjectActions {
                 ?: return@transaction
             if (project.deleted == 0L) return@transaction
             db.yiqi.projectsQueries.restoreProject(nowMillis, projectId)
+            db.yiqi.project_notesQueries.restoreForProjectByTimestamp(nowMillis, projectId, project.deleted)
             if (restoreDeletedTasks) {
                 db.yiqi.tasksQueries.restoreProjectTasksByTimestamp(nowMillis, projectId, project.deleted)
             }

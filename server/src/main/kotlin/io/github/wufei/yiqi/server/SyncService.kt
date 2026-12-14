@@ -840,6 +840,7 @@ class SyncService(
                     ColDef.Int64("pin", default = 0L),
                     ColDef.Int64("sort", default = 0L),
                     ColDef.Int64("created", required = true),
+                    ColDef.Str("default_view", default = "list"),
                 ),
             ),
             TableSpec(
@@ -858,6 +859,8 @@ class SyncService(
                     ColDef.Int64("private", default = 0L),
                     ColDef.Str("project_uuid", nullable = true),
                     ColDef.Int64("sort", default = 0L),
+                    ColDef.Int64("exec_status", default = 0L),
+                    ColDef.Int64("follow_up_date", nullable = true),
                 ),
             ),
             TableSpec(
@@ -932,6 +935,25 @@ class SyncService(
                     ColDef.Int64("duration", default = 0L),
                     ColDef.Int64("sort", default = 0L),
                     ColDef.Str("sha256", default = ""),
+                ),
+            ),
+            TableSpec(
+                "project_notes",
+                listOf(
+                    ColDef.Str("project_uuid", required = true),
+                    ColDef.Str("note_uuid", required = true),
+                    ColDef.Int64("created", required = true),
+                ),
+            ),
+            TableSpec(
+                "project_templates",
+                listOf(
+                    ColDef.Str("title", required = true),
+                    ColDef.Str("description", default = ""),
+                    ColDef.Int64("color", required = true),
+                    ColDef.Int64("icon", default = 0L),
+                    ColDef.Str("payload_json", default = "{}"),
+                    ColDef.Int64("created", required = true),
                 ),
             ),
         )

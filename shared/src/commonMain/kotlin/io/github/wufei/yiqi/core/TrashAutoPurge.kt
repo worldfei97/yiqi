@@ -46,6 +46,10 @@ object TrashAutoPurge {
             .filter { it.deleted > 0L && nowMillis - it.deleted >= retentionMs }
         val expiredHabits = db.yiqi.habitsQueries.selectAllHabits().executeAsList()
             .filter { it.deleted > 0L && nowMillis - it.deleted >= retentionMs }
+        val expiredProjectNotes = db.yiqi.project_notesQueries.selectAllProjectNotes().executeAsList()
+            .filter { it.deleted > 0L && nowMillis - it.deleted >= retentionMs }
+        val expiredProjectTemplates = db.yiqi.project_templatesQueries.selectAllProjectTemplates().executeAsList()
+            .filter { it.deleted > 0L && nowMillis - it.deleted >= retentionMs }
 
         val allAttachments = db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
         val expiredStandaloneAttachments = allAttachments
@@ -53,7 +57,8 @@ object TrashAutoPurge {
 
         if (expiredProjects.isEmpty() && expiredTasks.isEmpty() && expiredNotes.isEmpty() &&
             expiredIdeas.isEmpty() && expiredHabits.isEmpty() &&
-            expiredStandaloneAttachments.isEmpty()
+            expiredStandaloneAttachments.isEmpty() &&
+            expiredProjectNotes.isEmpty() && expiredProjectTemplates.isEmpty()
         ) {
             return Result(0, 0, 0, 0, 0, 0)
         }
@@ -70,8 +75,9 @@ object TrashAutoPurge {
 
         db.yiqi.transaction {
             for (p in expiredProjects) {
-                // 先解绑名下任务，避免悬空 project_id 外键
+                // 先解绑名下任务，避免悬空 project_id 外键；同时硬删项目-记事关联行（绝不删除原记事）
                 db.yiqi.tasksQueries.unassignProjectTasks(nowMillis, p._id)
+                db.yiqi.project_notesQueries.deleteForProjectHard(p._id)
                 db.yiqi.projectsQueries.deleteProjectHard(p._id)
             }
             for (t in expiredTasks) {
@@ -82,6 +88,7 @@ object TrashAutoPurge {
             }
             for (n in expiredNotes) {
                 db.yiqi.attachmentsQueries.deleteForNote(n._id)
+                db.yiqi.project_notesQueries.deleteForNoteHard(n._id)
                 db.yiqi.notesQueries.deleteNoteHard(n._id)
             }
             for (i in expiredIdeas) {
@@ -94,6 +101,12 @@ object TrashAutoPurge {
             }
             for (a in expiredStandaloneAttachments) {
                 db.yiqi.attachmentsQueries.deleteAttachment(a._id)
+            }
+            for (pn in expiredProjectNotes) {
+                db.yiqi.project_notesQueries.deleteProjectNoteHard(pn._id)
+            }
+            for (tpl in expiredProjectTemplates) {
+                db.yiqi.project_templatesQueries.deleteProjectTemplateHard(tpl._id)
             }
         }
 

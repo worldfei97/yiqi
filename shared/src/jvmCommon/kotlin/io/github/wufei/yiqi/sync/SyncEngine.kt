@@ -4,6 +4,7 @@ import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlCursor
 import app.cash.sqldelight.db.SqlPreparedStatement
 import io.github.wufei.yiqi.backup.Backup
+import io.github.wufei.yiqi.core.ProjectMath
 import io.github.wufei.yiqi.db.Db
 import io.github.wufei.yiqi.db.SchemaMigrations
 import io.github.wufei.yiqi.notes.NoteUtils
@@ -494,6 +495,8 @@ class SyncEngine(
             "subs" -> applySubs(change)
             "habit_logs" -> applyHabitLogs(change)
             "attachments" -> applyAttachments(change)
+            "project_notes" -> applyProjectNotes(change)
+            "project_templates" -> applyProjectTemplates(change)
             else -> ApplyOutcome.APPLIED
         }
     }
@@ -601,31 +604,32 @@ class SyncEngine(
     private fun applyProjects(c: SyncChange): ApplyOutcome {
         if (!shouldApply("projects", c)) return ApplyOutcome.STALE
         val d = c.data
+        val defaultView = ProjectMath.ProjectView.normalize(d.textOrNull("default_view"))
         val existing = idOf("projects", c.uuid)
         if (existing == null) {
             exec(
-                "INSERT INTO projects (title, description, color, icon, target_date, status, pin, sort, created, uuid, deleted, updated_at) " +
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                12,
+                "INSERT INTO projects (title, description, color, icon, target_date, status, pin, sort, created, default_view, uuid, deleted, updated_at) " +
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                13,
             ) {
                 bindString(0, d.text("title")); bindString(1, d.text("description"))
                 bindLong(2, d.long("color", 0L)); bindLong(3, d.long("icon", 0L))
                 bindLong(4, d.longOrNull("target_date")); bindLong(5, d.long("status", 0L))
                 bindLong(6, d.long("pin", 0L)); bindLong(7, d.long("sort", 0L))
-                bindLong(8, d.long("created", c.updatedAt)); bindString(9, c.uuid)
-                bindLong(10, c.deleted); bindLong(11, c.updatedAt)
+                bindLong(8, d.long("created", c.updatedAt)); bindString(9, defaultView)
+                bindString(10, c.uuid); bindLong(11, c.deleted); bindLong(12, c.updatedAt)
             }
         } else {
             exec(
-                "UPDATE projects SET title=?, description=?, color=?, icon=?, target_date=?, status=?, pin=?, sort=?, created=?, deleted=?, updated_at=? WHERE _id=?",
-                12,
+                "UPDATE projects SET title=?, description=?, color=?, icon=?, target_date=?, status=?, pin=?, sort=?, created=?, default_view=?, deleted=?, updated_at=? WHERE _id=?",
+                13,
             ) {
                 bindString(0, d.text("title")); bindString(1, d.text("description"))
                 bindLong(2, d.long("color", 0L)); bindLong(3, d.long("icon", 0L))
                 bindLong(4, d.longOrNull("target_date")); bindLong(5, d.long("status", 0L))
                 bindLong(6, d.long("pin", 0L)); bindLong(7, d.long("sort", 0L))
-                bindLong(8, d.long("created", c.updatedAt)); bindLong(9, c.deleted)
-                bindLong(10, c.updatedAt); bindLong(11, existing)
+                bindLong(8, d.long("created", c.updatedAt)); bindString(9, defaultView)
+                bindLong(10, c.deleted); bindLong(11, c.updatedAt); bindLong(12, existing)
             }
         }
         return ApplyOutcome.APPLIED
@@ -641,32 +645,131 @@ class SyncEngine(
             if (projectUuid != null) return ApplyOutcome.DEFERRED else null
         }
         val existing = idOf("tasks", c.uuid)
+        val done = d.long("done", 0L)
+        val rawExecStatus = d.longOrNull("exec_status")
+            ?: if (done != 0L) ProjectMath.TaskExecStatus.DONE else ProjectMath.TaskExecStatus.TODO
+        val execStatus = ProjectMath.TaskExecStatus.normalize(rawExecStatus, done)
+        val followUpDate = d.longOrNull("follow_up_date")
         if (existing == null) {
             exec(
-                "INSERT INTO tasks (title, done, created, due, \"end\", note, priority, completed, list_id, remind, private, project_id, sort, uuid, deleted, updated_at) " +
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                16,
+                "INSERT INTO tasks (title, done, created, due, \"end\", note, priority, completed, list_id, remind, private, project_id, sort, exec_status, follow_up_date, uuid, deleted, updated_at) " +
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                18,
             ) {
-                bindString(0, d.text("title")); bindLong(1, d.long("done", 0L)); bindLong(2, d.long("created", c.updatedAt))
+                bindString(0, d.text("title")); bindLong(1, done); bindLong(2, d.long("created", c.updatedAt))
                 bindLong(3, d.longOrNull("due")); bindLong(4, d.longOrNull("end")?.takeIf { it > 0L })
                 bindString(5, d.text("note")); bindLong(6, d.long("priority", 0L))
                 bindLong(7, d.longOrNull("completed")); bindLong(8, listId)
                 bindLong(9, d.longOrNull("remind")); bindLong(10, d.long("private", 0L))
                 bindLong(11, projectId); bindLong(12, d.long("sort", 0L))
-                bindString(13, c.uuid); bindLong(14, c.deleted); bindLong(15, c.updatedAt)
+                bindLong(13, execStatus); bindLong(14, followUpDate)
+                bindString(15, c.uuid); bindLong(16, c.deleted); bindLong(17, c.updatedAt)
             }
         } else {
             exec(
-                "UPDATE tasks SET title=?, done=?, created=?, due=?, \"end\"=?, note=?, priority=?, completed=?, list_id=?, remind=?, private=?, project_id=?, sort=?, deleted=?, updated_at=? WHERE _id=?",
-                16,
+                "UPDATE tasks SET title=?, done=?, created=?, due=?, \"end\"=?, note=?, priority=?, completed=?, list_id=?, remind=?, private=?, project_id=?, sort=?, exec_status=?, follow_up_date=?, deleted=?, updated_at=? WHERE _id=?",
+                18,
             ) {
-                bindString(0, d.text("title")); bindLong(1, d.long("done", 0L)); bindLong(2, d.long("created", c.updatedAt))
+                bindString(0, d.text("title")); bindLong(1, done); bindLong(2, d.long("created", c.updatedAt))
                 bindLong(3, d.longOrNull("due")); bindLong(4, d.longOrNull("end")?.takeIf { it > 0L })
                 bindString(5, d.text("note")); bindLong(6, d.long("priority", 0L))
                 bindLong(7, d.longOrNull("completed")); bindLong(8, listId)
                 bindLong(9, d.longOrNull("remind")); bindLong(10, d.long("private", 0L))
                 bindLong(11, projectId); bindLong(12, d.long("sort", 0L))
-                bindLong(13, c.deleted); bindLong(14, c.updatedAt); bindLong(15, existing)
+                bindLong(13, execStatus); bindLong(14, followUpDate)
+                bindLong(15, c.deleted); bindLong(16, c.updatedAt); bindLong(17, existing)
+            }
+        }
+        return ApplyOutcome.APPLIED
+    }
+
+    private fun applyProjectNotes(c: SyncChange): ApplyOutcome {
+        val d = c.data
+        val projectUuid = d.text("project_uuid")
+        val noteUuid = d.text("note_uuid")
+        val projectId = idOf("projects", projectUuid) ?: return ApplyOutcome.DEFERRED
+        val noteId = idOf("notes", noteUuid) ?: return ApplyOutcome.DEFERRED
+        val created = d.long("created", c.updatedAt)
+
+        // 先按 uuid 查
+        val existingByUuid = readAll(
+            "SELECT _id, updated_at FROM project_notes WHERE uuid = ? LIMIT 1",
+            1,
+            { bindString(0, c.uuid) },
+        ) { cursor -> (cursor.getLong(0) ?: 0L) to (cursor.getLong(1) ?: 0L) }.firstOrNull()
+        if (existingByUuid != null) {
+            val (id, updatedAt) = existingByUuid
+            if (c.updatedAt < updatedAt) return ApplyOutcome.STALE
+            exec(
+                "UPDATE project_notes SET project_id=?, note_id=?, created=?, deleted=?, updated_at=? WHERE _id=?",
+                6,
+            ) {
+                bindLong(0, projectId); bindLong(1, noteId); bindLong(2, created)
+                bindLong(3, c.deleted); bindLong(4, c.updatedAt); bindLong(5, id)
+            }
+            return ApplyOutcome.APPLIED
+        }
+
+        // 再按业务唯一键 (project_id, note_id) 查（不同设备离线新建同一对关联时 uuid 不同）
+        val existingByPair = readAll(
+            "SELECT _id, uuid, updated_at FROM project_notes WHERE project_id = ? AND note_id = ? LIMIT 1",
+            2,
+            { bindLong(0, projectId); bindLong(1, noteId) },
+        ) { cursor ->
+            Triple(cursor.getLong(0) ?: 0L, cursor.getString(1) ?: "", cursor.getLong(2) ?: 0L)
+        }.firstOrNull()
+        if (existingByPair != null) {
+            val (id, localUuid, localUpdatedAt) = existingByPair
+            // 确定性收敛：先比 updated_at，再比 uuid 字典序，保证双端最终保留同一行且不触发 UNIQUE 崩溃
+            val incomingWins = when {
+                c.updatedAt != localUpdatedAt -> c.updatedAt > localUpdatedAt
+                else -> c.uuid > localUuid
+            }
+            if (!incomingWins) return ApplyOutcome.STALE
+            exec(
+                "UPDATE project_notes SET project_id=?, note_id=?, created=?, uuid=?, deleted=?, updated_at=? WHERE _id=?",
+                7,
+            ) {
+                bindLong(0, projectId); bindLong(1, noteId); bindLong(2, created)
+                bindString(3, c.uuid); bindLong(4, c.deleted); bindLong(5, c.updatedAt); bindLong(6, id)
+            }
+            return ApplyOutcome.APPLIED
+        }
+
+        exec(
+            "INSERT INTO project_notes (project_id, note_id, created, uuid, deleted, updated_at) VALUES (?,?,?,?,?,?)",
+            6,
+        ) {
+            bindLong(0, projectId); bindLong(1, noteId); bindLong(2, created)
+            bindString(3, c.uuid); bindLong(4, c.deleted); bindLong(5, c.updatedAt)
+        }
+        return ApplyOutcome.APPLIED
+    }
+
+    private fun applyProjectTemplates(c: SyncChange): ApplyOutcome {
+        if (!shouldApply("project_templates", c)) return ApplyOutcome.STALE
+        val d = c.data
+        val existing = idOf("project_templates", c.uuid)
+        if (existing == null) {
+            exec(
+                "INSERT INTO project_templates (title, description, color, icon, payload_json, created, deleted, uuid, updated_at) " +
+                    "VALUES (?,?,?,?,?,?,?,?,?)",
+                9,
+            ) {
+                bindString(0, d.text("title")); bindString(1, d.text("description"))
+                bindLong(2, d.long("color", 0L)); bindLong(3, d.long("icon", 0L))
+                bindString(4, d.text("payload_json", "{}")); bindLong(5, d.long("created", c.updatedAt))
+                bindLong(6, c.deleted); bindString(7, c.uuid); bindLong(8, c.updatedAt)
+            }
+        } else {
+            exec(
+                "UPDATE project_templates SET title=?, description=?, color=?, icon=?, payload_json=?, created=?, deleted=?, updated_at=? WHERE _id=?",
+                9,
+            ) {
+                bindString(0, d.text("title")); bindString(1, d.text("description"))
+                bindLong(2, d.long("color", 0L)); bindLong(3, d.long("icon", 0L))
+                bindString(4, d.text("payload_json", "{}")); bindLong(5, d.long("created", c.updatedAt))
+                bindLong(6, c.deleted); bindLong(7, c.updatedAt); bindLong(8, existing)
             }
         }
         return ApplyOutcome.APPLIED
@@ -971,7 +1074,7 @@ class SyncEngine(
         }
         result += readAll(
             """
-            SELECT uuid, updated_at, deleted, title, description, color, icon, target_date, status, pin, sort, created
+            SELECT uuid, updated_at, deleted, title, description, color, icon, target_date, status, pin, sort, created, default_view
             FROM projects WHERE uuid IS NOT NULL AND uuid <> ''
             """.trimIndent(),
         ) { c ->
@@ -981,23 +1084,29 @@ class SyncEngine(
                 put("target_date", c.getLong(7)); put("status", c.getLong(8) ?: 0L)
                 put("pin", c.getLong(9) ?: 0L); put("sort", c.getLong(10) ?: 0L)
                 put("created", c.getLong(11) ?: 0L)
+                put("default_view", ProjectMath.ProjectView.normalize(c.getString(12)))
             }
             SyncChange("projects", 0, c.getString(0) ?: "", c.getLong(1) ?: 0L, c.getLong(2) ?: 0L, data)
         }
         result += readAll(
             """
             SELECT t.uuid, t.updated_at, t.deleted, t.title, t.done, t.created, t.due, t."end", t.note, t.priority,
-                   t.completed, l.uuid AS list_uuid, t.remind, t.private, p.uuid AS project_uuid, t.sort
+                   t.completed, l.uuid AS list_uuid, t.remind, t.private, p.uuid AS project_uuid, t.sort,
+                   t.exec_status, t.follow_up_date
             FROM tasks t LEFT JOIN lists l ON l._id = t.list_id LEFT JOIN projects p ON p._id = t.project_id
             WHERE t.uuid IS NOT NULL AND t.uuid <> ''
             """.trimIndent(),
         ) { c ->
+            val done = c.getLong(4) ?: 0L
+            val rawExecStatus = c.getLong(16) ?: if (done != 0L) ProjectMath.TaskExecStatus.DONE else ProjectMath.TaskExecStatus.TODO
             val data = buildJsonObject {
-                put("title", c.getString(3) ?: ""); put("done", c.getLong(4) ?: 0L); put("created", c.getLong(5) ?: 0L)
+                put("title", c.getString(3) ?: ""); put("done", done); put("created", c.getLong(5) ?: 0L)
                 put("due", c.getLong(6)); put("end", c.getLong(7)?.takeIf { it > 0L }); put("note", c.getString(8) ?: "")
                 put("priority", c.getLong(9) ?: 0L); put("completed", c.getLong(10)); put("list_uuid", c.getString(11))
                 put("remind", c.getLong(12)); put("private", c.getLong(13) ?: 0L)
                 put("project_uuid", c.getString(14)); put("sort", c.getLong(15) ?: 0L)
+                put("exec_status", ProjectMath.TaskExecStatus.normalize(rawExecStatus, done))
+                put("follow_up_date", c.getLong(17))
             }
             SyncChange("tasks", 0, c.getString(0) ?: "", c.getLong(1) ?: 0L, c.getLong(2) ?: 0L, data)
         }
@@ -1089,6 +1198,35 @@ class SyncEngine(
                 put("sort", c.getLong(9) ?: 0L); put("sha256", c.getString(10) ?: "")
             }
             SyncChange("attachments", 0, c.getString(0) ?: "", c.getLong(1) ?: 0L, c.getLong(2) ?: 0L, data)
+        }
+        result += readAll(
+            """
+            SELECT pn.uuid, pn.updated_at, pn.deleted, p.uuid AS project_uuid, n.uuid AS note_uuid, pn.created
+            FROM project_notes pn
+            JOIN projects p ON p._id = pn.project_id
+            JOIN notes n ON n._id = pn.note_id
+            WHERE pn.uuid IS NOT NULL AND pn.uuid <> ''
+            """.trimIndent(),
+        ) { c ->
+            val data = buildJsonObject {
+                put("project_uuid", c.getString(3) ?: "")
+                put("note_uuid", c.getString(4) ?: "")
+                put("created", c.getLong(5) ?: 0L)
+            }
+            SyncChange("project_notes", 0, c.getString(0) ?: "", c.getLong(1) ?: 0L, c.getLong(2) ?: 0L, data)
+        }
+        result += readAll(
+            """
+            SELECT uuid, updated_at, deleted, title, description, color, icon, payload_json, created
+            FROM project_templates WHERE uuid IS NOT NULL AND uuid <> ''
+            """.trimIndent(),
+        ) { c ->
+            val data = buildJsonObject {
+                put("title", c.getString(3) ?: ""); put("description", c.getString(4) ?: "")
+                put("color", c.getLong(5) ?: 0L); put("icon", c.getLong(6) ?: 0L)
+                put("payload_json", c.getString(7) ?: "{}"); put("created", c.getLong(8) ?: 0L)
+            }
+            SyncChange("project_templates", 0, c.getString(0) ?: "", c.getLong(1) ?: 0L, c.getLong(2) ?: 0L, data)
         }
         return result
     }
@@ -1504,16 +1642,19 @@ class SyncEngine(
         private val SYNC_TABLES = listOf(
             "projects", "lists", "ideas", "tasks", "reminders", "subs",
             "habits", "habit_logs", "notes", "attachments",
+            "project_notes", "project_templates",
         )
 
         /** 落库顺序：父表先于子表，避免外键 uuid 解析失败。 */
         private val TABLE_PRIORITY = mapOf(
             "projects" to 0,
             "lists" to 0,
+            "project_templates" to 0,
             "ideas" to 1,
             "tasks" to 2,
             "habits" to 3,
             "notes" to 4,
+            "project_notes" to 5,
             "reminders" to 5,
             "subs" to 6,
             "habit_logs" to 7,

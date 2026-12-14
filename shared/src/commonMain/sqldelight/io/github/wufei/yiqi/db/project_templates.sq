@@ -1,0 +1,46 @@
+CREATE TABLE project_templates (
+  _id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  color INTEGER NOT NULL,
+  icon INTEGER NOT NULL DEFAULT 0,
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  created INTEGER NOT NULL,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  uuid TEXT,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE UNIQUE INDEX sync_uuid_project_templates ON project_templates(uuid) WHERE uuid IS NOT NULL;
+
+selectAllProjectTemplates:
+SELECT * FROM project_templates;
+
+selectAliveProjectTemplates:
+SELECT * FROM project_templates WHERE deleted = 0 ORDER BY created DESC, _id DESC;
+
+selectProjectTemplateById:
+SELECT * FROM project_templates WHERE _id = ?;
+
+selectProjectTemplateIdByUuid:
+SELECT _id FROM project_templates WHERE uuid = ?;
+
+insertProjectTemplate:
+INSERT INTO project_templates (title, description, color, icon, payload_json, created, deleted, uuid, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?);
+
+updateProjectTemplate:
+UPDATE project_templates SET title = ?, description = ?, color = ?, icon = ?, payload_json = ?, updated_at = ?
+WHERE _id = ?;
+
+softDeleteProjectTemplate:
+UPDATE project_templates SET deleted = ?, updated_at = ? WHERE _id = ? AND deleted = 0;
+
+restoreProjectTemplate:
+UPDATE project_templates SET deleted = 0, updated_at = ? WHERE _id = ?;
+
+deleteProjectTemplateHard:
+DELETE FROM project_templates WHERE _id = ?;
+
+purgeDeletedProjectTemplates:
+DELETE FROM project_templates WHERE deleted <> 0;

@@ -59,6 +59,8 @@ class Phase1DesktopLogicTest {
         sort = id,
         uuid = "t-$id",
         updated_at = now,
+        exec_status = if (done != 0L) 3L else 0L,
+        follow_up_date = null,
     )
 
     private fun sub(id: Long, taskId: Long) = Subs(

@@ -1,0 +1,77 @@
+CREATE TABLE project_notes (
+  _id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL,
+  note_id INTEGER NOT NULL,
+  created INTEGER NOT NULL,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  uuid TEXT,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE UNIQUE INDEX sync_uuid_project_notes ON project_notes(uuid) WHERE uuid IS NOT NULL;
+CREATE UNIQUE INDEX project_notes_pair ON project_notes(project_id, note_id);
+CREATE INDEX project_notes_project ON project_notes(project_id);
+CREATE INDEX project_notes_note ON project_notes(note_id);
+
+selectAllProjectNotes:
+SELECT * FROM project_notes;
+
+selectAliveProjectNotesForProject:
+SELECT * FROM project_notes WHERE project_id = ? AND deleted = 0;
+
+selectAliveProjectNotesForNote:
+SELECT * FROM project_notes WHERE note_id = ? AND deleted = 0;
+
+selectProjectNoteByPair:
+SELECT * FROM project_notes WHERE project_id = ? AND note_id = ? LIMIT 1;
+
+selectProjectNoteIdByUuid:
+SELECT _id FROM project_notes WHERE uuid = ?;
+
+selectLinkedNotesForProject:
+SELECT n.* FROM project_notes pn
+JOIN notes n ON n._id = pn.note_id
+WHERE pn.project_id = ? AND pn.deleted = 0 AND n.deleted = 0
+ORDER BY n.pin DESC, n.updated DESC, n._id DESC;
+
+selectLinkedProjectsForNote:
+SELECT p.* FROM project_notes pn
+JOIN projects p ON p._id = pn.project_id
+WHERE pn.note_id = ? AND pn.deleted = 0 AND p.deleted = 0;
+
+insertProjectNote:
+INSERT INTO project_notes (project_id, note_id, created, deleted, uuid, updated_at)
+VALUES (?, ?, ?, 0, ?, ?);
+
+reviveProjectNote:
+UPDATE project_notes SET deleted = 0, created = ?, updated_at = ? WHERE _id = ?;
+
+softDeleteProjectNote:
+UPDATE project_notes SET deleted = ?, updated_at = ? WHERE _id = ? AND deleted = 0;
+
+restoreProjectNote:
+UPDATE project_notes SET deleted = 0, updated_at = ? WHERE _id = ?;
+
+softDeleteForProject:
+UPDATE project_notes SET deleted = ?, updated_at = ? WHERE project_id = ? AND deleted = 0;
+
+restoreForProjectByTimestamp:
+UPDATE project_notes SET deleted = 0, updated_at = ? WHERE project_id = ? AND deleted = ?;
+
+softDeleteForNote:
+UPDATE project_notes SET deleted = ?, updated_at = ? WHERE note_id = ? AND deleted = 0;
+
+restoreForNoteByTimestamp:
+UPDATE project_notes SET deleted = 0, updated_at = ? WHERE note_id = ? AND deleted = ?;
+
+deleteForProjectHard:
+DELETE FROM project_notes WHERE project_id = ?;
+
+deleteForNoteHard:
+DELETE FROM project_notes WHERE note_id = ?;
+
+deleteProjectNoteHard:
+DELETE FROM project_notes WHERE _id = ?;
+
+purgeDeletedProjectNotes:
+DELETE FROM project_notes WHERE deleted <> 0;

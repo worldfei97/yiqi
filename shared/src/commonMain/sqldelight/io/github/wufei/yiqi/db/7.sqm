@@ -1,0 +1,33 @@
+-- v7 -> v8：项目默认视图、状态看板 4 状态与等待反馈跟进日期、项目-记事关联、项目模板
+ALTER TABLE projects ADD COLUMN default_view TEXT NOT NULL DEFAULT 'list';
+ALTER TABLE tasks ADD COLUMN exec_status INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tasks ADD COLUMN follow_up_date INTEGER;
+UPDATE tasks SET exec_status = 3 WHERE done <> 0;
+
+CREATE TABLE project_notes (
+  _id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL,
+  note_id INTEGER NOT NULL,
+  created INTEGER NOT NULL,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  uuid TEXT,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX sync_uuid_project_notes ON project_notes(uuid) WHERE uuid IS NOT NULL;
+CREATE UNIQUE INDEX project_notes_pair ON project_notes(project_id, note_id);
+CREATE INDEX project_notes_project ON project_notes(project_id);
+CREATE INDEX project_notes_note ON project_notes(note_id);
+
+CREATE TABLE project_templates (
+  _id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  color INTEGER NOT NULL,
+  icon INTEGER NOT NULL DEFAULT 0,
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  created INTEGER NOT NULL,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  uuid TEXT,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX sync_uuid_project_templates ON project_templates(uuid) WHERE uuid IS NOT NULL;

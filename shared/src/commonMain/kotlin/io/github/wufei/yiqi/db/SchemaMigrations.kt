@@ -5,17 +5,17 @@ import app.cash.sqldelight.db.SqlDriver
 
 /**
  * 统一数据库 Schema 版本管理（Android `AndroidSqliteDriver` 与桌面 `JdbcSqliteDriver` 共用口径）：
- * - 新建库：直接 `Schema.create` 并写入 `PRAGMA user_version = 7`；
- * - 历史桌面库（`user_version == 0` 但表已存在）：按 `sqlite_master` / `PRAGMA table_info` 渐进补齐缺失列与 `4.sqm`/`5.sqm`/`6.sqm`；
- * - 常规版本号库（`0 < user_version < 7`）：走 `YiqiDatabase.Schema.migrate`；
- * - 补齐 10 张同步事实表的 `uuid` 与 `habit_logs.habit_uuid`。
+ * - 新建库：直接 `Schema.create` 并写入 `PRAGMA user_version = 8`；
+ * - 历史桌面库（`user_version == 0` 但表已存在）：按 `sqlite_master` / `PRAGMA table_info` 渐进补齐缺失列与 `4.sqm`–`7.sqm`；
+ * - 常规版本号库（`0 < user_version < 8`）：走 `YiqiDatabase.Schema.migrate`；
+ * - 补齐 12 张同步事实表的 `uuid` 与 `habit_logs.habit_uuid`。
  */
 object SchemaMigrations {
 
-    const val CURRENT_VERSION: Long = 7L
+    const val CURRENT_VERSION: Long = 8L
     const val UNFILED_LIST_UUID = "7c3a1d9e-4b2f-4c6a-8d5e-1f0a2b3c4d5e"
 
-    private val SYNCED_TABLES = listOf(
+    internal val SYNCED_TABLES = listOf(
         "projects",
         "lists",
         "ideas",
@@ -26,6 +26,8 @@ object SchemaMigrations {
         "habit_logs",
         "notes",
         "attachments",
+        "project_notes",
+        "project_templates",
     )
 
     fun readUserVersion(driver: SqlDriver): Long =
@@ -68,9 +70,9 @@ object SchemaMigrations {
         ).value
 
     /**
-     * 打开并升级到 v7：
-     * - 幂等处理 `user_version == 0`（新建 vs 历史未打版本号桌面库）、`1..6 -> 7`；
-     * - 校验并拒绝 `user_version > 7`；
+     * 打开并升级到 v8：
+     * - 幂等处理 `user_version == 0`（新建 vs 历史未打版本号桌面库）、`1..7 -> 8`；
+     * - 校验并拒绝 `user_version > 8`；
      * - 可选执行 `DataMigrator.migrate`（默认开启）或仅执行 `backfillUuids`。
      */
     fun openAndMigrate(
@@ -112,6 +114,7 @@ object SchemaMigrations {
                 if ("parent_id" !in tableColumns(driver, "subs")) {
                     YiqiDatabase.Schema.migrate(driver, 6L, 7L).value
                 }
+                ensureV8Schema(driver)
                 writeUserVersion(driver, CURRENT_VERSION)
             }
             userVersion in 1L until CURRENT_VERSION -> {
@@ -122,16 +125,82 @@ object SchemaMigrations {
         }
 
         val db = Db(driver)
-        if (tableExists(driver, "tasks")) normalizeTaskEnds(driver)
+        if (tableExists(driver, "tasks")) {
+            normalizeTaskEnds(driver)
+            normalizeTaskExecStatuses(driver)
+        }
         if (runDataMigration) {
             // 旧版 v0.2/v4 首次升级仍按既有契约把无日期清单迁入想法；
-            // 已升级到 v5+/v7（含已有 projects 表的历史桌面库）的重复启动必须保护带未删子任务的任务，防止二次启动硬删。
+            // 已升级到 v5+/v7/v8（含已有 projects 表的历史桌面库）的重复启动必须保护带未删子任务的任务，防止二次启动硬删。
             val preserveUndatedWithSubs = userVersion >= 5L || (userVersion == 0L && (!hasTasks || hadProjectsBefore))
             DataMigrator.migrate(db, nowMillis, preserveUndatedTasksWithSubs = preserveUndatedWithSubs)
         } else {
             backfillUuids(db, nowMillis)
         }
         return db
+    }
+
+    /**
+     * 对 `user_version == 0` 的历史库逐项幂等补齐 v8 结构：
+     * 每一列/每张表都先探测再执行，绝不重复 `ALTER TABLE` 导致失败。
+     */
+    private fun ensureV8Schema(driver: SqlDriver) {
+        val projectCols = tableColumns(driver, "projects")
+        if ("default_view" !in projectCols) {
+            driver.execute(null, "ALTER TABLE projects ADD COLUMN default_view TEXT NOT NULL DEFAULT 'list'", 0, null)
+        }
+        val taskCols = tableColumns(driver, "tasks")
+        if ("exec_status" !in taskCols) {
+            driver.execute(null, "ALTER TABLE tasks ADD COLUMN exec_status INTEGER NOT NULL DEFAULT 0", 0, null)
+            driver.execute(null, "UPDATE tasks SET exec_status = 3 WHERE done <> 0", 0, null)
+        }
+        if ("follow_up_date" !in taskCols) {
+            driver.execute(null, "ALTER TABLE tasks ADD COLUMN follow_up_date INTEGER", 0, null)
+        }
+        if (!tableExists(driver, "project_notes")) {
+            driver.execute(
+                null,
+                """
+                CREATE TABLE project_notes (
+                  _id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  project_id INTEGER NOT NULL,
+                  note_id INTEGER NOT NULL,
+                  created INTEGER NOT NULL,
+                  deleted INTEGER NOT NULL DEFAULT 0,
+                  uuid TEXT,
+                  updated_at INTEGER NOT NULL DEFAULT 0
+                )
+                """.trimIndent(),
+                0,
+                null,
+            )
+        }
+        driver.execute(null, "CREATE UNIQUE INDEX IF NOT EXISTS sync_uuid_project_notes ON project_notes(uuid) WHERE uuid IS NOT NULL", 0, null)
+        driver.execute(null, "CREATE UNIQUE INDEX IF NOT EXISTS project_notes_pair ON project_notes(project_id, note_id)", 0, null)
+        driver.execute(null, "CREATE INDEX IF NOT EXISTS project_notes_project ON project_notes(project_id)", 0, null)
+        driver.execute(null, "CREATE INDEX IF NOT EXISTS project_notes_note ON project_notes(note_id)", 0, null)
+        if (!tableExists(driver, "project_templates")) {
+            driver.execute(
+                null,
+                """
+                CREATE TABLE project_templates (
+                  _id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  title TEXT NOT NULL,
+                  description TEXT NOT NULL DEFAULT '',
+                  color INTEGER NOT NULL,
+                  icon INTEGER NOT NULL DEFAULT 0,
+                  payload_json TEXT NOT NULL DEFAULT '{}',
+                  created INTEGER NOT NULL,
+                  deleted INTEGER NOT NULL DEFAULT 0,
+                  uuid TEXT,
+                  updated_at INTEGER NOT NULL DEFAULT 0
+                )
+                """.trimIndent(),
+                0,
+                null,
+            )
+        }
+        driver.execute(null, "CREATE UNIQUE INDEX IF NOT EXISTS sync_uuid_project_templates ON project_templates(uuid) WHERE uuid IS NOT NULL", 0, null)
     }
 
     /**
@@ -142,7 +211,23 @@ object SchemaMigrations {
         driver.execute(null, "UPDATE tasks SET \"end\" = NULL WHERE \"end\" = 0", 0, null).value
 
     /**
-     * 为 10 张同步事实表补齐缺失的 UUID v4 与初始 `updated_at`，并回填 `habit_logs.habit_uuid`。
+     * 历史数据修正：修复 `done` 与 `exec_status` 不一致的异常行（不触碰正常行的 `updated_at`）。
+     * 返回本次修复的行数。
+     */
+    fun normalizeTaskExecStatuses(driver: SqlDriver): Long =
+        driver.execute(
+            null,
+            """
+            UPDATE tasks
+            SET exec_status = CASE WHEN done <> 0 THEN 3 ELSE 0 END
+            WHERE (done <> 0 AND exec_status <> 3) OR (done = 0 AND exec_status = 3)
+            """.trimIndent(),
+            0,
+            null,
+        ).value
+
+    /**
+     * 为 12 张同步事实表补齐缺失的 UUID v4 与初始 `updated_at`，并回填 `habit_logs.habit_uuid`。
      * 返回本次新生成 UUID 的行数。
      */
     fun backfillUuids(db: Db, nowMillis: Long): Int {
