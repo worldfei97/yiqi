@@ -50,23 +50,25 @@
 
 ---
 
-## 三、数据库模型演进与平滑迁移（SQLDelight `4.sqm`）
+## 三、数据库模型演进与平滑迁移（SQLDelight Schema v8 · `1.sqm`–`7.sqm`）
 
-### 3.1 核心表结构（10 张同步事实表）
+### 3.1 核心表结构（Schema v8 · 12 张同步事实表）
 
-所有表统一具备同步三元组：`uuid TEXT NOT NULL`（跨端唯一身份）、`updated_at INTEGER NOT NULL`（客户端修改毫秒时间戳，用于 LWW 裁决）、`deleted INTEGER NOT NULL DEFAULT 0`（0=在册，>0=软删毫秒墓碑）。
+`SchemaMigrations.CURRENT_VERSION = 8L`，历史迁移脚本 `1.sqm`–`7.sqm` 保持不变（`4.sqm` 四域基座、`5.sqm` 项目表、`6.sqm` 多级子任务 `subs.parent_id`、`7.sqm` 状态看板/关联记事/模板）。参与同步的事实表共 **12 张**：`projects`、`lists`、`ideas`、`tasks`、`reminders`、`subs`、`habits`、`habit_logs`、`notes`、`attachments`、`project_notes`、`project_templates`。
 
-1. **`ideas`（新增 · 独立想法表）**
+所有同步事实表统一具备同步三元组：`uuid TEXT NOT NULL`（跨端唯一身份）、`updated_at INTEGER NOT NULL`（客户端修改毫秒时间戳，用于 LWW 裁决）、`deleted INTEGER NOT NULL DEFAULT 0`（0=在册，>0=软删毫秒墓碑）。
+
+1. **`ideas`（独立想法表）**
    - 列：`_id`, `content`, `created`, `deleted`, `uuid`, `updated_at`
    - 解决旧版 `tasks(due=null)` 与 `notes(list_id=null)` 双表拼凑的历史包袱；附件通过 `attachments.idea` 直接挂载。
-2. **`projects`（新增 · 项目表，v6）**
-   - 列：`_id`, `title`, `description`, `color`, `icon`, `target_date`（可空目标日 `YYYYMMDD`）, `status`（`0=进行中, 1=已完成, 2=已归档`）, `pin`, `sort`, `created`, `deleted`, `uuid`, `updated_at`
-   - 待办域内的一级结构化视图（不新增第五顶层域）：项目 → 主任务（`tasks.project_id`）→ 子任务（`subs`）三层拆解。
-3. **`tasks`（收敛 · 固定日期待办表 + 项目主任务）**
-   - 列：`_id`, `title`, `note`, `due`（普通待办业务层强制非空；`project_id != null` 的项目主任务允许 `due = NULL` 待排期）, `"end"`, `priority`, `done`, `completed`, `created`, `project_id`（v6 新增，指向 `projects._id`）, `sort`（v6 新增，项目内排序）, `deleted`, `uuid`, `updated_at`（旧列 `series/slot/list_id/private/remind` 物理保留以兼容旧备份读取，新业务不再写入）。
-   - 待排期主任务（`due = NULL`）只出现在项目视图，不进入「今天 / 最近 7 天 / 计划 / 日历」，也不触发提醒；排期后自动并入日程并挂默认提醒。
-   - 配套子表：`reminders`（补 `deleted` 墓碑列）、`subs`（子任务，补 `deleted` 墓碑列）。
-3. **`habits`（新增 · 习惯定义表）**
+2. **`projects`（项目表，v6 新增、v8 扩展 `default_view`）**
+   - 列：`_id`, `title`, `description`, `color`, `icon`, `target_date`（可空目标日 `YYYYMMDD`）, `status`（`0=进行中, 1=已完成, 2=已归档`）, `pin`, `sort`, `created`, `deleted`, `uuid`, `updated_at`, `default_view`（`TEXT NOT NULL DEFAULT 'list'`，取值为 `list` / `kanban` / `calendar` / `priority` / `graph`）
+   - 待办域内的一级显式结构化视图（不新增第五顶层域）：项目 → 主任务（`tasks.project_id`）→ 多级子任务（`subs.parent_id`）。空项目合法存在；项目按「置顶 → sort 升序 → created 倒序」排序，支持手动拖拽排序。
+3. **`tasks`（固定日期待办表 + 项目主任务，v8 扩展状态看板列）**
+   - 列：`_id`, `title`, `note`, `due`（普通待办业务层强制非空；`project_id != null` 的项目主任务允许 `due = NULL` 待排期）, `"end"`, `priority`, `done`, `completed`, `created`, `project_id`（v6 新增，指向 `projects._id`）, `sort`（v6 新增，项目内排序）, `deleted`, `uuid`, `updated_at`, `exec_status`（v8 新增，`0=待处理 / 1=进行中 / 2=等待反馈 / 3=已完成`，与 `done` 严格联动）, `follow_up_date`（v8 新增，等待反馈的下次跟进日期，可空，仅展示于看板/详情，绝不改排期与提醒；旧列 `series/slot/list_id/private/remind` 物理保留以兼容旧备份读取，新业务不再写入）。
+   - 待排期主任务（`due = NULL && done = 0`）只出现在项目视图，不进入「今天 / 最近 7 天 / 计划 / 日历」，也不触发提醒；排期后由 `TaskTime` 与 `TaskReschedule` 事务规则并入日程并保留/同步提醒。`exec_status` 归一化规则：`done != 0` 强制 `3`；未完成仅允许 `0/1/2`，非法值回落 `0`。
+   - 配套子表：`reminders`（补 `deleted` 墓碑列）、`subs`（多级子任务，含 `parent_id`、`priority`、`sort`、`deleted` 墓碑列）。
+4. **`habits`（习惯定义表）**
    - 列：
      - `_id`, `title`, `description`, `icon`, `color`
      - `period_tag`（`0=任意时段, 1=晨间, 2=午间, 3=晚间`）
@@ -77,21 +79,29 @@
      - `remind_time`（可空，存本地一天内分钟偏移 `hour * 60 + minute`，仅在应执行且当日未达标时触发）
      - `start_date`（`YYYYMMDD` 整数，起算日期）、`archived`（`0=进行中, 1=已归档暂停`）、`sort`
      - `created`, `deleted`, `uuid`, `updated_at`
-4. **`habit_logs`（新增 · 习惯打卡记录表）**
+5. **`habit_logs`（习惯打卡记录表）**
    - 列：`_id`, `habit`（本地外键）, `habit_uuid`（同步自然外键）, `log_date`（本地自然日 `YYYYMMDD`，跨时区不漂移）, `count`（当日已完成次数）, `memo`（打卡短评）, `created`, `deleted`, `uuid`, `updated_at`
    - 唯一索引：`UNIQUE(habit, log_date)`——同一习惯同一自然日仅一条聚合行，天然幂等。
-5. **`lists` / `notes` / `attachments`（记事域增强）**
+6. **`project_notes`（v8 新增 · 项目-记事双向关联表）**
+   - 列：`_id`, `project_id`（指向 `projects._id`）, `note_id`（指向 `notes._id`）, `created`, `deleted`, `uuid`, `updated_at`
+   - 索引：`sync_uuid_project_notes(uuid) WHERE uuid IS NOT NULL`、`UNIQUE project_notes_pair(project_id, note_id)`、`project_notes_project(project_id)`、`project_notes_note(note_id)`
+   - 策略：关联幂等（同项目同记事再次关联复活原行）；项目/记事软删不删除对方与附件，仅联动软删关联行；删除项目或记事时同步软删关联关系并在回收站恢复时按墓碑时间戳恢复。
+7. **`project_templates`（v8 新增 · 自定义项目模板表）**
+   - 列：`_id`, `title`, `description`, `color`, `icon`, `payload_json`（`TEXT NOT NULL DEFAULT '{}'`，序列化模板视图/目标日相对偏移/主任务与多级子任务/相对排期 `dayOffset`/提醒偏移，不含 `_id`、UUID、完成态或已删记录）, `created`, `deleted`, `uuid`, `updated_at`
+   - 索引：`sync_uuid_project_templates(uuid) WHERE uuid IS NOT NULL`；内置 6 套模板（软件开发、客户交付、学习计划、家庭装修、旅行准备、空白项目）由 `ProjectTemplates.BUILT_IN` 常量提供，不落库。
+8. **`lists` / `notes` / `attachments`（记事域增强）**
    - `attachments` 扩展列：`idea INTEGER`（支持想法挂语音/图片，`note` 改为可空）、`sha256 TEXT NOT NULL DEFAULT ''`（文件内容寻址指纹）、`deleted INTEGER NOT NULL DEFAULT 0`（软删墓碑）。
 
 ### 3.2 存量数据零丢失自动迁移规则
 
 升级至新 Schema（以及导入旧版 v0.1/v0.2 备份 ZIP）时，在单事务内自动执行以下数据归位：
-1. **无日期待办 → 想法**：`tasks` 中 `due IS NULL AND done = 0 AND deleted = 0 AND project_id IS NULL` 的条目（连同其子任务拼入正文）自动迁入 `ideas` 表，原行标记软删或清理；**项目内待排期主任务（`project_id != null`）绝不迁入想法**，保持原样。
+1. **无日期待办 → 想法**：`tasks` 中 `due IS NULL AND done = 0 AND deleted = 0 AND project_id IS NULL` 的条目（连同其子任务拼入正文）自动迁入 `ideas` 表，原行标记软删或清理；**项目内待排期主任务（`project_id != null`）绝不迁入想法**，保持原样。自 v8 起，已升级库重复启动时对「无日期无项目但带未删子任务」的历史待办启用保护（`preserveUndatedTasksWithSubs`），不再硬删迁入想法。
 2. **未归类闪念记事 → 想法**：`notes` 中 `list_id IS NULL AND deleted = 0` 的条目迁入 `ideas` 表，其关联的 `attachments` 自动改挂 `idea = new_idea_id`（语音速记与贴图无缝保留）。
 3. **重复规则 `series` → 习惯**：
    - 将在册 `series(deleted = 0)` 自动转换为对应频率的 `habits`（每天→`DAILY`；每周→按 `start` 所在星期转为 `WEEKLY_DAYS`；每月→转为习惯或保留说明，默认提醒时间取 `start` 的本地时分）；
    - 清理 `tasks` 中尚未发生且未完成的预展开实例（`series IS NOT NULL AND done = 0`），**保留所有已完成的历史实例（`done = 1`）**并将其实例的 `series/slot` 置空转为普通历史已完成记录，历史成就绝不丢失。
 4. **桌面端驱动版本号统一**：修复 `JdbcSqliteDriver` 此前未写入 `PRAGMA user_version` 的历史遗留，升级后双端统一通过 `user_version` 管理迁移幂等。
+5. **v8 迁移与读时兼容**：`openAndMigrate` 幂等处理 `user_version = 0`（区分新建库与历史未打版本号桌面库）、`1..7 -> 8`，拒绝 `user_version > 8`；每次打开归一 `tasks.end = 0` 为 `NULL` 并修复 `done <-> exec_status` 不一致行；12 张同步事实表缺失 UUID 自动回填。启动**不再执行**破坏性 `cleanupLegacyProjects`，旧版「有子任务即项目」的待办仅通过 `ProjectActions.previewLegacyTasksToProjects` / `convertLegacyTasksToProjects` 手动预览转换。
 
 ---
 
@@ -111,11 +121,12 @@
 
 ## 五、离线备份与自托管账号同步架构
 
-### 5.1 离线备份（Backup 升级与兼容）
+### 5.1 离线备份（Backup v17 与兼容）
 
-- ZIP 结构保持 `data.json + media/`（`app = "yiqi"`, `format = 1`, `schema = 15`，v15 新增 `projects` 表与 `tasks.project_id/sort` 列）。
-- `tables` 扩充 `ideas`、`habits`、`habit_logs`、`projects`；导出时包含全部未永久物理清除的媒体文件。
-- **向下兼容承诺**：`Backup.importFrom` 永久支持导入旧版 `schema <= 14` 的 ZIP/JSON 备份（缺 `projects` 表或缺新列时安全落默认值），导入后自动运行 3.2 节的数据归位逻辑。
+- ZIP 结构保持 `data.json + media/`（`app = "yiqi"`, `format = 1`, **`Backup.SCHEMA = 17`**）：v15 新增 `projects` 与 `tasks.project_id/sort`，v16 为 `subs` 补齐 `parent_id/priority`（多级子任务与优先级），v17 新增 `projects.default_view`、`tasks.exec_status/follow_up_date`、`project_notes` 与 `project_templates`。
+- `Backup.TABLES` 覆盖 `lists`、`ideas`、`habits`、`habit_logs`、`series`、`projects`、`tasks`、`reminders`、`subs`、`tags`、`notes`、`attachments`、`project_notes`、`project_templates`；导出时包含全部未永久物理清除的媒体文件。
+- **向下兼容承诺**：`Backup.importFrom` 支持导入旧版 `schema = 13`–`16` 的 ZIP/JSON 备份——缺 `projects.default_view` / `tasks.exec_status` / `follow_up_date` / `project_notes` / `project_templates` 时安全落默认值，并强制修复 `done <-> exec_status` 一致性；`schema <= 13` 导入后自动运行 `DataMigrator.migrate` 完成四域数据归位，其余旧版本运行 `backfillUuidsInTx` 补齐 UUID 与缺失指纹。
+- **整包加密**：手动导出可选口令（PBKDF2-HMAC-SHA256 + AES-256-GCM，覆盖 `data.json` 与全部媒体），导入自动识别加密包并提示密码；密码错误或篡改不破坏目标库；每日滚动自动备份保持明文并参与滚动清理（默认保留最近 7 份），回收站软删超过 30 天自动清理。
 
 ### 5.2 账号与认证体系（`:server` 模块）
 
@@ -123,14 +134,15 @@
 - **多设备会话管理**：登录签发短效 `access_token`（HMAC-SHA256 签名）+ 按设备绑定的长效 `refresh_token`（记录 `device_id`、`device_name` 如 `Windows 11 Desktop` / `Pixel 9`、最近同步时间），支持在设置页查看在线设备并远程注销单台设备。
 - **服务端数据隔离**：服务端 SQLite 表全部以 `(account_id, uuid)` 为联合主键，严格隔离多账号数据。
 
-### 5.3 增量同步协议（`server_seq` 游标 + LWW 裁决）
+### 5.3 增量同步协议（协议 v2 · `server_seq` 游标 + LWW 裁决）
 
 为避免客户端本地时钟偏差导致按时间戳增量拉取漏数据，采用**「服务端单调序号拉取 + 客户端时间戳裁决」**双时钟机制：
 
-1. **传输外键 UUID 化**：同步报文绝不传输本地自增 `_id`；`habit_logs` 传 `habit_uuid`，`notes` 传 `list_uuid`，`reminders`/`subs` 传 `task_uuid`，`attachments` 传 `note_uuid` / `idea_uuid`，`tasks` 传 `project_uuid`（`projects` 父表优先落库；项目行未到达时任务挂起为 DEFERRED，待其到达后自动重放落库）。各端落库时映射为本地 `_id`。
-2. **同步流程（单次事务闭环）**：
-   - **Step 1 · Pull**：`GET /api/v1/sync/pull?since_seq={last_pulled_seq}&limit=500`，按 `server_seq` 升序拉取云端变更集，客户端逐行执行 LWW 合并（远端 `updated_at > local.updated_at` 时覆盖本地），更新 `last_pulled_seq`。
-   - **Step 2 · Push**：收集本地 `dirty = 1`（或 `updated_at > last_pushed_at`）的变更行，批量 `POST /api/v1/sync/push`；服务端对每行比较 `incoming.updated_at >= stored.updated_at`，胜出者写入并分配新 `server_seq`，返回最新游标与被服务端拒绝（远端更新）的行供客户端对齐。
+1. **协议 v2 与混用保护**：客户端 Push 报文携带 `protocol_version = 2`（`SyncEngine.SYNC_PROTOCOL_VERSION`）。服务端 `SyncService` 识别 `protocol_version < 2` 且 `device_id` 以 `windows-` 开头或 `device_name` 含 `windows` 的旧版 Windows 客户端：拒绝其 `projects` 删除墓碑（`deleted > 0` 且服务端原行为存活）与 `tasks.project_uuid = null` 解绑请求并返回云端存活行，同时放行其保留原 `project_uuid` 的普通任务字段编辑；新版协议与 Android 客户端显式删除项目/解绑任务正常生效。
+2. **传输外键 UUID 化**：同步报文绝不传输本地自增 `_id`；`habit_logs` 传 `habit_uuid`，`notes` 传 `list_uuid`，`reminders`/`subs` 传 `task_uuid`，`subs.parent` 传 `parent_uuid`，`attachments` 传 `note_uuid` / `idea_uuid`，`tasks` 传 `project_uuid`，`project_notes` 传 `project_uuid` / `note_uuid`；`projects` 等父表优先落库，父行未到达时任务、子任务、提醒、关联记事等挂起为 DEFERRED，待父行到达后自动重放落库。各端落库时映射为本地 `_id`。
+3. **同步流程（单次事务闭环）**：
+   - **Step 1 · Pull**：`GET /api/v1/sync/pull?since_seq={last_pulled_seq}&limit=500`，按 `server_seq` 升序拉取云端变更集（12 张同步事实表），客户端逐行执行 LWW 合并（远端 `updated_at > local.updated_at` 时覆盖本地），更新 `last_pulled_seq`。
+   - **Step 2 · Push**：收集本地 `dirty = 1`（或 `updated_at > last_pushed_at`）的变更行，批量 `POST /api/v1/sync/push`；服务端对每行比较 `incoming.updated_at >= stored.updated_at`，胜出者写入并分配新 `server_seq`，返回最新游标与被服务端拒绝（远端更新）的行供客户端对齐；`project_notes` 按 `(project_id, note_id)` 业务唯一键与 UUID 做确定性收敛。
    - **Step 3 · 首次登录安全合并**：若未同步过的设备已有本地离线数据，首次登录前**强制自动生成一份本地 `pre-sync-*.zip` 备份**，随后将本地全量存量标记为待推送与云端双向合并（绝不清空本地库）。
    - **Step 4 · 本地副作用刷新**：Pull 有变更落库后，自动重排本机闹钟/提醒巡检并刷新 UI `dataVersion`。
 
@@ -213,3 +225,25 @@
 - [x] 产出签名 `yiqi-1.2.apk`（versionCode 12）、`yiqi-1.2.msi` 与 `yiqi-1.2.0-portable-win-x64.zip`。
 
 > **下一步候选（v1.3）**：Android 后台定时同步（WorkManager）、Android 接收系统分享入想法、Docker 镜像与 `docker compose up` 实测、3D 桌宠 MToon 材质与弹簧骨碰撞体（见 `docs/pet3d.md`）、桌面透明便签组件与自绘标题栏。
+
+---
+
+## 七、Windows 端全面优化演进（Phase 1–6）
+
+Windows 桌面端围绕数据安全、多项目模型、自适应 UI、执行效率与性能完成 Phase 1–6 六轮迭代，当前主线已完成（`231ba151102ea9e347d1e7547bad1c67bea3c098`）：
+
+| 阶段 | 主题 | 完成状态与主要产出 |
+|---|---|---|
+| Phase 1 | 项目安全与时间口径 | ✅ 移除破坏性 `cleanupLegacyProjects`；保护带子任务的无日期待办；`TaskTime` 统一时间状态与 DST 安全；`TaskReschedule` 单事务改期；`Reminds.replace` 幂等与单 JOIN 巡检；小窗口挤压保护与覆盖式抽屉雏形；服务端协议 v2 混用保护 |
+| Phase 2 | 显式多项目模型 | ✅ 项目读自 `projects` 表、空项目/置顶/排序/三态流转；待规划主任务严格隔离；多级子任务与主任务进度分离；旧版「有子任务待办」手动预览转换；项目-记事关联与模板基础模型 |
+| Phase 3 | 响应式界面与色彩系统 | ✅ 最小 `840 × 580`、四档自适应断点与 `520dp` 内容保护；6dp 拖拽调宽与「恢复默认布局」；`DesignTokens` 与 `WCAG 2.1` 自动对比度引擎；双密度待办列表与 9 段式详情抽屉；全局搜索防抖与稳定 key |
+| Phase 4 | 今日待办与执行效率 | ✅ 今日重点（最多 3 项按日过期）、5 分区与三分组；未来 7 天 7 日分组与跨日拖拽改期；14 项行菜单、批量多选与 30 步撤销；组合筛选栏；`QuickAdd.parseRich` 与 `#` 项目联想 |
+| Phase 5 | 项目五大视图与增强能力 | ✅ Schema v8 / Backup v17 / 12 张同步表；列表/状态看板/日历/优先级/4 层连接图为项目默认视图；等待反馈跟进日期；6 套内置模板与自定义模板；项目-记事双向关联；连接图视口裁剪与聚焦高亮 |
+| Phase 6 | 性能优化与兼容回归 | ✅ 消除 N+1、`DesktopDataCache` 快照与后台 `preload`；全迭代深树与 O(N) 环检测；500 层深树零栈溢出；`Phase6PerformanceTest` 与 `Phase6DataCompatTest` 基线；全量 515/515 测试通过（`desktopApp` 136 / `shared` 363 / `server` 16） |
+
+### 文档索引
+
+- [Windows 端多项目管理指南](windows-project-management.md)：四域边界、项目生命周期、待规划隔离、五大视图、模板、项目-记事关联与删除/归档规则。
+- [Windows 端 UI 设计与交互规范（Phase 3–6）](windows-ui-guidelines.md)：窗口断点、拖拽布局、设计令牌、WCAG 色彩、快捷键、性能基线与已知限制。
+- [Windows 端数据迁移与跨端兼容性指南](windows-migration.md)：Schema v4/v6/v7/v11 → v8、`cleanupLegacyProjects` 移除、Backup v13–v17、协议 v2 混用保护与双端并发收敛。
+- [Windows 桌面端 UI 与交互设计规范（历史基线）](desktop-ui-ux-polish.md)：v1.0 / v1.2 视觉与验收记录。
