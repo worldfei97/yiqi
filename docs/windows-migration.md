@@ -1,6 +1,6 @@
 # Windows 端数据迁移与跨端兼容性指南
 
-> **适用版本**：应用/安装包 **1.4.0**（versionCode 14）、数据库 Schema **v9**（`SchemaMigrations.CURRENT_VERSION = 9L`，新增 `app_meta`）、离线备份 `Backup.SCHEMA = 19`、自托管同步协议 v2（`protocol_version = 2`，每轮同步前校验 `/api/v1/meta`）。
+> **适用版本**：应用/安装包 **1.0.0**（versionCode 14）、数据库 Schema **v9**（`SchemaMigrations.CURRENT_VERSION = 9L`，新增 `app_meta`）、离线备份 `Backup.SCHEMA = 19`、自托管同步协议 v2（`protocol_version = 2`，每轮同步前校验 `/api/v1/meta`）。
 > **配套文档**：[Windows 端多项目管理指南](windows-project-management.md)、[Windows 端 UI 设计与交互规范（Phase 3–6）](windows-ui-guidelines.md)、[产品与架构演进路线图](roadmap.md)。
 
 ---

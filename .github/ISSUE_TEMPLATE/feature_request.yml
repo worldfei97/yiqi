@@ -28,7 +28,7 @@ body:
     attributes:
       label: 相关版本
       description: 当前使用的版本或提交号
-      placeholder: 1.4.0（master 提交号）
+      placeholder: 1.0.0（master 提交号）
     validations:
       required: true
   - type: textarea

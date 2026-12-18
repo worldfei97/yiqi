@@ -26,8 +26,8 @@ body:
     id: version
     attributes:
       label: 版本
-      description: 应用版本 / 提交号 / 安装包名称（例如 1.4.0、master@a05d45e、v1.1.0 便携包）
-      placeholder: 1.4.0（master 提交号）
+      description: 应用版本 / 提交号 / 安装包名称（例如 1.0.0、master@a05d45e、v1.1.0 便携包）
+      placeholder: 1.0.0（master 提交号）
     validations:
       required: true
   - type: input

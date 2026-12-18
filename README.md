@@ -7,7 +7,7 @@
 意栖是一款跨 **Windows 与 Android** 的个人效率与记录工具（想法 · 待办 · 习惯 · 记事），基于 Kotlin Multiplatform 与 Compose Multiplatform 构建。它坚持**离线优先**：无需注册、不配置服务器也能完整使用；数据保存在本机并支持完整离线备份，需要多端同步时可选用仓库内自带的轻量自托管服务端。
 
 [![CI](https://github.com/worldfei97/yiqi/actions/workflows/ci.yml/badge.svg)](https://github.com/worldfei97/yiqi/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/worldfei97/yiqi?display_name=tag&label=Release)](https://github.com/worldfei97/yiqi/releases)
+[![源码版本](https://img.shields.io/badge/source-1.0.0-4778E8)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Android-4778E8)
 
@@ -15,13 +15,13 @@
 
 ## 版本提示
 
-> ⚠️ **当前主分支源码版本为 1.4.0，尚未发布安装包。** GitHub 上最新公开的 Windows 安装包仍是 **v1.1.0**（v1.2.0 只有源码标签）。旧版 Windows 包（v1.1.0 / v1.2.0 源码）含有旧的项目清理逻辑，启动时可能**解绑项目任务、软删除项目**，**请勿用它打开已有项目数据**。
+> **意栖 1.0.0 是首个正式版，安装包尚未发布。** 正式发布后，此处将提供 Windows 安装包、便携包和 Android APK 的下载入口。现在可以[从源码运行](#开发与构建)。
 >
-> 升级或恢复前请先保留一份独立的 ZIP 备份；旧包的恢复路径、保护机制与兼容范围见[Windows 端数据迁移与跨端兼容性指南](docs/windows-migration.md)和[备份与迁移](docs/user/backup-and-migration.md)。查看历史版本说明：[CHANGELOG](CHANGELOG.md) / [Releases](https://github.com/worldfei97/yiqi/releases)（发布入口将在 1.4.0 完成测试并正式发布后更新）。
+> ⚠️ **请勿用早期测试版打开已有项目。** 公开的 Windows v1.1.0 便携包与 v1.2.0 标签都早于本次版本编号调整，启动时可能解绑任务、软删除项目。操作前请保留独立 ZIP 备份。详见[备份与迁移](docs/user/backup-and-migration.md)、[Windows 迁移指南](docs/windows-migration.md)和[变更日志](CHANGELOG.md)。
 
-## 产品展示（预览版 1.4.0 · 虚构演示数据）
+## 产品展示（1.0.0）
 
-以下图片由当前源码的真实 Windows 界面在隔离环境中离屏渲染，使用虚构演示数据，并统一标注为预览版本；它们**不是**已发布安装包的截图，也不包含任何真实用户数据。
+以下画面来自 Windows 版意栖，使用虚构的项目与日程演示日常操作。
 
 ![Windows 主界面：今天与多项目侧栏](design/showcase/windows-main.png)
 

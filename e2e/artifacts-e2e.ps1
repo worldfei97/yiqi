@@ -1,11 +1,15 @@
 param(
     [ValidateSet('1', '2', '3', '4', 'all')]
     [string]$Tier = 'all',
-    [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot)
+    [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
+    [string]$DesktopBuildDir = ''
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+if (-not $DesktopBuildDir) { $DesktopBuildDir = Join-Path $RepoRoot 'desktopApp/build' }
+$DesktopBuildDir = [IO.Path]::GetFullPath($DesktopBuildDir)
 
 $script:Passed = 0
 $script:Failed = 0
@@ -189,7 +193,7 @@ if ($runTier1) {
     }
 
     Invoke-ArtifactCheck -Id 'T1-8.3' -Title "Windows Branded MSI (yiqi-$($script:MsiVersion).msi) & UpgradeCode Check" -Action {
-        $msi = Join-Path $RepoRoot "desktopApp\build\compose\binaries\main\msi\yiqi-$($script:MsiVersion).msi"
+        $msi = Join-Path $DesktopBuildDir "compose\binaries\main\msi\yiqi-$($script:MsiVersion).msi"
         Assert-True (Test-Path $msi) "Missing MSI installer: $msi"
         Assert-True ((Get-Item $msi).Length -gt 1048576) 'MSI unexpectedly small (< 1MB)'
         $wxs = Join-Path $RepoRoot 'desktopApp\installer\yiqi.wxs'
@@ -240,7 +244,7 @@ if ($runTier1) {
 
 if ($runTier2) {
     Invoke-ArtifactCheck -Id 'T2-8.1' -Title 'Desktop jlink Runtime Includes java.sql Module' -Action {
-        $runtimeJava = Join-Path $RepoRoot 'desktopApp\build\compose\binaries\main\app\yiqi\runtime\bin\java.exe'
+        $runtimeJava = Join-Path $DesktopBuildDir 'compose\binaries\main\app\yiqi\runtime\bin\java.exe'
         Assert-True (Test-Path $runtimeJava) "Missing packaged jlink java.exe: $runtimeJava"
         $modulesRaw = & $runtimeJava --list-modules 2>&1
         if ($LASTEXITCODE -ne 0) {
@@ -333,10 +337,10 @@ if ($runTier3) {
     Invoke-ArtifactCheck -Id 'T3-ART-01' -Title "Cross-Artifact v$($script:ClientVersion) Version Consistency" -Action {
         $ver = $script:ClientVersion
         $apk = Join-Path $RepoRoot "androidApp\build\outputs\apk\release\yiqi-$ver.apk"
-        $msi = Join-Path $RepoRoot "desktopApp\build\compose\binaries\main\msi\yiqi-$($script:MsiVersion).msi"
+        $msi = Join-Path $DesktopBuildDir "compose\binaries\main\msi\yiqi-$($script:MsiVersion).msi"
         Assert-True (Test-Path $apk) "Missing version-matched APK: $apk"
         Assert-True (Test-Path $msi) "Missing version-matched MSI: $msi"
-        $verTxt = Join-Path $RepoRoot 'desktopApp\build\resources\main\yiqi-version.txt'
+        $verTxt = Join-Path $DesktopBuildDir 'resources\main\yiqi-version.txt'
         if (Test-Path $verTxt) {
             $txt = (Get-Content -Path $verTxt -Raw -Encoding UTF8).Trim()
             Assert-Equal $ver $txt 'desktopApp processed yiqi-version.txt'
@@ -347,8 +351,8 @@ if ($runTier3) {
 if ($runTier4) {
     Invoke-ArtifactCheck -Id 'T4-ART-01' -Title "v$($script:ClientVersion) Dual-Client + Self-Hosted Server Release Gate" -Action {
         $apk = Join-Path $RepoRoot "androidApp\build\outputs\apk\release\yiqi-$($script:ClientVersion).apk"
-        $msi = Join-Path $RepoRoot "desktopApp\build\compose\binaries\main\msi\yiqi-$($script:MsiVersion).msi"
-        $runtimeJava = Join-Path $RepoRoot 'desktopApp\build\compose\binaries\main\app\yiqi\runtime\bin\java.exe'
+        $msi = Join-Path $DesktopBuildDir "compose\binaries\main\msi\yiqi-$($script:MsiVersion).msi"
+        $runtimeJava = Join-Path $DesktopBuildDir 'compose\binaries\main\app\yiqi\runtime\bin\java.exe'
         $serverDistCandidates = @(
             (Join-Path $RepoRoot 'server\build\install\yiqi-sync\bin\yiqi-sync.bat'),
             (Join-Path $RepoRoot 'server\build\install\server\bin\server.bat')

@@ -121,7 +121,7 @@ try {
         Copy-Item -Path (Join-Path $AppDir '*') -Destination $stage -Recurse -Force
         $license = Join-Path $RepoRoot 'LICENSE'
         if (Test-Path -LiteralPath $license) { Copy-Item -LiteralPath $license -Destination (Join-Path $stage 'LICENSE') -Force }
-        $versionText = "yiqi $Version`r`nWindows x64 portable preview build.`r`nSource commit: $(try { (& git -C $RepoRoot rev-parse --short HEAD 2>$null | Select-Object -First 1) } catch { 'unknown' })`r`n"
+        $versionText = "yiqi $Version`r`nWindows x64 portable build.`r`nSource commit: $(try { (& git -C $RepoRoot rev-parse --short HEAD 2>$null | Select-Object -First 1) } catch { 'unknown' })`r`n"
         [System.IO.File]::WriteAllText((Join-Path $stage 'VERSION.txt'), $versionText, (New-Object System.Text.UTF8Encoding($false)))
 
         $zipName = "yiqi-$Version-portable-win-x64.zip"

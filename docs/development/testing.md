@@ -19,6 +19,8 @@
 - 离屏 UI 测试使用 `ImageComposeScene`（Compose for Desktop），不创建真实窗口、不依赖显示器。
 - 仪器测试（Android）单独纪律见下节；自动化脚本统一使用隔离的 `%APPDATA%` 与临时服务。
 
+使用独立构建目录时，给 `artifacts-e2e.ps1` 传入 `-DesktopBuildDir <目录>`，确保 MSI、运行时和版本文件来自同一批 Windows 构建。默认目录为 `desktopApp/build`。
+
 ## 2. 本地统一验证入口
 
 ```powershell

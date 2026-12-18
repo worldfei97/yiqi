@@ -65,7 +65,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1
 ## 5. 文档
 
 - 产品定位、核心特性、技术栈/模块、构建与测试、文档入口变化时同步更新 [README.md](README.md)、[README_EN.md](README_EN.md) 与相关 `docs/`。
-- 维护当前文档的版本口径：源码 1.4.0、Schema v9、`Backup.SCHEMA = 19`、同步协议 v2；历史记录放 `docs/archive/` 或原历史文件，不改写既有历史结论。
+- 维护当前文档的版本口径：源码 1.0.0、Schema v9、`Backup.SCHEMA = 19`、同步协议 v2；历史记录放 `docs/archive/` 或原历史文件，不改写既有历史结论。
 - 所有相对链接、锚点与图片必须通过 `scripts/doc-check.ps1`。
 
 ## 6. 许可证

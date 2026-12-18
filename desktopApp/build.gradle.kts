@@ -115,7 +115,7 @@ tasks.register("packageYiqiMsi") {
                 javaBin.absolutePath,
                 File(installerSrc, "GenInstallerArt.java").absolutePath,
                 workDir.absolutePath,
-                shortVersion,
+                yiqiPackageVersion,
             )
         }
         // 2. 收集 app-image 除 yiqi.exe 外的全部文件

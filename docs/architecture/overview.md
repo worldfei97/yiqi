@@ -37,7 +37,7 @@ flowchart LR
 
 | 契约 | 当前值 | 源码位置 |
 |---|---|---|
-| 应用版本 | `1.4.0`（versionCode 14） | `gradle.properties` |
+| 应用版本 | `1.0.0`（versionCode 14） | `gradle.properties` |
 | 数据库 Schema | v9（`1.sqm`–`8.sqm`；`app_meta` 为内部表，不参与同步） | `SchemaMigrations.CURRENT_VERSION = 9L` |
 | 离线备份 | `Backup.SCHEMA = 19`（`data.json + media/`，兼容 schema 13–18） | `shared/.../backup/Backup.kt` |
 | 同步协议 | v2（`protocol_version = 2`、`min_protocol = 2`、每轮 `/api/v1/meta` 校验） | `SyncEngine.SYNC_PROTOCOL_VERSION`、`YiqiServer.PROTOCOL_VERSION` |

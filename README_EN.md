@@ -7,7 +7,7 @@
 Yiqi is a personal productivity and capture app for **Windows and Android** (Ideas · Tasks · Habits · Notes), built with Kotlin Multiplatform and Compose Multiplatform. It is **offline-first**: everything works without an account or server, your data stays on your device with complete offline backups, and optional multi-device sync is provided by a lightweight self-hosted server in this repository.
 
 [![CI](https://github.com/worldfei97/yiqi/actions/workflows/ci.yml/badge.svg)](https://github.com/worldfei97/yiqi/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/worldfei97/yiqi?display_name=tag&label=Release)](https://github.com/worldfei97/yiqi/releases)
+[![Source](https://img.shields.io/badge/source-1.0.0-4778E8)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Android-4778E8)
 
@@ -15,13 +15,13 @@ Yiqi is a personal productivity and capture app for **Windows and Android** (Ide
 
 ## Version notice
 
-> ⚠️ **The current `master` source version is 1.4.0 and has NOT yet been released as an installable package.** The latest publicly available Windows package is still **v1.1.0** (v1.2.0 only has a source tag). The old Windows packages (v1.1.0 / v1.2.0 sources) contain legacy project-cleanup logic that may **unbind project tasks and soft-delete projects** on startup. **Do not open existing project data with them.**
+> **Yiqi 1.0.0 is the first stable release in preparation.** Its Windows installer, portable ZIP and Android APK are not yet public. This page will link to the downloads once published.
 >
-> Keep an independent ZIP backup before upgrading or recovering. See the [Windows migration and cross-platform compatibility guide (Chinese)](docs/windows-migration.md) and [Backup & migration (Chinese)](docs/user/backup-and-migration.md) for recovery steps, protection mechanisms, and compatibility ranges. History: [CHANGELOG](CHANGELOG.md) / [Releases](https://github.com/worldfei97/yiqi/releases) (download entry will be updated after 1.4.0 passes release verification).
+> ⚠️ **Do not open existing projects with early Windows builds.** The public v1.1.0 portable package and the v1.2.0 source tag predate the numbering change. They can detach tasks and soft-delete projects on startup. Keep a separate ZIP backup. See the [backup guide](docs/user/backup-and-migration.md), [Windows migration guide](docs/windows-migration.md) and [changelog](CHANGELOG.md).
 
-## Showcase (preview 1.4.0 · fictional demo data)
+## Showcase (1.0.0)
 
-These images are rendered offscreen from the real Windows UI of the current source in an isolated profile with fictional demo data, and are labelled as a preview version. They are **not** screenshots of a published package and contain no real user data.
+These views of the Windows app use fictional projects and schedules.
 
 ![Yiqi Windows main window](design/showcase/windows-main.png)
 
