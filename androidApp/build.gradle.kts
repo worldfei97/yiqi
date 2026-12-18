@@ -64,9 +64,9 @@ kotlin {
 
 dependencies {
     implementation(project(":shared"))
-    implementation("org.jetbrains.compose.ui:ui:1.9.0")
-    implementation("org.jetbrains.compose.foundation:foundation:1.9.0")
-    implementation("org.jetbrains.compose.material3:material3:1.9.0")
+    implementation("org.jetbrains.compose.ui:ui:1.13.0")
+    implementation("org.jetbrains.compose.foundation:foundation:1.13.0")
+    implementation("org.jetbrains.compose.material3:material3:1.13.0")
     implementation("androidx.compose.material:material-icons-core:1.7.8")
     implementation("app.cash.sqldelight:android-driver:2.4.1")
     implementation("androidx.activity:activity-compose:1.9.3")

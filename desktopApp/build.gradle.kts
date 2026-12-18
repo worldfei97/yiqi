@@ -13,16 +13,16 @@ kotlin {
 dependencies {
     implementation(project(":shared"))
     implementation(compose.desktop.currentOs)
-    implementation("org.jetbrains.compose.material3:material3:1.9.0")
+    implementation("org.jetbrains.compose.material3:material3:1.13.0")
     implementation("org.jetbrains.compose.material:material-icons-core:1.7.3")
     implementation("app.cash.sqldelight:sqlite-driver:2.4.1")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.8.1")
-    implementation("net.java.dev.jna:jna-platform-jpms:5.13.0")
-    implementation("org.jetbrains.compose.foundation:foundation:1.9.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.11.0")
+    implementation("net.java.dev.jna:jna-platform-jpms:5.19.1")
+    implementation("org.jetbrains.compose.foundation:foundation:1.13.0")
 
     // 3D 桌宠渲染（实验）：libGDX 离屏渲染，帧读回后画进现有透明窗
-    implementation("com.badlogicgames.gdx:gdx:1.13.1")
-    implementation("com.badlogicgames.gdx:gdx-backend-lwjgl3:1.13.1")
+    implementation("com.badlogicgames.gdx:gdx:1.14.2")
+    implementation("com.badlogicgames.gdx:gdx-backend-lwjgl3:1.14.2")
     // gdx-gltf 只在 JitPack 上，318KB，直接收进 libs 以保证离线可构建
     implementation(files("libs/gdx-gltf-2.3.0.jar"))
     runtimeOnly("com.badlogicgames.gdx:gdx-platform:1.13.1:natives-desktop")
