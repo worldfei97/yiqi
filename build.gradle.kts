@@ -5,7 +5,7 @@
 // - 升 AGP 需连 Gradle 一起升（AGP 8.8+ 要 Gradle 8.10+）。
 plugins {
     id("com.android.application") version "8.7.3" apply false
-    id("com.android.library") version "8.7.3" apply false
+    id("com.android.library") version "9.5.3" apply false
     id("org.jetbrains.kotlin.android") version "2.2.21" apply false
     id("org.jetbrains.kotlin.jvm") version "2.2.21" apply false
     id("org.jetbrains.kotlin.multiplatform") version "2.2.21" apply false
