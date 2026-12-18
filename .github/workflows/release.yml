@@ -1,0 +1,290 @@
+name: Release (Windows dry-run / controlled draft)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without v prefix; must match gradle.properties yiqi.version (empty = read from gradle.properties)"
+        required: false
+        default: ""
+        type: string
+      tag:
+        description: "Existing tag matching v<version>; required only for draft mode (format ^vMAJOR.MINOR.PATCH$)"
+        required: false
+        default: ""
+        type: string
+      mode:
+        description: "dry-run builds artifacts only; draft additionally creates a draft Release (never publishes, never creates tags)"
+        required: true
+        default: "dry-run"
+        type: choice
+        options:
+          - dry-run
+          - draft
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.mode }}-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.validate.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate repository documentation and workflow files
+        shell: pwsh
+        run: |
+          ./scripts/doc-check.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/yaml-check.ps1
+
+      - name: Validate version, tag format and mode
+        id: validate
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_MODE: ${{ inputs.mode }}
+        run: |
+          if ($env:RELEASE_MODE -eq 'draft' -and $env:GITHUB_REF -ne 'refs/heads/master') {
+            throw 'Draft mode requires the master branch'
+          }
+          $version = $env:RELEASE_VERSION
+          if ([string]::IsNullOrWhiteSpace($version)) {
+            foreach ($line in Get-Content -Path gradle.properties -Encoding UTF8) {
+              if ($line -match '^\s*yiqi\.version\s*=\s*(.+)$') { $version = $Matches[1].Trim() }
+            }
+          }
+          $a = @{
+            Version = $version
+            Mode = $env:RELEASE_MODE
+            RepoRoot = '.'
+            ReleaseNotesPath = 'release-meta/release-notes.md'
+            Tag = [string]$env:RELEASE_TAG
+            RequireRemoteTag = ($env:RELEASE_MODE -eq 'draft')
+          }
+          & ./scripts/release/validate-release.ps1 @a
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Output "Validated release version=$version mode=$($env:RELEASE_MODE)"
+
+  tests-linux:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run shared/server tests and Android debug build
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :shared:jvmTest :server:test :androidApp:assembleDebug --no-daemon
+
+      - name: Upload reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-test-reports-linux
+          path: |
+            shared/build/test-results/
+            server/build/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  tests-windows:
+    needs: validate
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run desktop tests
+        run: .\gradlew.bat :desktopApp:test :desktopApp:compileKotlin --no-daemon
+
+      - name: Upload reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-test-reports-windows
+          path: desktopApp/build/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  package-windows:
+    needs: [validate, tests-linux, tests-windows]
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Windows distributable and server distribution
+        run: .\gradlew.bat :desktopApp:createDistributable :server:installDist --no-daemon
+
+      - name: Optionally build MSI when WiX is available
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          $wixFound = $false
+          if ($env:WIX_PATH -and (Test-Path (Join-Path $env:WIX_PATH 'candle.exe'))) { $wixFound = $true }
+          if (Get-Command candle.exe -ErrorAction SilentlyContinue) { $wixFound = $true }
+          foreach ($cand in @('C:\Program Files (x86)\WiX Toolset v3.11\bin\candle.exe', 'C:\Program Files (x86)\WiX Toolset v3.14\bin\candle.exe')) {
+            if (Test-Path $cand) { $wixFound = $true }
+          }
+          if ($wixFound) {
+            $env:JAVA_TOOL_OPTIONS = '-Dcompose.desktop.application.downloadWix=false'
+            .\gradlew.bat :desktopApp:packageYiqiMsi --no-daemon
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            "MSI_BUILT=true" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Output "WiX available: MSI built"
+          } else {
+            "MSI_BUILT=false" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Output "WiX not available: MSI skipped (will be marked as skipped in release notes)"
+          }
+
+      - name: Android debug build and optional signed release APK verification
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          .\gradlew.bat :androidApp:assembleDebug --no-daemon
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hasKeystore = (Test-Path 'keystore.properties') -and (Test-Path 'yiqi.keystore')
+          if (-not $hasKeystore) {
+            "SIGNED_APK_BUILT=false" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Output "Signing material not present: signed APK skipped (Debug APK is never attached)"
+            exit 0
+          }
+          .\gradlew.bat :androidApp:assembleRelease --no-daemon
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $apk = "androidApp/build/outputs/apk/release/yiqi-$env:RELEASE_VERSION.apk"
+          if (-not (Test-Path $apk)) { Write-Error "Missing signed APK: $apk"; exit 1 }
+          "SIGNED_APK_BUILT=true" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Output "Signed APK candidate produced; pack step will verify it with apksigner before attaching"
+
+      - name: Pack portable ZIP, SHA256SUMS and release notes
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          $options = @{ Version = $env:RELEASE_VERSION; RepoRoot = '.'; OutDir = 'release-out' }
+          if ($env:MSI_BUILT -eq 'true') {
+            $msiVersion = $env:RELEASE_VERSION -replace '\.0$', ''
+            $options.MsiPath = "desktopApp/build/compose/binaries/main/msi/yiqi-$msiVersion.msi"
+          }
+          if ($env:SIGNED_APK_BUILT -eq 'true') {
+            $options.SignedApkPath = "androidApp/build/outputs/apk/release/yiqi-$env:RELEASE_VERSION.apk"
+          }
+          & ./scripts/release/pack-windows.ps1 @options
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload release assets artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-assets
+          path: release-out/
+          retention-days: 7
+          if-no-files-found: error
+
+  draft-release:
+    needs: [validate, package-windows]
+    if: inputs.mode == 'draft' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-release-assets
+          path: release-assets
+
+      - name: Create draft Release only (never publishes, never creates tags, never overwrites)
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "invalid version"; exit 1; fi
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "invalid tag format"; exit 1; fi
+          if [ "$RELEASE_TAG" != "v$RELEASE_VERSION" ]; then echo "tag/version mismatch"; exit 1; fi
+          # Resolve annotated and lightweight tags again after the build.
+          tag_commit=$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq '.object.sha')
+          if [ "$tag_commit" != "$GITHUB_SHA" ]; then
+            tag_commit=$(gh api "repos/$GH_REPO/git/tags/$tag_commit" --jq '.object.sha')
+          fi
+          if [ "$tag_commit" != "$GITHUB_SHA" ]; then echo "tag moved"; exit 1; fi
+          existing=$(gh api "repos/$GH_REPO/releases?per_page=100" --paginate --jq ".[] | select(.tag_name == \"$RELEASE_TAG\") | .id")
+          if [ -n "$existing" ]; then
+            echo "Draft or published release for $RELEASE_TAG already exists; refusing to overwrite"
+            exit 1
+          fi
+          shopt -s nullglob
+          (cd release-assets && sha256sum --check --strict SHA256SUMS.txt)
+          files=(release-assets/SHA256SUMS.txt)
+          for asset in "yiqi-$RELEASE_VERSION-portable-win-x64.zip" "yiqi-$RELEASE_VERSION.msi" "yiqi-$RELEASE_VERSION.apk"; do
+            if [ -f "release-assets/$asset" ]; then
+              grep -Fqx "$(cd release-assets && sha256sum "$asset")" release-assets/SHA256SUMS.txt
+              files+=("release-assets/$asset")
+            fi
+          done
+          test -s "release-assets/yiqi-$RELEASE_VERSION-portable-win-x64.zip"
+          test -s release-assets/RELEASE_NOTES.md
+          gh release create "$RELEASE_TAG" "${files[@]}" \
+            --repo "$GH_REPO" \
+            --draft \
+            --verify-tag \
+            --title "意栖 $RELEASE_VERSION" \
+            --notes-file release-assets/RELEASE_NOTES.md

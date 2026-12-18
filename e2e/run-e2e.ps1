@@ -221,7 +221,11 @@ if ($Mode -eq 'server' -or $Mode -eq 'all') {
                 New-Item -ItemType Directory -Path $mediaDir -Force | Out-Null
 
                 $psi = New-Object System.Diagnostics.ProcessStartInfo
-                $psi.FileName = $serverBat
+                # Keep the actual JVM handle. Killing a batch wrapper can orphan
+                # the server and leave its SQLite file and output pipe open.
+                $libDir = Join-Path (Split-Path -Parent (Split-Path -Parent $serverBat)) 'lib'
+                $psi.FileName = if ($JavaHomePath) { Join-Path $JavaHomePath 'bin/java.exe' } else { 'java.exe' }
+                $psi.Arguments = '-classpath "' + (Join-Path $libDir '*') + '" io.github.wufei.yiqi.server.MainKt'
                 $psi.WorkingDirectory = $RepoRoot
                 $psi.UseShellExecute = $false
                 $psi.CreateNoWindow = $true
@@ -255,15 +259,20 @@ if ($Mode -eq 'server' -or $Mode -eq 'all') {
         if ($null -ne $spawnedProc) {
             try {
                 if (-not $spawnedProc.HasExited) {
-                    $null = & taskkill.exe /PID $spawnedProc.Id /T /F 2>$null
+                    $spawnedProc.Kill()
+                    if (-not $spawnedProc.WaitForExit(10000)) { throw 'Temporary server did not exit' }
                 }
-            } catch {
-                # best effort cleanup
+            } finally {
+                $spawnedProc.Dispose()
             }
-            $spawnedProc.Dispose()
         }
         if ($null -ne $tempDataDir -and (Test-Path $tempDataDir)) {
-            Remove-Item -Path $tempDataDir -Recurse -Force -ErrorAction SilentlyContinue
+            $dir = Get-Item -LiteralPath $tempDataDir -Force -ErrorAction Stop
+            if ($dir.Parent.FullName -ne $PSScriptRoot -or $dir.Name -notmatch '^\.tmp-server-[a-f0-9]{8}$' -or
+                ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'Unexpected temporary server path'
+            }
+            Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction Stop
         }
     }
 }

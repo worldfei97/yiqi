@@ -1,0 +1,6 @@
+// Keep local verification builds independent of any running Windows application.
+allprojects { p ->
+    if (p.path == ':desktopApp') {
+        p.layout.buildDirectory.set(new File(p.rootDir, 'build/verification/desktop'))
+    }
+}

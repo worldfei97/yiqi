@@ -4,13 +4,47 @@ on:
   push:
     branches: [master, main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  shared-and-server:
+  docs-and-yaml:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check documentation links, anchors, images and versions
+        shell: pwsh
+        run: |
+          ./scripts/doc-check.ps1 -SelfTest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/doc-check.ps1
+
+      - name: Validate workflow and template YAML
+        shell: pwsh
+        run: |
+          ./scripts/yaml-check.ps1 -SelfTest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/yaml-check.ps1
+
+  shared-and-server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -24,14 +58,29 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
 
-      - name: Run shared & server tests and assemble Android debug
+      - name: Run shared and server tests and assemble Android debug
         run: ./gradlew :shared:jvmTest :server:test :androidApp:assembleDebug --no-daemon
+
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-linux
+          path: |
+            shared/build/test-results/
+            server/build/test-results/
+            androidApp/build/reports/
+          retention-days: 7
+          if-no-files-found: ignore
 
   desktop-windows:
     runs-on: windows-latest
+    timeout-minutes: 40
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -44,3 +93,12 @@ jobs:
 
       - name: Run desktop tests and compile Kotlin
         run: .\gradlew.bat :desktopApp:test :desktopApp:compileKotlin --no-daemon
+
+      - name: Upload desktop test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-windows
+          path: desktopApp/build/test-results/
+          retention-days: 7
+          if-no-files-found: ignore

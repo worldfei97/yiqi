@@ -6,7 +6,7 @@
 
 - **四域正交模型**（职责清晰、互不越界）：
   - **想法（Ideas）**：临时的灵感/想法——零负担快速捕获（文字/语音/贴图），暂存后可一键转化为待办、习惯或归档进记事。
-  - **待办（Tasks）**：准备**固定日期**要做的事情——确定性单次日程（必带日期，支持日历月/周/日时间轴与闹钟级强提醒），不含周期重复。
+  - **待办（Tasks）**：准备**固定日期**要做的事情——确定性单次日程（**普通待办必带日期**，支持日历月/周/日时间轴与闹钟级强提醒），不含周期重复；Windows 端项目内的主任务可先作为**待排期任务**（`due = NULL`）暂存，**未排期不进入「今天 / 未来 7 天 / 计划 / 日历」，也不触发提醒**，确定日期并排期后才并入日程。
   - **习惯（Habits）**：长久的规律的做事——支持每天 / 每周指定星期 / 每周 N 次、单次或计次目标（如喝水 8 杯）、按需定时提醒、连续天数（Streak）与打卡日历/热力图；**隔天翻篇，绝不堆积逾期焦虑**。
   - **记事（Notes）**：长久保存的任意内容——自定义分类清单、置顶、Markdown 正文，聚焦**图片 / 视频 / 录音**三大多媒体附件双端互通。
 - **离线优先 + 账号同步双轨**：本地 SQLite 永远是一等数据源，未登录即可完整使用；ZIP 离线备份（含媒体文件）与滚动自动备份永远是逃生通道；通过仓库内自建轻量服务端（`server`）提供多端账号登录、增量同步（`server_seq` + LWW）与媒体 SHA-256 去重同步（详见 `docs/roadmap.md`）。
@@ -38,6 +38,11 @@
 - 版本组合：Kotlin 2.2.21 / CMP 1.9.0 / AGP 8.7.3 / material3 1.9.0（版本坑见 `docs/phase-a.md`）
 - 桌面 MSI 打包：使用 WiX Toolset 3.11+（`WIX_PATH` 或系统 `PATH`），执行 `JAVA_TOOL_OPTIONS="-Dcompose.desktop.application.downloadWix=false" ./gradlew :desktopApp:packageYiqiMsi`（见 `docs/phase-d.md`）
 - Android 模拟器：建议 Android 15（API 35）AVD 进行真机/模拟器验收
+
+## 文档与开源协作
+
+- 文档导航见 `docs/README.md`（普通用户 / 自托管者 / 贡献者）；贡献规范 `CONTRIBUTING.md`，安全反馈 `SECURITY.md`，第三方说明 `THIRD_PARTY_NOTICES.md`。
+- 本地统一验证入口：`powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1`；文档检查 `scripts/doc-check.ps1` 与 YAML 检查 `scripts/yaml-check.ps1` 由 CI 同步调用。
 
 ## 验证纪律
 

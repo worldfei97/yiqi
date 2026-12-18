@@ -1,95 +1,146 @@
 # 意栖（yiqi）
 
-> 意有所栖，行有所归
+> **意有所栖，行有所归**
 
-跨 **Android + Windows** 双平台的个人效率与记录工具，基于 Kotlin Multiplatform 与 Compose Multiplatform 构建。坚持**离线优先 + 完整本地备份 + 自托管账号同步**：不登录、不配置服务器也能完整使用四域功能与强提醒。
+<img src="design/icon.svg" width="88" align="right" alt="意栖应用图标">
 
-## 四域正交模型
+意栖是一款跨 **Windows 与 Android** 的个人效率与记录工具（想法 · 待办 · 习惯 · 记事），基于 Kotlin Multiplatform 与 Compose Multiplatform 构建。它坚持**离线优先**：无需注册、不配置服务器也能完整使用；数据保存在本机并支持完整离线备份，需要多端同步时可选用仓库内自带的轻量自托管服务端。
 
-- **想法（Ideas）**：临时的灵感/想法。零负担快速捕获（文字、图片/拍照、按住说话录音、Windows `Ctrl+Alt+Y` 全局速记浮条与 `Ctrl+V` 贴图），可一键**转待办 / 转习惯 / 归入记事**（附件随记事完整保留），也可转入项目成为项目主任务。
-- **待办（Tasks）**：准备在**固定日期**要做的事情。必带日期、可选时段、**高 / 中 / 低**三档优先级与**多级子任务**，支持自定义提醒偏移或关闭提醒、日历月/周/日时间轴（Windows 端默认周视图）与双端闹钟级强提醒；不再混入长期重复，未定日期可**退回想法**。Windows 端采用**独立多项目模型**：项目是「待办」域内的显式一等对象（`projects` 表，空项目也可存在，不再以「是否有子任务」隐式判定），支持**列表 / 状态看板 / 日历 / 优先级三象限 / 4 层连接图**五大视图持久化、待规划主任务（无日期未完成）仅在项目内管理而不进入「今天 / 未来 7 天 / 计划 / 日历」也不触发提醒，内置 6 套项目模板与自定义模板、项目-记事双向关联；今日视图支持「今日重点」、5 分区 / 三分组、未来 7 天跨日拖拽改期、`QuickAdd` 富解析（`#项目`、`!高/!中/!低` 与中文日期时段）、批量多选操作与 30 步撤销，并在「今天 / 计划」中保留当日已完成项以便随时取消勾选。
-- **习惯（Habits）**：长久的规律的事。每天 / 每周指定星期 / 每周 N 次，单次勾选或计次打卡（如喝水 8 杯），早/中/晚分组、未达标智能提醒、连续天数（Streak）、月度补打日历与年度热力图；**隔天自动翻篇，不堆积逾期焦虑**。
-- **记事（Notes）**：长久保存的任意内容。自定义分类清单（色轮 + 20 图标、置顶排序）、Markdown 正文，聚焦**图片 / 视频 / 录音**三大多媒体附件，双端画廊、播放与原生录音互通。
+[![CI](https://github.com/worldfei97/yiqi/actions/workflows/ci.yml/badge.svg)](https://github.com/worldfei97/yiqi/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/worldfei97/yiqi?display_name=tag&label=Release)](https://github.com/worldfei97/yiqi/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Android-4778E8)
 
-## 核心能力
+**入门**：[文档导航](docs/README.md) · [Windows 入门与多项目实例](docs/user/windows-getting-started.md) · [备份与迁移](docs/user/backup-and-migration.md) · [从源码运行](#开发与构建) · **反馈**：[提交 Issue](https://github.com/worldfei97/yiqi/issues) · [English README](README_EN.md)
+
+## 版本提示
+
+> ⚠️ **当前主分支源码版本为 1.4.0，尚未发布安装包。** GitHub 上最新公开的 Windows 安装包仍是 **v1.1.0**（v1.2.0 只有源码标签）。旧版 Windows 包（v1.1.0 / v1.2.0 源码）含有旧的项目清理逻辑，启动时可能**解绑项目任务、软删除项目**，**请勿用它打开已有项目数据**。
+>
+> 升级或恢复前请先保留一份独立的 ZIP 备份；旧包的恢复路径、保护机制与兼容范围见[Windows 端数据迁移与跨端兼容性指南](docs/windows-migration.md)和[备份与迁移](docs/user/backup-and-migration.md)。查看历史版本说明：[CHANGELOG](CHANGELOG.md) / [Releases](https://github.com/worldfei97/yiqi/releases)（发布入口将在 1.4.0 完成测试并正式发布后更新）。
+
+## 产品展示（预览版 1.4.0 · 虚构演示数据）
+
+以下图片由当前源码的真实 Windows 界面在隔离环境中离屏渲染，使用虚构演示数据，并统一标注为预览版本；它们**不是**已发布安装包的截图，也不包含任何真实用户数据。
+
+![Windows 主界面：今天与多项目侧栏](design/showcase/windows-main.png)
+
+*Windows 主界面：今天待办、四域侧栏与我的项目。*
+
+![项目状态看板](design/showcase/windows-project-kanban.png)
+
+*项目状态看板：待处理 / 进行中 / 等待反馈 / 已完成四列。*
+
+![项目连接图](design/showcase/windows-project-graph.png)
+
+*项目连接图：全部项目 → 项目 → 主任务 → 多级子任务的层级关系。*
+
+## 一个示例：从想法到日历
+
+以「家庭搬家」为例，在 Windows 端可以这样走完一遍：
+
+1. **捕获想法**：在「想法」里输入或语音记下「联系搬家公司」，一键转为待办并转入项目「家庭搬家」，先留作**待排期**。
+2. **转项目待排期任务**：待排期主任务只停留在项目内，不会挤进「今天 / 未来 7 天 / 计划 / 日历」，也不会响提醒。
+3. **拆步骤**：把「确认周六搬家车辆」拆成「核对搬运清单」与「确认旧居电梯使用时间」等步骤，可继续拆多级子任务。
+4. **安排日期**：确定时间后点「+ 排期」选择周六 09:00；此时任务才进入日程与日历。
+5. **日历查看**：在「日历视图」的周/日/月时间轴中查看当天安排；项目日历底部还提供待规划栏，一键批量排期。
+6. **关联记事**：在项目详情关联或新建「搬家费用清单」记事，保存报价单图片；项目归档或删除（按所选模式）都不会删除关联记事与附件。
+
+**另一类示例**：在「产品发布」工作项目里用状态看板推进「待处理 / 进行中 / 等待反馈 / 已完成」，「等待反馈」可设置跟进日期（只展示，不改排期或提醒）；在「读书与学习」里用每周固定时段的课程任务搭配 Markdown 读书笔记；旅行准备、家庭装修、客户交付等可直接从 6 套内置模板创建。个人生活、工作与学习都可以使用同一套项目模型。
+
+## 四项核心功能
+
+| 域 | 定位 | 主要能力 |
+|---|---|---|
+| **想法（Ideas）** | 临时的灵感 / 想法 | 文字、图片/拍照、按住说话录音、Windows `Ctrl+Alt+Y` 全局速记浮条与 `Ctrl+V` 贴图；一键转待办 / 转习惯 / 归入记事或项目主任务 |
+| **待办（Tasks）** | 有确定日期要做的事 | **普通待办必带日期**，可选时段、高中低优先级与多级子任务、自定义提醒偏移；Windows 端独立多项目模型：项目列表 / 状态看板 / 日历 / 优先级三象限 / 4 层连接图五种持久化默认视图，**项目任务可待排期**，未排期不进入日程与提醒；今日重点、5 分区、未来 7 天拖拽改期、组合筛选、批量多选与 30 步撤销 |
+| **习惯（Habits）** | 长久的规律的事 | 每天 / 每周指定星期 / 每周 N 次、单次或计次目标（如喝水 8 杯）、按时段分组、连续天数、月度补打日历与年度热力图；**隔天自动翻篇，不堆积逾期焦虑** |
+| **记事（Notes）** | 长久保存的任意内容 | 自定义分类清单、置顶、Markdown 正文，聚焦**图片 / 视频 / 录音**三大多媒体附件，双端画廊、播放与原生录音互通 |
+
+其他能力：
 
 - **双端强提醒**：Android 系统闹钟级锁屏全屏提醒、可调响铃/仅震动与后台守护；Windows 单实例托盘常驻、置顶强提醒窗、休眠唤醒补发与开机自启。
-- **柔和纸感界面与 2.5D 桌宠**：8 档强调色、跟随系统深浅色、「小栖」矢量角色互动，以及动态/静态双动效与原生粒子消散；Windows 桌面端采用暖调纸感分层、WCAG 2.1 自动对比度色彩系统（强调色与四域糖果色安全文本/容器/边框）、`840 × 580` 起四档自适应三栏、可拖拽侧栏/详情抽屉与双密度待办列表；内置 6 位 2.5D 高清手办桌宠（DeepSeek / Claude / GPT / Gemini / Qwen / 豆包），支持自定义间隔/每日定时提醒、番茄专注钟、任务栏漫步、拖到窗口上沿就坐并跟随/被遮挡、全屏自动隐身、透明区点击穿透、全局视线跟随与拖拽甩动惯性；可导入 VRM 模型切换 3D 角色（骨骼姿态、弹簧骨、眨眼表情、轮廓描边），以及待办/习惯气泡双向联动。
-- **离线逃生通道**：本地 SQLite 永远是一等数据源（Schema v9，12 张同步事实表 + app_meta）；ZIP 整库备份（`data.json + media/`，`Backup.SCHEMA = 19`，含项目、多级子任务、状态看板、关联记事与模板）双端互通，向下兼容旧版 `schema = 13`–`16` 备份，可选口令整包加密（PBKDF2-HMAC-SHA256 + AES-256-GCM，含媒体文件），另有每日滚动自动备份与回收站 30 天自动清理。
-- **自托管账号同步**：仓库内 `server` 模块提供邮箱密码注册登录、设备管理与 `server_seq` 单调游标增量同步（LWW 冲突裁决，12 张同步事实表全量覆盖，乱序到达自动挂起重放），媒体按 SHA-256 内容寻址秒传去重；首次同步前自动生成 `pre-sync-*.zip` 本地兜底备份，退出登录保留本地数据。同步协议为 **v2**（`protocol_version = 2`）：服务端对 `protocol_version < 2` 的旧版 Windows 客户端拒绝传播项目删除墓碑与任务解绑，同时放行其普通任务编辑，避免混用客户端时污染其他端项目数据。
+- **柔和纸感界面与桌宠**：8 档强调色、跟随系统深浅色；Windows 端 `840 × 580` 起四档自适应三栏、可拖拽侧栏/详情抽屉、WCAG 2.1 自动对比度色彩系统、双密度待办列表；内置 6 位 2.5D 桌宠（支持自定义提醒、番茄专注钟、任务栏漫步、窗口就坐、全局视线跟随）与可导入 VRM 的 3D 角色（实验，仅 Windows）。
+- **离线逃生通道**：本地 SQLite 永远是一等数据源（Schema v9，12 张同步事实表 + 内部表 `app_meta`）；ZIP 整库备份（`data.json + media/`，`Backup.SCHEMA = 19`）双端互通，向下兼容 `schema = 13`–`18`，可选用口令整包加密（PBKDF2-HMAC-SHA256 + AES-256-GCM，含媒体），每日滚动自动备份（默认保留 7 份），回收站 30 天自动清理。
+- **升级与恢复保护**：Windows 打开旧库前自动生成 `pre-upgrade-*` 一致性快照并校验，失败则阻止迁移；导入旧备份或升级时会识别旧版清理造成的项目墓碑/任务解绑并保护，同步时不会把误删传播到其他设备。
 
-恢复旧版 Windows 备份时，如果同步结果提示“旧版记录待确认”，请让仍有完整项目的设备同步一次，再在恢复设备上同步。可疑的项目删除、自动解绑的任务及其步骤和提醒会先保留在本机。没有其他设备时，可核对旧任务后手动指定项目。详情见[旧库升级和备份恢复](docs/windows-migration.md)。
+## 平台差异
 
-## 技术栈与模块结构
+| 能力 | Windows 桌面端 | Android 客户端 |
+|---|---|---|
+| 界面形态 | 三栏自适应桌面外壳、可拖拽侧栏/详情抽屉、双密度列表、全局搜索防抖 | 底部胶囊四栏触摸界面、抽屉清单、底部弹层编辑器 |
+| 多项目管理 | 完整五大视图、模板、项目-记事双向关联、批量移动与撤销 | 项目列表与基础项目管理，共享同一 Schema 与同步契约 |
+| 提醒 | 托盘常驻、置顶强提醒窗、休眠唤醒补发、全局热键 `Ctrl+Alt+Y` | `AlarmManager` 闹钟级锁屏全屏提醒、后台守护 |
+| 多媒体 | 原生录音与波形回放、截图贴图 | 拍照/录音/视频选择、系统分享与 SAF 导出 |
+| 特色能力 | 2.5D 桌宠、VRM 3D 角色（实验）、品牌化中文 MSI、便携包 | 轻量单机、Android 系统通知与快捷方式 |
+| 数据契约 | 同一 `shared`：Schema v9、Backup v19、同步协议 v2 | 同左 |
 
-- `shared`：跨端业务核心（QuickAdd、HabitMath、TaskGrouper、TaskTime/TaskReschedule、TaskActions、Reminds、IdeaActions、ProjectMath/ProjectActions/ProjectTemplates、SQLDelight Schema v9 与迁移、Backup v19、SyncEngine）及 JVM 单元/集成测试。
-- `androidApp`：Android 客户端（Jetpack Compose + Material 3，`minSdk = 26`，`targetSdk = 35`）。
-- `desktopApp`：Windows 桌面客户端（Compose for Desktop、托盘常驻、全局热键、原生录音/波形回放、2.5D 桌面桌宠与自定义提醒、MSI 打包）。
-- `server`：`yiqi-sync` 轻量自托管服务端（Kotlin JVM 17 + `jdk.httpserver` + SQLite WAL），含 `Dockerfile` 与 `docker-compose.yml`。
-- `e2e`：分层验收脚本（共享核心 / 服务端 HTTP / 打包产物）与旧版备份、音频等夹具。
-- `design`：应用图标源稿与多端导出工具；`docs`：路线图与各阶段开发记录。
+## 离线备份与可选自托管同步
 
-## 构建与测试
+- **离线优先**：不登录、不部署服务器也可使用全部四域、提醒与本地备份。
+- **ZIP 离线备份**：手动导出明文或口令加密 ZIP，包含项目、多级子任务、状态看板、关联记事、模板与媒体；导入前自动生成 `pre-import-*` 兜底副本，媒体先写临时目录校验再替换，失败不破坏原库。
+- **账号同步（可选）**：仓库内 `server` 模块（`yiqi-sync`）提供邮箱密码注册登录、设备管理与 `server_seq` 单调游标增量同步（LWW 冲突裁决、乱序挂起重放），媒体按 SHA-256 内容寻址去重；首次同步前自动生成 `pre-sync-*.zip`，写入失败时暂停合并。同步协议为 **v2**，服务端拒绝旧版 Windows 客户端传播项目删除墓碑与任务解绑。
+- 部署方式见[服务端部署与升级](docs/self-hosting/deployment.md)，架构见[架构总览](docs/architecture/overview.md)。
 
-### 环境要求
+## 技术栈与模块
 
-- **JDK 17**（配置 `JAVA_HOME`）
-- **Android SDK**（构建 Android 端需配置 `ANDROID_HOME` 或在根目录创建 `local.properties`，包含 `compileSdk = 35`）
-- **Android 正式包签名（可选）**：复制 [keystore.properties.example](keystore.properties.example) 为 `keystore.properties` 并配置自己的 `.keystore`；缺少签名材料时 `:androidApp:assembleRelease` 仅产出未签名包，不影响 `:androidApp:assembleDebug`
-- **Windows MSI 打包（可选）**：安装 WiX Toolset 3.11+ 并将其 `bin` 加入 `PATH` 或设置 `WIX_PATH`
-- **离线构建（可选）**：本地依赖缓存完备时可附加 `--offline`
+- **Kotlin Multiplatform**：`shared` / `androidApp` / `desktopApp` / `server` 四个 Gradle 模块。
+- **UI**：Compose Multiplatform（Android 上为 Jetpack Compose，Windows 上为 Compose Desktop）。
+- **数据库**：SQLDelight 2.x（SQL 即源码，客户端两平台一份 schema）；服务端 SQLite（WAL 模式）。
+- **序列化**：kotlinx.serialization；ZIP 备份与 HTTP 增量同步共用一套跨端契约。
+- **业务层只写一份**：QuickAdd 中文自然语言解析、HabitMath、TaskGrouper、TaskTime、TaskReschedule、TaskActions、Reminds、ProjectMath/ProjectActions/ProjectTemplates、TaskEditMerge、SubtaskEditing、Backup、SyncEngine 全部在 `shared` 并配 JVM 单测。
+- **平台差异**走 `expect/actual`：闹钟、通知、录音与音频播放、开机自启、偏好存储。
+
+```text
+shared/      跨端业务核心、SQLDelight Schema v9、Backup v19、SyncEngine v2
+androidApp/  Android 客户端（Jetpack Compose）
+desktopApp/  Windows 桌面客户端（Compose Desktop、托盘、桌宠、MSI）
+server/      yiqi-sync 自托管服务端（Kotlin JVM 17 + SQLite WAL）
+e2e/         分层验收脚本与离线夹具
+design/      图标源稿、生成工具与公开展示图
+docs/        用户 / 自托管 / 开发 / 架构 / 历史归档文档
+scripts/     文档与 YAML 检查、本地统一验证、发布演练脚本
+```
+
+## 开发与构建
+
+环境要求：JDK 17（`JAVA_HOME`）、Android SDK（`ANDROID_HOME` 或 `local.properties`，需 `compileSdk 35` / `build-tools 35`）、Gradle Wrapper 8.9。版本组合：Kotlin 2.2.21 / Compose Multiplatform 1.9.0 / AGP 8.7.3 / material3 1.9.0 / SQLDelight 2.4.1。离线环境可加 `--offline`。
 
 ```powershell
-# 共享核心 + 同步引擎集成测试（含 Schema v9 / 1.sqm–8.sqm 迁移、HabitMath、ProjectMath/ProjectActions/ProjectTemplates、Backup v19、SyncEngine × :server）
+# 共享核心 JVM 单测（Schema v9 / Backup v19 / SyncEngine 等）
 .\gradlew.bat :shared:jvmTest
 
-# 服务端单元与 HTTP 集成测试
+# 服务端测试 / Windows 桌面端测试
 .\gradlew.bat :server:test
-
-# Windows 桌面端单元测试
 .\gradlew.bat :desktopApp:test
 
-# 双端分层验收（可用 -Mode shared|server|artifacts 分项执行，离线环境可附加 -Offline）
-powershell -ExecutionPolicy Bypass -File e2e\run-e2e.ps1 -Mode all
-
-# Android 调试包 / 正式包（配置 keystore.properties 后自动签名产出 yiqi-1.4.apk）
+# Android Debug 包
 .\gradlew.bat :androidApp:assembleDebug
-.\gradlew.bat :androidApp:assembleRelease
 
-# Windows 桌面端运行 / 本地可分发包
+# 运行 Windows 桌面端 / 构建免安装可分发包（exe + app + runtime）
 .\gradlew.bat :desktopApp:run
 .\gradlew.bat :desktopApp:createDistributable
 
-# Windows 品牌化中文 MSI（需本机已安装 WiX 3.11+ 或设置 WIX_PATH）
-$env:JAVA_TOOL_OPTIONS='-Dcompose.desktop.application.downloadWix=false'
-.\gradlew.bat :desktopApp:packageYiqiMsi
-```
-
-服务端本地运行与容器部署：
-
-```powershell
+# 自托管服务端运行分发包
 .\gradlew.bat :server:installDist
-server\build\install\yiqi-sync\bin\yiqi-sync.bat   # 默认 0.0.0.0:8742，数据目录 ./data
+
+# 本地统一验证入口（文档检查、YAML 检查、Gradle、e2e、发布演练）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1
 ```
 
-```bash
-docker compose up -d   # 映射 8742 端口与 ./data 持久化卷
-```
+- 完整环境、调试与离线构建：[开发环境](docs/development/setup.md)
+- 测试分层、本地验证入口、仪器测试纪律与已验证范围：[测试与验证](docs/development/testing.md)
+- Windows MSI、签名 APK、便携 ZIP、草稿发布工作流与命名约定：[发布流程](docs/development/release.md)
+- 贡献规范：[CONTRIBUTING.md](CONTRIBUTING.md)；安全反馈：[SECURITY.md](SECURITY.md)；第三方说明：[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
-常用环境变量：`YIQI_HOST` / `YIQI_PORT` / `YIQI_DATA_DIR` / `YIQI_JWT_SECRET` / `YIQI_ACCESS_TTL_MS` / `YIQI_REFRESH_TTL_MS` / `YIQI_MAX_MEDIA_BYTES`。
+## 文档
 
-## 相关文档
-
-- [产品与架构演进路线图](docs/roadmap.md)
-- [Windows 端多项目管理指南](docs/windows-project-management.md)
-- [Windows 端 UI 设计与交互规范（Phase 3–6）](docs/windows-ui-guidelines.md)
-- [Windows 端数据迁移与跨端兼容性指南](docs/windows-migration.md)
-- [Windows 桌面端 UI 与交互设计规范](docs/desktop-ui-ux-polish.md)
-- [3D 桌宠渲染（VRM）架构与取舍](docs/pet3d.md)
-- [图标规范](design/README.md)
-- [历史遗产与踩坑记录](docs/legacy.md)
-- [阶段 A](docs/phase-a.md) · [阶段 B](docs/phase-b.md) · [阶段 C](docs/phase-c.md) · [阶段 D](docs/phase-d.md)
+- [文档导航](docs/README.md)
+- 普通用户：[Windows 入门与多项目实例](docs/user/windows-getting-started.md) · [备份与迁移](docs/user/backup-and-migration.md) · [多项目管理指南](docs/windows-project-management.md) · [迁移与跨端兼容性](docs/windows-migration.md)
+- 自托管者：[服务端部署与升级](docs/self-hosting/deployment.md)
+- 贡献者：[开发环境](docs/development/setup.md) · [测试与验证](docs/development/testing.md) · [发布流程](docs/development/release.md) · [架构总览](docs/architecture/overview.md) · [Windows UI 规范（Phase 3–6）](docs/windows-ui-guidelines.md)
+- 历史归档：[历史文档索引](docs/archive/README.md) · [路线图](docs/roadmap.md) · [3D 桌宠渲染](docs/pet3d.md)
 
 ## 开源协议
 
-本项目基于 [MIT License](LICENSE) 开源。
+本项目基于 [MIT License](LICENSE) 开源。第三方组件与资源见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

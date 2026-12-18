@@ -1,23 +1,26 @@
 # 变更日志
 
-## Unreleased（Windows 端全面优化 · Phase 1–6）
+## Unreleased（Windows 端全面优化 · Phase 1–6 与数据保护）
 
-> 本轮为未发布变更，不包含新的签名 APK、MSI 或便携包产物清单；以下内容以当前主分支实现与实测结果为准。
+> 本轮为未发布变更：源码版本为 **1.4.0**（`yiqi.version` / `yiqi.versionCode=14`），尚未发布新的签名 APK、MSI 或便携包。当前公开的最新 Windows 安装包仍是 **v1.1.0**（v1.2.0 只有标签）；旧包含项目清理/任务解绑逻辑，请勿用来打开已有项目数据，详见 README 的版本提示与[迁移指南](docs/windows-migration.md)。
 
-### 数据安全与同步保护
+### 数据安全、恢复保护与同步
 
-- 数据库 Schema 升至 **v8**（`7.sqm`）：`projects.default_view`、`tasks.exec_status`、`tasks.follow_up_date` 以及 `project_notes`、`project_templates` 两张新表，同步事实表共 **12 张**；`1.sqm`–`7.sqm` 历史迁移保持不变，`v4 / v6 / v7 / v11` 旧库升级及连续重启幂等校验通过。
-- 离线备份契约升至 **`Backup.SCHEMA = 17`**，导出含项目、多级子任务、状态看板、关联记事、模板与媒体文件；向下兼容 `schema = 13`–`16` 旧备份导入，并继续支持明文 ZIP、可选口令整包 AES-256-GCM 加密、每日滚动自动备份与回收站 30 天自动清理。
-- 移除启动时破坏性的 `cleanupLegacyProjects` 项目清理逻辑；`DataMigrator` 在已升级库重复启动时保护带未删子任务的待办不被硬删迁入想法，旧版「有子任务但无项目」的待办仅通过 `ProjectActions` 的只读预览与手动转换入口迁移。
-- 同步协议升至 **v2**（`protocol_version = 2`）：服务端 `SyncService` 对 `protocol_version < 2` 且设备标识/名称指向 Windows 的旧版客户端，拒绝其项目删除墓碑与 `tasks.project_uuid = null` 解绑请求，同时放行普通任务字段编辑与新版/Android 客户端。
-- `Reminds.replace` 增加相同分钟集合的增量幂等保护，保留原 UUID、snooze 与 updated_at；提醒巡检改为单 SQL JOIN `selectActiveRemindersWithTask`，过滤已删任务、已完成任务与待规划任务。
+- 数据库 Schema 升至 **v9**（`7.sqm` 新增 `projects.default_view`、`tasks.exec_status`、`tasks.follow_up_date`、`project_notes`、`project_templates`；`8.sqm` 新增内部表 `app_meta` 保存本机保护 UUID，不参与同步），同步事实表共 **12 张**；`1.sqm`–`8.sqm` 历史迁移保持不变，`v4 / v6 / v7 / v8 / v11` 旧库升级、同号开发版 v8 与连续重启幂等校验通过。
+- 离线备份契约升至 **`Backup.SCHEMA = 19`**（`data.json + media/`，携带 `db_schema = 9` 与可选 `protection` 保护 UUID），导出含项目、多级子任务、状态看板、关联记事、模板与媒体文件；向下兼容 `schema = 13`–`18` 旧备份导入，继续支持明文 ZIP/JSON、可选口令整包 AES-256-GCM 加密、每日滚动自动备份（明文、默认保留 7 份）与回收站 30 天自动清理。
+- **旧包恢复保护**：移除启动时破坏性的 `cleanupLegacyProjects` 项目清理逻辑；`DataMigrator` 在已升级库重复启动时保护带未删子任务的待办不被硬删迁入想法，旧版「有子任务但无项目」的待办仅通过 `ProjectActions` 的只读预览与手动转换入口迁移。导入 `schema < 19` 的旧备份或升级受损旧库时，会按稳定 UUID 识别旧版清理留下的项目墓碑/任务解绑，把受影响的 UUID 写入 `app_meta` 保护表；受保护项目不推送删除墓碑，受保护任务推送 `project_keep=true` 保留服务端项目归属。用户显式移动、解绑、删除或恢复时自动清除保护。
+- **升级前一致性备份闸门**：Windows 打开 `user_version < 9` 的已有数据库前，先用 `VACUUM INTO` 生成 `%APPDATA%/yiqi/backups/pre-upgrade-v{版本}-{时间}/tasks.db` 快照，并只读校验 `PRAGMA quick_check`、`user_version` 与 `tasks` 行数；任何一步失败立即删除半成品并阻止迁移，原库保持不变，启动页显示原因与「重试」。
+- **备份/恢复失败保护**：导入在单事务内完成结构校验与清库写回，缺 `data.json`、非法 schema 或来自更新版本（`schema > 19`）的备份在写入前即拒绝；媒体先写入临时目录校验再替换，失败不会半途覆盖目标库。导入前、恢复前与首次同步前分别生成 `pre-import-*`、`pre-restore-*`、`pre-sync-*` 本地完整兜底备份并参与滚动保留；首次同步前 `pre-sync-*.zip` 无法写入时暂停合并，登录失败或解密失败均不破坏本地数据。
+- **步骤合并与并发保存**：新增共享 `TaskEditMerge` 字段级合并补丁与 `SubtaskEditing` 打开快照差分——编辑器只写入本次明确改动的字段/步骤，未触碰字段沿用保存时数据库最新值，不覆盖另一端并发修改；重写 `TaskDraftRecovery`，Android 旧草稿缺编辑基线时先完整展示当前数据库步骤并补回无法匹配的新增输入，保存后的草稿记录编辑起点，重复恢复幂等。只改步骤不产生主任务新版本。
+- **跨端同步**：同步协议升至 **v2**（`protocol_version = 2`），客户端每轮同步前请求 `GET /api/v1/meta` 校验协议版本（404 或低于 2 提示升级服务端，`min_protocol > 2` 提示升级客户端）；服务端 `SyncService` 对 `protocol_version < 2` 且设备指向 Windows 的旧版客户端拒绝传播项目删除墓碑与 `tasks.project_uuid = null` 解绑，同时放行普通任务字段编辑与新版/Android 客户端；支持 `project_keep` 合并并保留 `server_seq` 单调游标 + LWW 冲突计数与失败退避持久化。
+- `Reminds.replace` 增加相同分钟集合的增量幂等保护，保留原 UUID、snooze 与 updated_at；提醒巡检改为单 SQL JOIN `selectActiveRemindersWithTask`，过滤已删任务、已完成任务与待排期任务。
 
 ### 多项目模型与项目管理
 
 - 明确「待办」域内的独立多项目模型：项目读自正式 `projects` 表，支持空项目、置顶、手动拖拽排序与进行中（`0`）/ 已完成（`1`）/ 已归档（`2`）三态管理。
 - 单项目支持 5 种持久化默认视图（`projects.default_view`）：列表 `list`、状态看板 `kanban`、日历 `calendar`、优先级三象限看板 `priority`、4 层连接图 `graph`。
 - 四列状态看板：待处理（`0`）/ 进行中（`1`）/ 等待反馈（`2`）/ 已完成（`3`），`exec_status` 与 `done` 严格联动；「等待反馈」可设置 `follow_up_date` 跟进日期（仅展示于看板与详情，绝不修改排期或提醒）；`< 820dp` 自动折叠为顶部状态标签切单列。
-- 待规划主任务（`due = NULL && done = 0`）仅留在项目内管理，不进入「今天 / 未来 7 天 / 计划 / 日历」且不触发提醒；排期后按统一 `TaskTime` 与 `TaskReschedule` 事务规则同步日程与提醒。
+- 待规划主任务（`due = NULL && done = 0`）仅留在项目内管理，不进入「今天 / 未来 7 天 / 计划 / 日历」且不触发提醒；普通待办仍必带日期，未定日期只能退回想法或作为项目待排期任务；排期后按统一 `TaskTime` 与 `TaskReschedule` 事务规则同步日程与提醒。
 - 主任务进度（已完成主任务 / 主任务总数）与子任务进度分离展示，新增确定性「下一项待办」推荐；全部主任务完成后仅弹出可选「标记为已完成」提示横幅，**绝不自动归档**。
 - 项目模板：内置 6 套模板（软件开发、客户交付、学习计划、家庭装修、旅行准备、空白项目），支持保存为自定义模板（`project_templates`）、按基准日计算相对排期、可选复制提醒，并生成独立 UUID v4 不产生重复系列。
 - 项目-记事双向关联（`project_notes`）：项目详情默认折叠 1 行预览条，支持展开查看、关联已有记事、项目内新建记事、解除关联；记事编辑器顶部展示可点击彩色关联项目胶囊。项目删除（A 解绑任务 / B 连带软删任务）与归档（默认保留提醒，可选关闭未完成提醒）均不删除关联记事与多媒体附件。
@@ -38,7 +41,7 @@
 - 「今天」新增今日重点（`today_focus_ids`，最多 3 项，按本地自然日自动过期）、5 分区（重点 / 逾期 / 进行中 / 今日 / 已完成）与时间 / 项目 / 优先级三分组；「未来 7 天」按 7 日分组并支持跨日拖拽改期。
 - 待办单行右键/更多菜单提供 14 项操作；支持 `Shift` 连续选、`Ctrl` 点选、`Ctrl+A` 全选可见项与批量完成 / 改期 / 优先级 / 删除；新增 30 步 `Ctrl+Z` 撤销栈与撤销横幅。
 - 新增组合筛选栏（项目、无项目、优先级、有提醒、有子任务、完成状态）；`QuickAdd.parseRich` 支持 `#项目`（含引号与最长匹配）、`!高/!中/!低`、中文日期与时段、`#` 项目联想、IME 组合态保护与防连击提交。
-- 新增 `TaskActions` 批量事务与快照撤销、`TaskGrouper` 5 分区/7 日分组、`QuickAdd` 富解析、计划三象限看板（`PlanQuadrantsBoard`）与任务列表快捷键体系。
+- 新增 `TaskActions` 批量事务与快照撤销、`TaskGrouper` 5 分区/7 日分组、`QuickAdd` 富解析、计划三象限看板（`PlanQuadrantsBoard`）与任务列表快捷键体系；待办选择/撤销/快捷键与项目象限视图已从 `TasksPane.kt`、`ProjectsPane.kt` 拆分到同包独立文件，行为与测试保持。
 
 ### 性能优化与测试回归
 
@@ -47,13 +50,15 @@
 - 实测基线（Windows 11 10.0.26300 / Intel i7-12700F 12C20T / 15.75 GiB RAM / Temurin OpenJDK 17.0.20.1 / 100% DPI @ 2560×1440）：
   - `Phase6PerformanceTest`（50 项目 / 5,000 待办 / 20,000 子任务 / 500 记事 + 多媒体附件隔离库）：冷加载 `57.550 ms`、缓存命中 `0.005 ms`、项目切换构树 `22.065 ms`、任务详情打开 `5.501 ms`、跨领域搜索 `84.019 ms`、100 条批量编辑+撤销 `110.925 ms`、单 JOIN 提醒巡检 `5.113 ms`；500 层深树构树 `2.019 ms`、`compute` `9.986 ms`、`computeForProjects` `4.217 ms`。
   - 实机打包 `yiqi.exe` 在同等 50/5,000/20,000/500 重负载隔离库冷启动至客户区首帧：3 轮 `3,114–3,247 ms`，中位数 `3,137 ms`。
-- 当前全量测试基线（主分支 `231ba151102ea9e347d1e7547bad1c67bea3c098`）：**515/515** 通过（`desktopApp` 136、`shared` 363、`server` 16）；`:androidApp:assembleDebug`、`:desktopApp:createDistributable` 与 `:server:installDist` 通过；`e2e\run-e2e.ps1` 中 `shared` 74/74、`server` HTTP E2E 12/12 通过。
+- 测试基线（主分支 `a05d45e` 原有 557 项：desktopApp 145、shared 396、server 16；本轮新增源码拆分行为测试后以最终验收报告为准）；`:androidApp:assembleDebug`、`:desktopApp:createDistributable` 与 `:server:installDist` 可离线构建；`e2eun-e2e.ps1` 中 `shared` 分层 E2E 与 `server` HTTP E2E 12/12 通过。
 
 ### 已知限制
 
+- 应用/安装包版本 **1.4.0** 尚未发布，GitHub 上最新公开安装包仍是 v1.1.0；v1.1.0/v1.2.0 源码含旧项目清理逻辑，不能用于打开已有项目数据。正式发布前需由维护者在确认全部测试通过后创建标签与 Release 草稿。
+- 旧备份（`schema < 19`）中「用户主动删除最后一个项目」与旧版清理留下的记录形态可能相同，导入时会保守保留保护；`schema = 19` 以显式 `protection` 为准，可在核对后手动重新删除。
 - 窗口可见静置空闲 CPU 约占单个逻辑核心的 ~50%（最小化 ~23.4%），空库基线同为 51.8%，主要来自侧栏「小栖」持续呼吸动画与常驻桌面宠物线程（本轮保持桌宠/3D 边界未改动）；可通过关闭「动态效果」或关闭桌宠缓解。
 - `1366×768` 等较矮视口下项目日历 6 行月格 + 待规划栏需垂直滚动查看；`1024×768` 下默认 360dp 详情抽屉保持停靠（剩余 `600dp >= 520dp`），继续调宽至剩余 `< 520dp` 时自动转为覆盖式。
-- 本机无 `keystore.properties` / `yiqi.keystore`、WiX 3.11+ 与在线 Android 真机/AVD 时，`assembleRelease`、`packageYiqiMsi`、Android 仪器测试以及依赖签名与 MSI 产物的 `e2e -Mode artifacts` 校验无法通过，需要在配置完整签名与 WiX 的发布环境执行；125%–200% 系统 DPI 缩放与双显示器未在本轮实机桌面切换（逻辑宽度 840–2560dp 由 `Phase3ShellLayoutTest` 覆盖）。
+- Android 仪器测试需要真机/AVD，本轮以 `assembleDebug` 与 shared/desktop 测试为主；Windows 安装包覆盖升级、MSI（需 WiX 3.11+ 与签名材料）、正式签名 APK、125%–200% 系统 DPI 缩放与双显示器切换未在自动化中完成实机验证；`e2e -Mode artifacts` 中依赖签名 APK/MSI 的条目需在具备签名与 WiX 的发布环境执行。
 
 ## 1.2.0 (2026-12-11)
 

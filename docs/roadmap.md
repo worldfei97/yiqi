@@ -50,22 +50,22 @@
 
 ---
 
-## 三、数据库模型演进与平滑迁移（SQLDelight Schema v8 · `1.sqm`–`7.sqm`）
+## 三、数据库模型演进与平滑迁移（SQLDelight Schema v9 · `1.sqm`–`8.sqm`）
 
-### 3.1 核心表结构（Schema v8 · 12 张同步事实表）
+### 3.1 核心表结构（Schema v9 · 12 张同步事实表 + 内部表 `app_meta`）
 
-`SchemaMigrations.CURRENT_VERSION = 8L`，历史迁移脚本 `1.sqm`–`7.sqm` 保持不变（`4.sqm` 四域基座、`5.sqm` 项目表、`6.sqm` 多级子任务 `subs.parent_id`、`7.sqm` 状态看板/关联记事/模板）。参与同步的事实表共 **12 张**：`projects`、`lists`、`ideas`、`tasks`、`reminders`、`subs`、`habits`、`habit_logs`、`notes`、`attachments`、`project_notes`、`project_templates`。
+`SchemaMigrations.CURRENT_VERSION = 9L`，历史迁移脚本 `1.sqm`–`8.sqm` 保持不变（`4.sqm` 四域基座、`5.sqm` 项目表、`6.sqm` 多级子任务 `subs.parent_id`、`7.sqm` 状态看板/关联记事/模板、`8.sqm` 内部表 `app_meta` 保存旧版误删/解绑保护 UUID，不参与同步）。参与同步的事实表共 **12 张**：`projects`、`lists`、`ideas`、`tasks`、`reminders`、`subs`、`habits`、`habit_logs`、`notes`、`attachments`、`project_notes`、`project_templates`。
 
 所有同步事实表统一具备同步三元组：`uuid TEXT NOT NULL`（跨端唯一身份）、`updated_at INTEGER NOT NULL`（客户端修改毫秒时间戳，用于 LWW 裁决）、`deleted INTEGER NOT NULL DEFAULT 0`（0=在册，>0=软删毫秒墓碑）。
 
 1. **`ideas`（独立想法表）**
    - 列：`_id`, `content`, `created`, `deleted`, `uuid`, `updated_at`
    - 解决旧版 `tasks(due=null)` 与 `notes(list_id=null)` 双表拼凑的历史包袱；附件通过 `attachments.idea` 直接挂载。
-2. **`projects`（项目表，v6 新增、v8 扩展 `default_view`）**
+2. **`projects`（项目表，v6 新增、v7 扩展 `default_view`）**
    - 列：`_id`, `title`, `description`, `color`, `icon`, `target_date`（可空目标日 `YYYYMMDD`）, `status`（`0=进行中, 1=已完成, 2=已归档`）, `pin`, `sort`, `created`, `deleted`, `uuid`, `updated_at`, `default_view`（`TEXT NOT NULL DEFAULT 'list'`，取值为 `list` / `kanban` / `calendar` / `priority` / `graph`）
    - 待办域内的一级显式结构化视图（不新增第五顶层域）：项目 → 主任务（`tasks.project_id`）→ 多级子任务（`subs.parent_id`）。空项目合法存在；项目按「置顶 → sort 升序 → created 倒序」排序，支持手动拖拽排序。
-3. **`tasks`（固定日期待办表 + 项目主任务，v8 扩展状态看板列）**
-   - 列：`_id`, `title`, `note`, `due`（普通待办业务层强制非空；`project_id != null` 的项目主任务允许 `due = NULL` 待排期）, `"end"`, `priority`, `done`, `completed`, `created`, `project_id`（v6 新增，指向 `projects._id`）, `sort`（v6 新增，项目内排序）, `deleted`, `uuid`, `updated_at`, `exec_status`（v8 新增，`0=待处理 / 1=进行中 / 2=等待反馈 / 3=已完成`，与 `done` 严格联动）, `follow_up_date`（v8 新增，等待反馈的下次跟进日期，可空，仅展示于看板/详情，绝不改排期与提醒；旧列 `series/slot/list_id/private/remind` 物理保留以兼容旧备份读取，新业务不再写入）。
+3. **`tasks`（固定日期待办表 + 项目主任务，v7 扩展状态看板列）**
+   - 列：`_id`, `title`, `note`, `due`（普通待办业务层强制非空；`project_id != null` 的项目主任务允许 `due = NULL` 待排期）, `"end"`, `priority`, `done`, `completed`, `created`, `project_id`（v6 新增，指向 `projects._id`）, `sort`（v6 新增，项目内排序）, `deleted`, `uuid`, `updated_at`, `exec_status`（v7 新增，`0=待处理 / 1=进行中 / 2=等待反馈 / 3=已完成`，与 `done` 严格联动）, `follow_up_date`（v7 新增，等待反馈的下次跟进日期，可空，仅展示于看板/详情，绝不改排期与提醒；旧列 `series/slot/list_id/private/remind` 物理保留以兼容旧备份读取，新业务不再写入）。
    - 待排期主任务（`due = NULL && done = 0`）只出现在项目视图，不进入「今天 / 最近 7 天 / 计划 / 日历」，也不触发提醒；排期后由 `TaskTime` 与 `TaskReschedule` 事务规则并入日程并保留/同步提醒。`exec_status` 归一化规则：`done != 0` 强制 `3`；未完成仅允许 `0/1/2`，非法值回落 `0`。
    - 配套子表：`reminders`（补 `deleted` 墓碑列）、`subs`（多级子任务，含 `parent_id`、`priority`、`sort`、`deleted` 墓碑列）。
 4. **`habits`（习惯定义表）**
@@ -82,11 +82,11 @@
 5. **`habit_logs`（习惯打卡记录表）**
    - 列：`_id`, `habit`（本地外键）, `habit_uuid`（同步自然外键）, `log_date`（本地自然日 `YYYYMMDD`，跨时区不漂移）, `count`（当日已完成次数）, `memo`（打卡短评）, `created`, `deleted`, `uuid`, `updated_at`
    - 唯一索引：`UNIQUE(habit, log_date)`——同一习惯同一自然日仅一条聚合行，天然幂等。
-6. **`project_notes`（v8 新增 · 项目-记事双向关联表）**
+6. **`project_notes`（v7 新增 · 项目-记事双向关联表）**
    - 列：`_id`, `project_id`（指向 `projects._id`）, `note_id`（指向 `notes._id`）, `created`, `deleted`, `uuid`, `updated_at`
    - 索引：`sync_uuid_project_notes(uuid) WHERE uuid IS NOT NULL`、`UNIQUE project_notes_pair(project_id, note_id)`、`project_notes_project(project_id)`、`project_notes_note(note_id)`
    - 策略：关联幂等（同项目同记事再次关联复活原行）；项目/记事软删不删除对方与附件，仅联动软删关联行；删除项目或记事时同步软删关联关系并在回收站恢复时按墓碑时间戳恢复。
-7. **`project_templates`（v8 新增 · 自定义项目模板表）**
+7. **`project_templates`（v7 新增 · 自定义项目模板表）**
    - 列：`_id`, `title`, `description`, `color`, `icon`, `payload_json`（`TEXT NOT NULL DEFAULT '{}'`，序列化模板视图/目标日相对偏移/主任务与多级子任务/相对排期 `dayOffset`/提醒偏移，不含 `_id`、UUID、完成态或已删记录）, `created`, `deleted`, `uuid`, `updated_at`
    - 索引：`sync_uuid_project_templates(uuid) WHERE uuid IS NOT NULL`；内置 6 套模板（软件开发、客户交付、学习计划、家庭装修、旅行准备、空白项目）由 `ProjectTemplates.BUILT_IN` 常量提供，不落库。
 8. **`lists` / `notes` / `attachments`（记事域增强）**
@@ -95,13 +95,13 @@
 ### 3.2 存量数据零丢失自动迁移规则
 
 升级至新 Schema（以及导入旧版 v0.1/v0.2 备份 ZIP）时，在单事务内自动执行以下数据归位：
-1. **无日期待办 → 想法**：`tasks` 中 `due IS NULL AND done = 0 AND deleted = 0 AND project_id IS NULL` 的条目（连同其子任务拼入正文）自动迁入 `ideas` 表，原行标记软删或清理；**项目内待排期主任务（`project_id != null`）绝不迁入想法**，保持原样。自 v8 起，已升级库重复启动时对「无日期无项目但带未删子任务」的历史待办启用保护（`preserveUndatedTasksWithSubs`），不再硬删迁入想法。
+1. **无日期待办 → 想法**：`tasks` 中 `due IS NULL AND done = 0 AND deleted = 0 AND project_id IS NULL` 的条目（连同其子任务拼入正文）自动迁入 `ideas` 表，原行标记软删或清理；**项目内待排期主任务（`project_id != null`）绝不迁入想法**，保持原样。自 Schema v5 起（并在 v8/v9 中沿用），已升级库重复启动时对「无日期无项目但带未删子任务」的历史待办启用保护（`preserveUndatedTasksWithSubs`），不再硬删迁入想法。
 2. **未归类闪念记事 → 想法**：`notes` 中 `list_id IS NULL AND deleted = 0` 的条目迁入 `ideas` 表，其关联的 `attachments` 自动改挂 `idea = new_idea_id`（语音速记与贴图无缝保留）。
 3. **重复规则 `series` → 习惯**：
    - 将在册 `series(deleted = 0)` 自动转换为对应频率的 `habits`（每天→`DAILY`；每周→按 `start` 所在星期转为 `WEEKLY_DAYS`；每月→转为习惯或保留说明，默认提醒时间取 `start` 的本地时分）；
    - 清理 `tasks` 中尚未发生且未完成的预展开实例（`series IS NOT NULL AND done = 0`），**保留所有已完成的历史实例（`done = 1`）**并将其实例的 `series/slot` 置空转为普通历史已完成记录，历史成就绝不丢失。
 4. **桌面端驱动版本号统一**：修复 `JdbcSqliteDriver` 此前未写入 `PRAGMA user_version` 的历史遗留，升级后双端统一通过 `user_version` 管理迁移幂等。
-5. **v8/v9 迁移与读时兼容**：`openAndMigrate` 幂等处理 `user_version = 0`（区分新建库与历史未打版本号桌面库）、`1..7 -> 8`，拒绝 `user_version > 8`；每次打开归一 `tasks.end = 0` 为 `NULL` 并修复 `done <-> exec_status` 不一致行；12 张同步事实表缺失 UUID 自动回填。启动**不再执行**破坏性 `cleanupLegacyProjects`，旧版「有子任务即项目」的待办仅通过 `ProjectActions.previewLegacyTasksToProjects` / `convertLegacyTasksToProjects` 手动预览转换。
+5. **v8/v9 迁移与读时兼容**：`openAndMigrate` 幂等处理 `user_version = 0`（区分新建库与历史未打版本号桌面库）、`1..8 -> 9`，拒绝 `user_version > 9`；升级旧库前先用 `VACUUM INTO` 生成一致性快照并校验，失败即阻止迁移；每次打开归一 `tasks.end = 0` 为 `NULL` 并修复 `done <-> exec_status` 不一致行；12 张同步事实表缺失 UUID 自动回填。启动**不再执行**破坏性 `cleanupLegacyProjects`，旧版「有子任务即项目」的待办仅通过 `ProjectActions.previewLegacyTasksToProjects` / `convertLegacyTasksToProjects` 手动预览转换。
 
 ---
 
@@ -121,11 +121,11 @@
 
 ## 五、离线备份与自托管账号同步架构
 
-### 5.1 离线备份（Backup v17 与兼容）
+### 5.1 离线备份（Backup v19 与兼容）
 
-- ZIP 结构保持 `data.json + media/`（`app = "yiqi"`, `format = 1`, **`Backup.SCHEMA = 17`**）：v15 新增 `projects` 与 `tasks.project_id/sort`，v16 为 `subs` 补齐 `parent_id/priority`（多级子任务与优先级），v17 新增 `projects.default_view`、`tasks.exec_status/follow_up_date`、`project_notes` 与 `project_templates`。
+- ZIP 结构保持 `data.json + media/`（`app = "yiqi"`, `format = 1`, **`Backup.SCHEMA = 19`**，含 `db_schema = 9` 与可选 `protection` 保护 UUID）：v15 新增 `projects` 与 `tasks.project_id/sort`，v16 为 `subs` 补齐 `parent_id/priority`（多级子任务与优先级），v17 新增 `projects.default_view`、`tasks.exec_status/follow_up_date`、`project_notes` 与 `project_templates`，v18/v19 增加旧版误删/解绑保护与内部元数据。
 - `Backup.TABLES` 覆盖 `lists`、`ideas`、`habits`、`habit_logs`、`series`、`projects`、`tasks`、`reminders`、`subs`、`tags`、`notes`、`attachments`、`project_notes`、`project_templates`；导出时包含全部未永久物理清除的媒体文件。
-- **向下兼容承诺**：`Backup.importFrom` 支持导入旧版 `schema = 13`–`16` 的 ZIP/JSON 备份——缺 `projects.default_view` / `tasks.exec_status` / `follow_up_date` / `project_notes` / `project_templates` 时安全落默认值，并强制修复 `done <-> exec_status` 一致性；`schema <= 13` 导入后自动运行 `DataMigrator.migrate` 完成四域数据归位，其余旧版本运行 `backfillUuidsInTx` 补齐 UUID 与缺失指纹。
+- **向下兼容承诺**：`Backup.importFrom` 支持导入旧版 `schema = 13`–`18` 的 ZIP/JSON 备份——缺 `projects.default_view` / `tasks.exec_status` / `follow_up_date` / `project_notes` / `project_templates` 时安全落默认值，并强制修复 `done <-> exec_status` 一致性；`schema <= 13` 导入后自动运行 `DataMigrator.migrate` 完成四域数据归位，其余旧版本运行 `backfillUuidsInTx` 补齐 UUID 与缺失指纹。
 - **整包加密**：手动导出可选口令（PBKDF2-HMAC-SHA256 + AES-256-GCM，覆盖 `data.json` 与全部媒体），导入自动识别加密包并提示密码；密码错误或篡改不破坏目标库；每日滚动自动备份保持明文并参与滚动清理（默认保留最近 7 份），回收站软删超过 30 天自动清理。
 
 ### 5.2 账号与认证体系（`:server` 模块）
@@ -245,5 +245,5 @@ Windows 桌面端围绕数据安全、多项目模型、自适应 UI、执行效
 
 - [Windows 端多项目管理指南](windows-project-management.md)：四域边界、项目生命周期、待规划隔离、五大视图、模板、项目-记事关联与删除/归档规则。
 - [Windows 端 UI 设计与交互规范（Phase 3–6）](windows-ui-guidelines.md)：窗口断点、拖拽布局、设计令牌、WCAG 色彩、快捷键、性能基线与已知限制。
-- [Windows 端数据迁移与跨端兼容性指南](windows-migration.md)：Schema v4/v6/v7/v11 → v8、`cleanupLegacyProjects` 移除、Backup v13–v17、协议 v2 混用保护与双端并发收敛。
+- [Windows 端数据迁移与跨端兼容性指南](windows-migration.md)：Schema v4/v6/v7/v8/v11 → v9、`cleanupLegacyProjects` 移除、Backup v13–v19、协议 v2 混用保护与双端并发收敛。
 - [Windows 桌面端 UI 与交互设计规范（历史基线）](desktop-ui-ux-polish.md)：v1.0 / v1.2 视觉与验收记录。
