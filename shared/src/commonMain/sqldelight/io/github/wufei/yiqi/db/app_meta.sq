@@ -1,0 +1,14 @@
+-- 内部元数据表（不参与同步；记录一次性迁移与旧版误删/解绑保护 UUID）
+CREATE TABLE app_meta (
+  key TEXT NOT NULL PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+selectMeta:
+SELECT value FROM app_meta WHERE key = ?;
+
+upsertMeta:
+INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?);
+
+deleteMeta:
+DELETE FROM app_meta WHERE key = ?;

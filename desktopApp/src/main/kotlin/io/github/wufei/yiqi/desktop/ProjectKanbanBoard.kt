@@ -308,10 +308,11 @@ fun ProjectKanbanBoard(
     ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val wide = maxWidth >= 820.dp
+            val compactBoard = ProjectBoardLayoutPolicy.hideFilterRow(maxHeight.value)
             Box(Modifier.fillMaxSize().onGloballyPositioned { boardOriginInRoot = it.positionInRoot() }) {
                 Column(Modifier.fillMaxSize()) {
-                    // 顶部优先级筛选胶囊
-                    Row(
+                    // 顶部优先级筛选胶囊（极低高度时隐藏，优先保证任务卡可见）
+                    if (!compactBoard) Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
                             .horizontalScroll(rememberScrollState()),

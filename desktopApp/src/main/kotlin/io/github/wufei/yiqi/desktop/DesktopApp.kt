@@ -291,6 +291,11 @@ object DesktopApp {
     /** 数据变更版本号：界面读它重组，任何线程 bump。 */
     val dataVersion = mutableStateOf(0L)
 
+    /** 启动状态：升级前备份失败或数据库迁移失败时阻止进入主界面，并提供重试。 */
+    val startupError = mutableStateOf<String?>(null)
+    val startupReady = mutableStateOf(false)
+    private var servicesStarted = false
+
     /** Phase 4：今日重点（最多 3 项，按本地自然日自动过期）。 */
     val todayFocusIds = mutableStateOf<List<Long>>(emptyList())
     @Volatile private var todayFocusDateIso: String =
@@ -508,9 +513,117 @@ object DesktopApp {
         return true
     }
 
+    /**
+     * 打开数据库前做升级前一致性备份：
+     * - 仅对已存在且版本低于当前 schema 的库执行；
+     * - `VACUUM INTO` 快照包含 WAL 中已提交数据，随后只读校验 quick_check、user_version 与行数；
+     * - 任何失败都抛错并阻止迁移，启动页显示原因与重试。
+     */
+    private fun writePreUpgradeDbCopyIfNeeded(dbFile: File) {
+        if (!dbFile.isFile || dbFile.length() <= 0L) return
+        val version = sqliteUserVersion(dbFile) ?: return
+        if (version >= SchemaMigrations.CURRENT_VERSION) return
+        writePreUpgradeDbCopyTo(dbFile, backupsDir, version)
+    }
+
+    internal fun writePreUpgradeDbCopyTo(
+        dbFile: File,
+        backupRoot: File,
+        sourceVersion: Long = sqliteUserVersion(dbFile) ?: 0L,
+        availableBytes: (File) -> Long = { it.usableSpace },
+    ) {
+        if (sourceVersion >= SchemaMigrations.CURRENT_VERSION) return
+        if (backupRoot.exists() && !backupRoot.isDirectory) {
+            throw java.io.IOException("备份路径不是目录：${backupRoot.absolutePath}")
+        }
+        if (!backupRoot.exists() && !backupRoot.mkdirs()) {
+            throw java.io.IOException("无法创建备份目录：${backupRoot.absolutePath}")
+        }
+        val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS"))
+        val targetDir = File(backupRoot, "pre-upgrade-v$sourceVersion-$stamp")
+        if (!targetDir.mkdirs()) {
+            throw java.io.IOException("无法创建升级前备份目录：${targetDir.absolutePath}")
+        }
+        val target = File(targetDir, "tasks.db")
+        try {
+            // VACUUM 可能压缩空闲页，使用实际已分配的非空闲页作为空间下限。
+            java.sql.DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}").use { conn ->
+                val required = conn.createStatement().use { st ->
+                    fun pragma(name: String) = st.executeQuery("PRAGMA $name").use { rs -> rs.next(); rs.getLong(1) }
+                    (pragma("page_count") - pragma("freelist_count")) * pragma("page_size")
+                }
+                if (availableBytes(targetDir) < required) {
+                    throw java.io.IOException("升级前备份空间不足，请释放磁盘空间后重试")
+                }
+                val escaped = target.absolutePath.replace("'", "''")
+                conn.createStatement().use { st -> st.execute("VACUUM INTO '$escaped'") }
+            }
+            if (!target.isFile || target.length() <= 0L) {
+                throw java.io.IOException("备份文件未生成或为空：${target.absolutePath}")
+            }
+            val readOnlyUrl = "jdbc:sqlite:" + target.absoluteFile.toURI().toASCIIString() + "?mode=ro"
+            java.sql.DriverManager.getConnection(readOnlyUrl).use { conn ->
+                val check = conn.createStatement().use { st ->
+                    st.executeQuery("PRAGMA quick_check").use { rs ->
+                        val lines = ArrayList<String>()
+                        while (rs.next()) lines += rs.getString(1) ?: ""
+                        lines
+                    }
+                }
+                if (check.isEmpty() || check.any { it.lowercase() != "ok" }) {
+                    throw java.io.IOException("备份完整性校验失败：${check.joinToString(";")}")
+                }
+                val backedUpVersion = conn.createStatement().use { st ->
+                    st.executeQuery("PRAGMA user_version").use { rs -> if (rs.next()) rs.getLong(1) else -1L }
+                }
+                if (backedUpVersion != sourceVersion) {
+                    throw java.io.IOException("备份版本不一致：source=$sourceVersion backup=$backedUpVersion")
+                }
+            }
+            val sourceCount = sqliteTableCount(dbFile, "tasks")
+            val backupCount = sqliteTableCount(target, "tasks")
+            if (sourceCount != null && backupCount != null && sourceCount != backupCount) {
+                throw java.io.IOException("备份行数不一致：source=$sourceCount backup=$backupCount")
+            }
+        } catch (t: Throwable) {
+            runCatching { target.delete() }
+            runCatching { targetDir.deleteRecursively() }
+            if (t is java.io.IOException && t.message?.startsWith("升级前") == true) throw t
+            throw java.io.IOException("升级前备份失败：${t.message ?: t.javaClass.simpleName}", t)
+        }
+    }
+
+    private fun sqliteUserVersion(file: File): Long? = runCatching {
+        java.sql.DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}").use { conn ->
+            conn.createStatement().use { st ->
+                st.executeQuery("PRAGMA user_version").use { rs -> if (rs.next()) rs.getLong(1) else null }
+            }
+        }
+    }.getOrNull()
+
+    private fun sqliteTableCount(file: File, table: String): Long? = runCatching {
+        java.sql.DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}").use { conn ->
+            conn.createStatement().use { st ->
+                st.executeQuery("SELECT COUNT(*) FROM $table").use { rs -> if (rs.next()) rs.getLong(1) else null }
+            }
+        }
+    }.getOrNull()
+
+    fun retryStartup() {
+        if (::db.isInitialized) runCatching { db.driver.close() }
+        init()
+    }
+
     fun init() {
+        startupError.value = null
         runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
         val dbFile = File(dataDir, "tasks.db")
+        try {
+            writePreUpgradeDbCopyIfNeeded(dbFile)
+        } catch (t: Throwable) {
+            startupError.value = t.message ?: "升级前备份失败"
+            return
+        }
         // 与服务端 Database.kt 保持一致：WAL + busy_timeout + synchronous=NORMAL，
         // 避免 UI / 提醒巡检 / 同步 / 备份 4 线程并发读写同一 tasks.db 时抛 SQLITE_BUSY。
         val connProps = Properties().apply {
@@ -520,7 +633,13 @@ object DesktopApp {
         }
         val driver = JdbcSqliteDriver("jdbc:sqlite:" + dbFile.absolutePath, connProps)
         val initNow = System.currentTimeMillis()
-        db = SchemaMigrations.openAndMigrate(driver, initNow, runDataMigration = true)
+        try {
+            db = SchemaMigrations.openAndMigrate(driver, initNow, runDataMigration = true)
+        } catch (t: Throwable) {
+            runCatching { driver.close() }
+            startupError.value = "数据库升级失败：${t.message ?: t.javaClass.simpleName}"
+            return
+        }
         ensureUnfiledList()
         prefsFile().takeIf { it.exists() }?.inputStream()?.use { prefs.load(it) }
         val initDateIso = currentDateIso(initNow)
@@ -543,10 +662,14 @@ object DesktopApp {
         lastRolloverDay = TaskTime.localDateOf(System.currentTimeMillis(), TimeZone.currentSystemDefault())
         lastTickMs = System.currentTimeMillis()
         runCatching { runTrashAutoPurgeIfEnabled() }
-        startTray()
-        startHotkey(prefHotkeySpec())
-        DesktopPetController.init()
-        scheduler.scheduleAtFixedRate({ runCatching { periodicTick() } }, 10, 15, TimeUnit.SECONDS)
+        if (!servicesStarted) {
+            servicesStarted = true
+            startTray()
+            startHotkey(prefHotkeySpec())
+            DesktopPetController.init()
+            scheduler.scheduleAtFixedRate({ runCatching { periodicTick() } }, 10, 15, TimeUnit.SECONDS)
+        }
+        startupReady.value = true
     }
 
     fun ensureUnfiledList() {

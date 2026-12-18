@@ -1090,7 +1090,7 @@ class Tier1HappyPathE2ETest {
             }
 
             useFileDb(dir, label) { db ->
-                assertEquals(8L, SchemaMigrations.readUserVersion(db.driver))
+                assertEquals(9L, SchemaMigrations.readUserVersion(db.driver))
                 assertTrue(SchemaMigrations.tableExists(db.driver, "ideas"))
                 assertTrue(SchemaMigrations.tableExists(db.driver, "habits"))
                 assertTrue(SchemaMigrations.tableExists(db.driver, "habit_logs"))

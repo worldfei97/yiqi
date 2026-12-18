@@ -15,12 +15,14 @@
 
 - **双端强提醒**：Android 系统闹钟级锁屏全屏提醒、可调响铃/仅震动与后台守护；Windows 单实例托盘常驻、置顶强提醒窗、休眠唤醒补发与开机自启。
 - **柔和纸感界面与 2.5D 桌宠**：8 档强调色、跟随系统深浅色、「小栖」矢量角色互动，以及动态/静态双动效与原生粒子消散；Windows 桌面端采用暖调纸感分层、WCAG 2.1 自动对比度色彩系统（强调色与四域糖果色安全文本/容器/边框）、`840 × 580` 起四档自适应三栏、可拖拽侧栏/详情抽屉与双密度待办列表；内置 6 位 2.5D 高清手办桌宠（DeepSeek / Claude / GPT / Gemini / Qwen / 豆包），支持自定义间隔/每日定时提醒、番茄专注钟、任务栏漫步、拖到窗口上沿就坐并跟随/被遮挡、全屏自动隐身、透明区点击穿透、全局视线跟随与拖拽甩动惯性；可导入 VRM 模型切换 3D 角色（骨骼姿态、弹簧骨、眨眼表情、轮廓描边），以及待办/习惯气泡双向联动。
-- **离线逃生通道**：本地 SQLite 永远是一等数据源（Schema v8，12 张同步事实表）；ZIP 整库备份（`data.json + media/`，`Backup.SCHEMA = 17`，含项目、多级子任务、状态看板、关联记事与模板）双端互通，向下兼容旧版 `schema = 13`–`16` 备份，可选口令整包加密（PBKDF2-HMAC-SHA256 + AES-256-GCM，含媒体文件），另有每日滚动自动备份与回收站 30 天自动清理。
+- **离线逃生通道**：本地 SQLite 永远是一等数据源（Schema v9，12 张同步事实表 + app_meta）；ZIP 整库备份（`data.json + media/`，`Backup.SCHEMA = 19`，含项目、多级子任务、状态看板、关联记事与模板）双端互通，向下兼容旧版 `schema = 13`–`16` 备份，可选口令整包加密（PBKDF2-HMAC-SHA256 + AES-256-GCM，含媒体文件），另有每日滚动自动备份与回收站 30 天自动清理。
 - **自托管账号同步**：仓库内 `server` 模块提供邮箱密码注册登录、设备管理与 `server_seq` 单调游标增量同步（LWW 冲突裁决，12 张同步事实表全量覆盖，乱序到达自动挂起重放），媒体按 SHA-256 内容寻址秒传去重；首次同步前自动生成 `pre-sync-*.zip` 本地兜底备份，退出登录保留本地数据。同步协议为 **v2**（`protocol_version = 2`）：服务端对 `protocol_version < 2` 的旧版 Windows 客户端拒绝传播项目删除墓碑与任务解绑，同时放行其普通任务编辑，避免混用客户端时污染其他端项目数据。
+
+恢复旧版 Windows 备份时，如果同步结果提示“旧版记录待确认”，请让仍有完整项目的设备同步一次，再在恢复设备上同步。可疑的项目删除、自动解绑的任务及其步骤和提醒会先保留在本机。没有其他设备时，可核对旧任务后手动指定项目。详情见[旧库升级和备份恢复](docs/windows-migration.md)。
 
 ## 技术栈与模块结构
 
-- `shared`：跨端业务核心（QuickAdd、HabitMath、TaskGrouper、TaskTime/TaskReschedule、TaskActions、Reminds、IdeaActions、ProjectMath/ProjectActions/ProjectTemplates、SQLDelight Schema v8 与迁移、Backup v17、SyncEngine）及 JVM 单元/集成测试。
+- `shared`：跨端业务核心（QuickAdd、HabitMath、TaskGrouper、TaskTime/TaskReschedule、TaskActions、Reminds、IdeaActions、ProjectMath/ProjectActions/ProjectTemplates、SQLDelight Schema v9 与迁移、Backup v19、SyncEngine）及 JVM 单元/集成测试。
 - `androidApp`：Android 客户端（Jetpack Compose + Material 3，`minSdk = 26`，`targetSdk = 35`）。
 - `desktopApp`：Windows 桌面客户端（Compose for Desktop、托盘常驻、全局热键、原生录音/波形回放、2.5D 桌面桌宠与自定义提醒、MSI 打包）。
 - `server`：`yiqi-sync` 轻量自托管服务端（Kotlin JVM 17 + `jdk.httpserver` + SQLite WAL），含 `Dockerfile` 与 `docker-compose.yml`。
@@ -38,7 +40,7 @@
 - **离线构建（可选）**：本地依赖缓存完备时可附加 `--offline`
 
 ```powershell
-# 共享核心 + 同步引擎集成测试（含 Schema v8 / 1.sqm–7.sqm 迁移、HabitMath、ProjectMath/ProjectActions/ProjectTemplates、Backup v17、SyncEngine × :server）
+# 共享核心 + 同步引擎集成测试（含 Schema v9 / 1.sqm–8.sqm 迁移、HabitMath、ProjectMath/ProjectActions/ProjectTemplates、Backup v19、SyncEngine × :server）
 .\gradlew.bat :shared:jvmTest
 
 # 服务端单元与 HTTP 集成测试
@@ -50,7 +52,7 @@
 # 双端分层验收（可用 -Mode shared|server|artifacts 分项执行，离线环境可附加 -Offline）
 powershell -ExecutionPolicy Bypass -File e2e\run-e2e.ps1 -Mode all
 
-# Android 调试包 / 正式包（配置 keystore.properties 后自动签名产出 yiqi-1.2.apk）
+# Android 调试包 / 正式包（配置 keystore.properties 后自动签名产出 yiqi-1.4.apk）
 .\gradlew.bat :androidApp:assembleDebug
 .\gradlew.bat :androidApp:assembleRelease
 

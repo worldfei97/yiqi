@@ -78,6 +78,7 @@ import androidx.compose.ui.unit.sp
 import com.sun.jna.platform.win32.WinUser
 import io.github.wufei.yiqi.AppInfo
 import io.github.wufei.yiqi.backup.Backup
+import io.github.wufei.yiqi.core.ProjectActions
 import io.github.wufei.yiqi.db.SchemaMigrations
 import io.github.wufei.yiqi.notes.IdeaActions
 import io.github.wufei.yiqi.notes.Markdown
@@ -996,7 +997,7 @@ fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
                                 val dKey = "trash-t-${t._id}"
                                 TrashRow(dKey, t.title.ifBlank { "（无标题）" }, "删除于 ${dateHead(t.deleted)} ${timeOf(t.deleted)}",
                                     onRestore = {
-                                        db.yiqi.tasksQueries.restoreTask(System.currentTimeMillis(), t._id)
+                                        ProjectActions.restoreMainTask(db, t._id, System.currentTimeMillis())
                                         DesktopApp.bump()
                                     },
                                     onPurge = {

@@ -1,6 +1,7 @@
 ﻿package io.github.wufei.yiqi.core
 
 import io.github.wufei.yiqi.db.Db
+import io.github.wufei.yiqi.db.LegacyDataGuard
 import io.github.wufei.yiqi.db.Notes
 import io.github.wufei.yiqi.db.Projects
 import io.github.wufei.yiqi.db.Tasks
@@ -848,6 +849,10 @@ object ProjectActions {
         db.yiqi.transaction {
             val project = db.yiqi.projectsQueries.selectProjectById(projectId).executeAsOneOrNull()
                 ?: return@transaction
+            val affected = db.yiqi.tasksQueries.selectTasksByProject(projectId).executeAsList()
+            // 用户显式删除：解除旧版误删/解绑保护，真实删除意图必须能正常同步
+            LegacyDataGuard.clearProjectProtection(db, project.uuid)
+            affected.forEach { LegacyDataGuard.clearTaskProtection(db, it.uuid) }
             if (deleteTasks) {
                 db.yiqi.projectsQueries.softDeleteProject(nowMillis, nowMillis, projectId)
                 db.yiqi.tasksQueries.softDeleteProjectTasks(nowMillis, nowMillis, projectId)
@@ -872,6 +877,7 @@ object ProjectActions {
             val project = db.yiqi.projectsQueries.selectProjectById(projectId).executeAsOneOrNull()
                 ?: return@transaction
             if (project.deleted == 0L) return@transaction
+            LegacyDataGuard.clearProjectProtection(db, project.uuid)
             db.yiqi.projectsQueries.restoreProject(nowMillis, projectId)
             db.yiqi.project_notesQueries.restoreForProjectByTimestamp(nowMillis, projectId, project.deleted)
             if (restoreDeletedTasks) {
@@ -1071,6 +1077,8 @@ object ProjectActions {
     /** 把普通待办挂入项目（保留 due；编辑器「所属项目」选择路径）。 */
     fun assignTaskToProject(db: Db, taskId: Long, projectId: Long?, nowMillis: Long) {
         db.yiqi.transaction {
+            // 用户显式移动/解绑：解除旧版解绑保护
+            LegacyDataGuard.clearTaskProtection(db, db.yiqi.tasksQueries.selectTaskById(taskId).executeAsOneOrNull()?.uuid)
             if (projectId == null) {
                 db.yiqi.tasksQueries.setTaskProject(null, nowMillis, taskId)
             } else {
@@ -1081,11 +1089,20 @@ object ProjectActions {
         }
     }
 
-    /** 软删主任务（进回收站，连带提醒软删保留墓碑）。 */
+    /** 软删主任务（进回收站，连带提醒软删保留墓碑）；用户显式删除同时解除旧版保护。 */
     fun softDeleteMainTask(db: Db, taskId: Long, nowMillis: Long) {
         db.yiqi.transaction {
+            LegacyDataGuard.clearTaskProtection(db, db.yiqi.tasksQueries.selectTaskById(taskId).executeAsOneOrNull()?.uuid)
             db.yiqi.tasksQueries.softDeleteTask(nowMillis, nowMillis, taskId)
             db.yiqi.remindersQueries.softDeleteForTask(nowMillis, nowMillis, taskId)
+        }
+    }
+
+    /** 从回收站恢复主任务：显式恢复视为用户意图，解除旧版保护并推进真实版本。 */
+    fun restoreMainTask(db: Db, taskId: Long, nowMillis: Long) {
+        db.yiqi.transaction {
+            LegacyDataGuard.clearTaskProtection(db, db.yiqi.tasksQueries.selectTaskById(taskId).executeAsOneOrNull()?.uuid)
+            db.yiqi.tasksQueries.restoreTask(nowMillis, taskId)
         }
     }
 

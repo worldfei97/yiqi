@@ -107,8 +107,8 @@ class Phase5ProjectCapabilitiesTest {
                 )
 
                 val db = SchemaMigrations.openAndMigrate(driver, now)
-                assertEquals(8L, SchemaMigrations.readUserVersion(driver), mode)
-                assertEquals(8L, YiqiDatabase.Schema.version)
+                assertEquals(9L, SchemaMigrations.readUserVersion(driver), mode)
+                assertEquals(9L, YiqiDatabase.Schema.version)
                 assertTrue("default_view" in SchemaMigrations.tableColumns(driver, "projects"))
                 assertTrue("exec_status" in SchemaMigrations.tableColumns(driver, "tasks"))
                 assertTrue("follow_up_date" in SchemaMigrations.tableColumns(driver, "tasks"))
@@ -122,7 +122,7 @@ class Phase5ProjectCapabilitiesTest {
                 assertEquals(ProjectMath.ProjectView.LIST, project.default_view)
 
                 assertNotNull(SchemaMigrations.openAndMigrate(driver, now + 1000))
-                assertEquals(8L, SchemaMigrations.readUserVersion(driver))
+                assertEquals(9L, SchemaMigrations.readUserVersion(driver))
             } finally {
                 driver.close()
             }
@@ -158,7 +158,7 @@ class Phase5ProjectCapabilitiesTest {
             )
 
             val db = SchemaMigrations.openAndMigrate(driver, now)
-            assertEquals(8L, SchemaMigrations.readUserVersion(driver))
+            assertEquals(9L, SchemaMigrations.readUserVersion(driver))
             val oldTask = db.yiqi.tasksQueries.selectAllTasks().executeAsList().single()
             assertEquals("旧已完成任务", oldTask.title)
             assertEquals(3L, oldTask.exec_status)
@@ -997,7 +997,7 @@ class Phase5ProjectCapabilitiesTest {
 
     @Test
     fun `Backup v17 全量往返保留新字段关联与模板`() {
-        assertEquals(17L, Backup.SCHEMA)
+        assertEquals(19L, Backup.SCHEMA)
         assertTrue("project_notes" in Backup.TABLES && "project_templates" in Backup.TABLES)
         val db = memDb()
         try {
@@ -1033,7 +1033,7 @@ class Phase5ProjectCapabilitiesTest {
             val bytes = out.toByteArray()
             val jsonText = readDataJsonFromZip(bytes)
             val root = Json.parseToJsonElement(jsonText).jsonObject
-            assertEquals(17L, root["schema"]!!.jsonPrimitive.longOrNull!!)
+            assertEquals(19L, root["schema"]!!.jsonPrimitive.longOrNull!!)
             val tables = root["tables"]!!.jsonObject
             val exportedProject = tables["projects"]!!.jsonArray.single().jsonObject
             assertEquals("kanban", exportedProject["default_view"]!!.jsonPrimitive.content)

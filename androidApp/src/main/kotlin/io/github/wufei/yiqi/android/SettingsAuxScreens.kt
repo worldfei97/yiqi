@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.wufei.yiqi.backup.AutoBackup
 import io.github.wufei.yiqi.backup.Backup
+import io.github.wufei.yiqi.core.ProjectActions
 import io.github.wufei.yiqi.db.Habits
 import io.github.wufei.yiqi.db.Ideas
 import io.github.wufei.yiqi.db.Notes
@@ -513,7 +514,7 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                                 title = t.title,
                                 deletedText = "删除于 " + Ui.dateHead(t.deleted),
                                 onRestore = {
-                                    app.db.yiqi.tasksQueries.restoreTask(System.currentTimeMillis(), t._id)
+                                    ProjectActions.restoreMainTask(app.db, t._id, System.currentTimeMillis())
                                     Reminders.rescheduleAll(app)
                                     onBump()
                                 },

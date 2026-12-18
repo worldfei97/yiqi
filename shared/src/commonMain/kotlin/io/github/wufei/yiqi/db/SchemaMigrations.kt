@@ -12,7 +12,8 @@ import app.cash.sqldelight.db.SqlDriver
  */
 object SchemaMigrations {
 
-    const val CURRENT_VERSION: Long = 8L
+    /** 客户端数据库版本：v9 新增内部元数据表 `app_meta`（一次性迁移标记与旧版误删保护）。 */
+    const val CURRENT_VERSION: Long = 9L
     const val UNFILED_LIST_UUID = "7c3a1d9e-4b2f-4c6a-8d5e-1f0a2b3c4d5e"
 
     internal val SYNCED_TABLES = listOf(
@@ -115,6 +116,14 @@ object SchemaMigrations {
                     YiqiDatabase.Schema.migrate(driver, 6L, 7L).value
                 }
                 ensureV8Schema(driver)
+                ensureAppMeta(driver)
+                writeUserVersion(driver, CURRENT_VERSION)
+            }
+            userVersion == 8L -> {
+                // v8 有两种历史结构：正式 1.2 的 v8 与开发版的同号 v8（含 pending 等差异）。
+                // 逐列/逐表探测补齐 v8 缺失结构与 app_meta，再落到 v9；绝不重复 ALTER。
+                ensureV8Schema(driver)
+                ensureAppMeta(driver)
                 writeUserVersion(driver, CURRENT_VERSION)
             }
             userVersion in 1L until CURRENT_VERSION -> {
@@ -129,6 +138,16 @@ object SchemaMigrations {
             normalizeTaskEnds(driver)
             normalizeTaskExecStatuses(driver)
         }
+        // 仅对旧版本升级/历史库运行一次性旧版清理取证（普通打开 v9 不重复识别，避免误伤合法删除）
+        if (userVersion < CURRENT_VERSION && tableExists(driver, "projects")) {
+            LegacyDataGuard.detectAndProtect(db, nowMillis)
+            // 历史开发版同号 v8 带 pending 列：这些任务属于旧版待规划保护，先登记保护避免被迁移吞掉
+            if ("pending" in tableColumns(driver, "tasks")) {
+                LegacyDataGuard.protectLegacyPendingTasks(db)
+            }
+        } else if (userVersion == CURRENT_VERSION) {
+            LegacyDataGuard.rememberCleanupBases(db)
+        }
         if (runDataMigration) {
             // 旧版 v0.2/v4 首次升级仍按既有契约把无日期清单迁入想法；
             // 已升级到 v5+/v7/v8（含已有 projects 表的历史桌面库）的重复启动必须保护带未删子任务的任务，防止二次启动硬删。
@@ -138,6 +157,17 @@ object SchemaMigrations {
             backfillUuids(db, nowMillis)
         }
         return db
+    }
+
+    private fun ensureAppMeta(driver: SqlDriver) {
+        if (!tableExists(driver, "app_meta")) {
+            driver.execute(
+                null,
+                "CREATE TABLE IF NOT EXISTS app_meta (key TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL)",
+                0,
+                null,
+            )
+        }
     }
 
     /**

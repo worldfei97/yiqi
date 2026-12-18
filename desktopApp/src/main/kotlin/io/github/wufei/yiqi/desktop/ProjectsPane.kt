@@ -516,6 +516,7 @@ fun ProjectsPane(
                     .fillMaxSize().padding(horizontal = 24.dp, vertical = 18.dp),
             ) {
                 val compactDetail = maxWidth < 760.dp
+                val detailLayout = ProjectDetailLayoutPolicy.forHeight(maxHeight.value)
                 Column(Modifier.fillMaxSize()) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         TextButton(onClick = { onSelectProject(null); onFocusTaskChange(null) }) {
@@ -603,6 +604,7 @@ fun ProjectsPane(
                                     Spacer(Modifier.weight(1f))
                                 }
                             }
+                            if (detailLayout.showProgressBars) {
                             Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxWidth()) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -643,7 +645,17 @@ fun ProjectsPane(
                                     Text("待规划 ${summary.unscheduledCount} · 已排期 ${summary.scheduledCount}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1)
                                 }
                             }
-                            summary.nextTask?.let { next ->
+                            } else {
+                                // 低高度：压缩为单行摘要，把可用高度留给看板/任务列表
+                                Text(
+                                    "主任务 $progressText · 已完成 ${summary.doneTasks} · 未完成 ${summary.openTasks} · 待规划 ${summary.unscheduledCount} · 已排期 ${summary.scheduledCount}",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (detailLayout.showNextTask) summary.nextTask?.let { next ->
                                 val nt = next.task
                                 val nextBadge = formatTaskTimeBadge(
                                     TaskTime.classify(nt.done != 0L, nt.due, nt.end, desktopZone, nowMs),
@@ -826,7 +838,7 @@ fun ProjectsPane(
                                 } else {
                                     Column(
                                         verticalArrangement = Arrangement.spacedBy(4.dp),
-                                        modifier = Modifier.fillMaxWidth().heightIn(max = 132.dp).padding(start = 16.dp, top = 2.dp, bottom = 4.dp).verticalScroll(rememberScrollState()),
+                                        modifier = Modifier.fillMaxWidth().heightIn(max = detailLayout.linkedNotesExpandedMaxHeightDp.dp).padding(start = 16.dp, top = 2.dp, bottom = 4.dp).verticalScroll(rememberScrollState()),
                                     ) {
                                         linkedNotes.forEach { note ->
                                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {

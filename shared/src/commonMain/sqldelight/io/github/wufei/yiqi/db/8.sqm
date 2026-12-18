@@ -1,0 +1,5 @@
+-- v8 -> v9：内部元数据表（一次性迁移标记与旧版误删/解绑保护 UUID）
+CREATE TABLE IF NOT EXISTS app_meta (
+  key TEXT NOT NULL PRIMARY KEY,
+  value TEXT NOT NULL
+);

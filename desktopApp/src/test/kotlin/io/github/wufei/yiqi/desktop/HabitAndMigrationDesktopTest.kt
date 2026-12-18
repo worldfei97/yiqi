@@ -198,7 +198,7 @@ class HabitAndMigrationDesktopTest {
             seedV4Data(driver)
 
             val db = SchemaMigrations.openAndMigrate(driver, now, runDataMigration = true)
-            assertEquals(8L, SchemaMigrations.readUserVersion(driver))
+            assertEquals(9L, SchemaMigrations.readUserVersion(driver))
             assertTrue(SchemaMigrations.tableExists(driver, "ideas"))
             assertTrue(SchemaMigrations.tableExists(driver, "habits"))
             assertTrue(SchemaMigrations.tableExists(driver, "habit_logs"))

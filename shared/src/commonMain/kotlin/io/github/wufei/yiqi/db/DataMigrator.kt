@@ -138,10 +138,12 @@ object DataMigrator {
             } else {
                 emptySet()
             }
+            val protectedTaskUuids = LegacyDataGuard.protectedTaskUuids(db)
             val undatedActiveTasks = db.yiqi.tasksQueries.selectAllTasks().executeAsList()
                 .filter {
                     it.due == null && it.done == 0L && it.deleted == 0L && it.series == null &&
-                        it.project_id == null && it._id !in taskIdsWithActiveSubs
+                        it.project_id == null && it._id !in taskIdsWithActiveSubs &&
+                        it.uuid !in protectedTaskUuids
                 }
             for (t in undatedActiveTasks) {
                 val activeSubs = db.yiqi.subsQueries.selectForTask(t._id).executeAsList()

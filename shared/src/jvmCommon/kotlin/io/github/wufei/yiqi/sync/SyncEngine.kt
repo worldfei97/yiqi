@@ -6,6 +6,7 @@ import app.cash.sqldelight.db.SqlPreparedStatement
 import io.github.wufei.yiqi.backup.Backup
 import io.github.wufei.yiqi.core.ProjectMath
 import io.github.wufei.yiqi.db.Db
+import io.github.wufei.yiqi.db.LegacyDataGuard
 import io.github.wufei.yiqi.db.SchemaMigrations
 import io.github.wufei.yiqi.notes.NoteUtils
 import kotlinx.serialization.json.Json
@@ -231,6 +232,9 @@ class SyncEngine(
 
     private fun syncNowInternal(preSyncBackupDir: File?, includeMedia: Boolean): SyncResult {
         val current = ensureFreshToken()
+        // 每轮同步前重新确认服务端能力（不按 URL 缓存）：旧服务端缺少 /meta 或协议不足时
+        // 立即停止数据交换，保留离线使用；同地址后期降级也能被同一实例发现。
+        ensureServerProtocol(current.serverUrl)
         val now = clock()
         SchemaMigrations.backfillUuids(db, now)
         refreshAttachmentHashes(now)
@@ -244,11 +248,13 @@ class SyncEngine(
         var pulled = 0
         var rejectedApplied = 0
         var overwrittenLocal = 0
-        val pendingDeferred = state.deferred
+        // 导入旧库不会更换账号。原游标之前的健康项目和任务也必须重新拉取一次。
+        val replay = LegacyDataGuard.needsReplay(db)
+        val pendingDeferred = if (replay) emptyList() else state.deferred
 
         // Step 1 · Pull：按 server_seq 翻页拉全，再与上次挂起变更合并后统一落库（父表优先）
         // 游标 since 仅在本地推进；只有整轮 Pull 翻页并落库成功后才提交到 state.lastPulledSeq，避免翻页中途失败丢页。
-        var since = state.lastPulledSeq
+        var since = if (replay) 0L else state.lastPulledSeq
         val collected = ArrayList<SyncChange>()
         while (true) {
             val obj = ensureOk(
@@ -298,14 +304,51 @@ class SyncEngine(
                 mergedIncoming[key] = ch
             }
         }
+        guardProjects = LegacyDataGuard.protectedProjectUuids(db)
+        guardTasks = LegacyDataGuard.protectedTaskUuids(db)
+        val resolvingLegacy = mergedIncoming.values.any {
+            (it.table == "projects" && it.uuid in guardProjects && it.deleted == 0L) ||
+                (it.table == "tasks" && it.uuid in guardTasks)
+        }
+        // 清理与用户删除无法完全区分。替换任何一方之前保留可恢复的本地版本，失败时不推进游标。
+        if (resolvingLegacy && preSyncBackup == null) {
+            preSyncBackup = createPreSyncBackup(preSyncBackupDir ?: stateDir, now)
+        }
         val applied = applyAll(mergedIncoming.values.toList(), appliedKeys)
         pulled = applied.count
         overwrittenLocal += applied.overwrittenLocal
         state = state.copy(lastPulledSeq = since, deferred = applied.deferred)
         saveStateFile(state)
+        if (replay) LegacyDataGuard.finishReplay(db)
 
         // Step 2 · Push：按「每行已同步修订号」增量推送，避免整库回推与时钟漂移影响
+        // 旧版误删/解绑保护按稳定 UUID 生效：受保护项目不推送墓碑；受保护任务带 project_keep。
+        val protectedProjects = LegacyDataGuard.protectedProjectUuids(db)
+        val protectedTasks = LegacyDataGuard.protectedTaskUuids(db)
+        // 受损端可能先登录空账号。此时不能先把清理时间写到服务端，否则健康端首次拉取就会丢数据。
+        val awaitingOriginal = protectedTasks.filterTo(HashSet()) { LegacyDataGuard.cleanupBase(db, it) != null }
         val localChanges = collectLocalChanges()
+            .filterNot {
+                when (it.table) {
+                    "projects" -> it.uuid in protectedProjects
+                    "tasks" -> it.uuid in awaitingOriginal
+                    "subs", "reminders" -> it.data.text("task_uuid") in awaitingOriginal
+                    "project_notes" -> it.data.text("project_uuid") in protectedProjects
+                    else -> false
+                }
+            }
+            .map { change ->
+                if (change.table == "tasks" && change.uuid in protectedTasks) {
+                    change.copy(
+                        data = buildJsonObject {
+                            change.data.forEach { (k, v) -> put(k, v) }
+                            put("project_keep", true)
+                        },
+                    )
+                } else {
+                    change
+                }
+            }
             .filter { it.updatedAt > (state.pushed["${it.table}:${it.uuid}"] ?: Long.MIN_VALUE) && "${it.table}:${it.uuid}" !in appliedKeys }
         var pushed = 0
         var rejected = 0
@@ -374,6 +417,10 @@ class SyncEngine(
         val mediaFailed = failedMediaUploads > 0 || failedMediaDownloads > 0
         val summary = buildString {
             append("拉取 $pulled · 推送 $pushed · 媒体 ↑$uploaded ↓$downloaded")
+            if (resolvingLegacy) append(" · 已核对旧版记录，原数据保存在同步前备份")
+            if (awaitingOriginal.isNotEmpty() || protectedProjects.isNotEmpty()) {
+                append(" · 旧版记录待确认（项目 ${protectedProjects.size}、待办 ${awaitingOriginal.size}），请同步其他设备或手动确认项目归属")
+            }
             if (mediaFailed) {
                 append(" · 失败 ↑$failedMediaUploads ↓$failedMediaDownloads")
             }
@@ -602,7 +649,9 @@ class SyncEngine(
     }
 
     private fun applyProjects(c: SyncChange): ApplyOutcome {
-        if (!shouldApply("projects", c)) return ApplyOutcome.STALE
+        // 旧版误删保护：远端项目仍存活时强制恢复本地（即使本地软删时间戳更新）
+        val restoreProtected = c.uuid in guardProjects && c.deleted == 0L
+        if (!restoreProtected && !shouldApply("projects", c)) return ApplyOutcome.STALE
         val d = c.data
         val defaultView = ProjectMath.ProjectView.normalize(d.textOrNull("default_view"))
         val existing = idOf("projects", c.uuid)
@@ -632,11 +681,39 @@ class SyncEngine(
                 bindLong(10, c.deleted); bindLong(11, c.updatedAt); bindLong(12, existing)
             }
         }
+        if (restoreProtected) {
+            LegacyDataGuard.clearProjectProtection(db, c.uuid)
+            guardProjects = guardProjects - c.uuid
+        }
         return ApplyOutcome.APPLIED
     }
 
-    private fun applyTasks(c: SyncChange): ApplyOutcome {
-        if (!shouldApply("tasks", c)) return ApplyOutcome.STALE
+    // 把恢复后的实际更改叠加到远端原件。没有变化的清理字段绝不参与时间戳仲裁。
+    private fun mergeCleanup(remote: SyncChange, base: JsonObject, id: Long): SyncChange {
+        val task = db.yiqi.tasksQueries.selectTaskById(id).executeAsOne()
+        if (task.updated_at <= remote.updatedAt) return remote
+        val listUuid = task.list_id?.let { key ->
+            db.yiqi.listsQueries.selectAllLists().executeAsList().firstOrNull { it._id == key }?.uuid
+        }
+        val local = LegacyDataGuard.taskFields(task, listUuid)
+        val edits = local.keys.filterTo(mutableSetOf()) { it in base && local[it] != base[it] }
+        if (edits.isEmpty()) return remote
+        // 日期区间和完成状态各自保持一致。仅改优先级不会复活远端已删除的任务。
+        val status = setOf("done", "completed", "exec_status", "follow_up_date")
+        if (edits.any { it in status }) edits.addAll(status)
+        if ("due" in edits || "end" in edits) edits.addAll(listOf("due", "end"))
+        return remote.copy(
+            updatedAt = task.updated_at,
+            deleted = if ("deleted" in edits) task.deleted else remote.deleted,
+            data = JsonObject(remote.data + local.filterKeys { it in edits && it != "deleted" }),
+        )
+    }
+
+    private fun applyTasks(incoming: SyncChange): ApplyOutcome {
+        val existing = idOf("tasks", incoming.uuid)
+        val protected = incoming.uuid in guardTasks
+        val base = if (protected) LegacyDataGuard.cleanupBase(db, incoming.uuid) else null
+        val c = if (base != null && existing != null) mergeCleanup(incoming, base, existing) else incoming
         val d = c.data
         val listId = d.textOrNull("list_uuid")?.let { activeListId(it) }
         val projectUuid = d.textOrNull("project_uuid")
@@ -644,7 +721,22 @@ class SyncEngine(
         val projectId = projectUuid?.let { idOf("projects", it) } ?: run {
             if (projectUuid != null) return ApplyOutcome.DEFERRED else null
         }
-        val existing = idOf("tasks", c.uuid)
+        // 旧版解绑保护：远端带有权威项目归属时，
+        // - 本地较新（真实编辑/删除）：保留本地内容与删除状态，只补回 project_id，不推进 updated_at，随后按真实版本推送；
+        // - 远端较新或相同：走完整 LWW 落库（标题/备注/优先级/完成/删除/归属全部应用）并解除保护。
+        val forceLink = protected && (projectId != null || base != null) && existing != null
+        if (forceLink && base == null) {
+            val localUpdatedAt = localMeta("tasks", c.uuid)?.first
+            if (localUpdatedAt != null && localUpdatedAt > c.updatedAt) {
+                exec("UPDATE tasks SET project_id=? WHERE _id=?", 2) {
+                    bindLong(0, projectId); bindLong(1, existing)
+                }
+                LegacyDataGuard.clearTaskProtection(db, c.uuid)
+                guardTasks = guardTasks - c.uuid
+                return ApplyOutcome.APPLIED
+            }
+        }
+        if (!forceLink && !shouldApply("tasks", c)) return ApplyOutcome.STALE
         val done = d.long("done", 0L)
         val rawExecStatus = d.longOrNull("exec_status")
             ?: if (done != 0L) ProjectMath.TaskExecStatus.DONE else ProjectMath.TaskExecStatus.TODO
@@ -679,6 +771,10 @@ class SyncEngine(
                 bindLong(13, execStatus); bindLong(14, followUpDate)
                 bindLong(15, c.deleted); bindLong(16, c.updatedAt); bindLong(17, existing)
             }
+        }
+        if (protected && (projectId != null || base != null)) {
+            LegacyDataGuard.clearTaskProtection(db, c.uuid)
+            guardTasks = guardTasks - c.uuid
         }
         return ApplyOutcome.APPLIED
     }
@@ -1386,11 +1482,16 @@ class SyncEngine(
         dir.mkdirs()
         val stamp = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
             .format(Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()))
-        val file = File(dir, "pre-sync-$stamp.zip")
-        file.outputStream().use { out ->
-            Backup.exportTo(out, db) { name ->
-                safeResolveInMediaDir(mediaDir, name)?.takeIf { it.isFile }?.readBytes()
+        val file = File.createTempFile("pre-sync-$stamp-", ".zip", dir)
+        try {
+            file.outputStream().use { out ->
+                Backup.exportTo(out, db) { name ->
+                    safeResolveInMediaDir(mediaDir, name)?.takeIf { it.isFile }?.readBytes()
+                }
             }
+        } catch (failure: Throwable) {
+            file.delete()
+            throw failure
         }
         return file.absolutePath
     }
@@ -1454,6 +1555,46 @@ class SyncEngine(
         val rawBody: ByteArray? = null,
     )
 
+    /** 本轮 Pull 的旧版误删/解绑保护快照（按稳定 UUID）。 */
+    private var guardProjects: Set<String> = emptySet()
+    private var guardTasks: Set<String> = emptySet()
+
+    /**
+     * 每轮同步前检查服务端能力：旧服务端缺少 `/api/v1/meta`（404）或协议 < 2 时拒绝同步；
+     * 服务端 `min_protocol` 高于本客户端协议时要求升级客户端。绝不缓存按 URL 的检测结果。
+     */
+    private fun ensureServerProtocol(baseUrl: String) {
+        val resp = request(baseUrl, null, "GET", "/api/v1/meta", authorized = false)
+        if (resp.status == 404 || resp.status == 405) {
+            throw SyncException(
+                426,
+                "server_upgrade_required",
+                "服务端版本过低或未启用项目保护协议。已拒绝同步以保护项目数据；请先升级自建服务端（yiqi-sync 1.3+）。",
+            )
+        }
+        if (resp.status !in 200..299) {
+            throw SyncException(resp.status, "meta_error", "无法确认服务端同步协议（HTTP ${resp.status}）")
+        }
+        val meta = runCatching { Json.parseToJsonElement(resp.body).jsonObject }.getOrNull()
+            ?: throw SyncException(200, "invalid_response", "服务端返回了无效的协议信息")
+        val protocol = meta.long("protocol", 0L)
+        val minProtocol = meta.long("min_protocol", protocol)
+        if (protocol < SYNC_PROTOCOL_VERSION) {
+            throw SyncException(
+                426,
+                "server_upgrade_required",
+                "服务端协议版本 $protocol 低于客户端要求的 $SYNC_PROTOCOL_VERSION。已拒绝同步以保护项目数据；请先升级服务端。",
+            )
+        }
+        if (minProtocol > SYNC_PROTOCOL_VERSION) {
+            throw SyncException(
+                426,
+                "client_upgrade_required",
+                "服务端要求协议版本 $minProtocol，高于当前客户端支持的 $SYNC_PROTOCOL_VERSION。请升级客户端后再同步。",
+            )
+        }
+    }
+
     private fun request(
         baseUrl: String,
         current: SyncSession?,
@@ -1472,6 +1613,7 @@ class SyncEngine(
                 connectTimeout = 15_000
                 readTimeout = 60_000
                 instanceFollowRedirects = false
+                setRequestProperty("X-Yiqi-Protocol", SYNC_PROTOCOL_VERSION.toString())
                 if (authorized) {
                     val token = (session ?: current)?.accessToken
                     if (token != null) setRequestProperty("Authorization", "Bearer $token")

@@ -68,6 +68,10 @@ class YiqiServer(
                     requireMethod(method, "GET")
                     handleHealth(exchange)
                 }
+                rawPath == "/api/v1/meta" -> {
+                    requireMethod(method, "GET")
+                    sendJson(exchange, 200, metaJson())
+                }
                 rawPath == "/api/v1/auth/register" -> {
                     requireMethod(method, "POST")
                     val body = readJsonBody(exchange)
@@ -153,6 +157,13 @@ class YiqiServer(
         } finally {
             exchange.close()
         }
+    }
+
+    private fun metaJson(): JsonObject = buildJsonObject {
+        put("product", "yiqi-sync")
+        put("protocol", PROTOCOL_VERSION)
+        put("min_protocol", PROTOCOL_VERSION)
+        put("features", "project-guard-v1,project-keep-v1")
     }
 
     private fun handleHealth(exchange: HttpExchange) {
@@ -275,6 +286,8 @@ class YiqiServer(
     }
 
     companion object {
+        /** 同步协议版本：v2 增加项目墓碑/任务解绑保护与 `project_keep`。 */
+        const val PROTOCOL_VERSION = 2L
         private const val MAX_JSON_BODY_BYTES = 16 * 1024 * 1024
         private const val MAX_ERROR_DRAIN_BYTES = 2L * 1024 * 1024
     }

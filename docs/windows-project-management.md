@@ -1,7 +1,7 @@
 # Windows 端多项目管理指南
 
 > **适用范围**：`desktopApp`（Windows 桌面端）与 `shared` 项目业务层（`ProjectMath`、`ProjectActions`、`ProjectTemplates`），同时适用于双端同步与备份契约。
-> **数据契约**：数据库 Schema v8（`7.sqm`），`projects` / `project_notes` / `project_templates` 纳入 12 张同步事实表，离线备份 `Backup.SCHEMA = 17`。
+> 客户端数据库为 Schema v9（`8.sqm`），离线备份为 `Backup.SCHEMA = 19`，同步协议为 v2。`projects`、`project_notes`、`project_templates` 属于 12 张同步事实表。内部表 `app_meta` 保存本机恢复信息。
 
 ---
 
@@ -226,7 +226,7 @@
 | 项目 CRUD、三态、看板移动、跟进日期、模板/关联辅助、批量移动、子任务提升、旧版转换、删除/恢复、归档 | `shared/.../core/ProjectActions.kt` |
 | 内置模板、模板序列化、相对排期还原、提醒复制 | `shared/.../core/ProjectTemplates.kt` |
 | 时间与改期不变量 | `shared/.../core/TaskTime.kt`、`TaskReschedule.kt` |
-| Schema v8 与同步事实表 | `shared/.../db/SchemaMigrations.kt`、`7.sqm`、`projects.sq`、`project_notes.sq`、`project_templates.sq`、`tasks.sq` |
+| Schema v9 与同步事实表 | `shared/.../db/SchemaMigrations.kt`、`7.sqm`、`8.sqm`、`app_meta.sq`、`projects.sq`、`project_notes.sq`、`project_templates.sq`、`tasks.sq` |
 | 项目总览 / 详情 / 视图切换 / 关联记事 / 批量操作 UI | `desktopApp/.../ProjectsPane.kt`、`ProjectKanbanBoard.kt`、`ProjectGraphView.kt`、`ProjectDialogs.kt` |
 | 项目内快速添加与任务编辑器 | `desktopApp/.../TasksPane.kt`、`TaskEditorDialog.kt` |
 | 同步与备份 | `shared/.../sync/SyncEngine.kt`、`backup/Backup.kt`、`server/.../SyncService.kt` |

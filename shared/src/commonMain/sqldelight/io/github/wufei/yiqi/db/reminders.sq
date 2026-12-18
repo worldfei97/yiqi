@@ -59,5 +59,8 @@ SELECT _id FROM reminders WHERE uuid = ?;
 countRemindersForSeries:
 SELECT COUNT(*) FROM reminders r JOIN tasks t ON t._id = r.task WHERE t.series = ? AND r.deleted = 0;
 
+countAllForTask:
+SELECT COUNT(*) FROM reminders WHERE task = ?;
+
 countOrphans:
 SELECT COUNT(*) FROM reminders r LEFT JOIN tasks t ON t._id = r.task WHERE t._id IS NULL;

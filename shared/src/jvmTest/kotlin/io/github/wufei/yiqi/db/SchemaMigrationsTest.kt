@@ -42,9 +42,10 @@ class SchemaMigrationsTest {
     @Test fun `全新建库直接落 v8 并写入 PRAGMA user_version = 8`() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         try {
-            assertEquals(8L, YiqiDatabase.Schema.version)
+            assertEquals(9L, YiqiDatabase.Schema.version)
             val db = SchemaMigrations.openAndMigrate(driver, now)
-            assertEquals(8L, SchemaMigrations.readUserVersion(driver))
+            assertEquals(9L, SchemaMigrations.readUserVersion(driver))
+            assertTrue(SchemaMigrations.tableExists(driver, "app_meta"))
             assertTrue(SchemaMigrations.tableExists(driver, "ideas"))
             assertTrue(SchemaMigrations.tableExists(driver, "habits"))
             assertTrue(SchemaMigrations.tableExists(driver, "habit_logs"))
@@ -95,7 +96,7 @@ class SchemaMigrationsTest {
             driver.execute(null, "INSERT INTO attachments (note, path, mime, size) VALUES (1, 'pic.jpg', 'image/jpeg', 42)", 0, null)
 
             val db = SchemaMigrations.openAndMigrate(driver, now)
-            assertEquals(8L, SchemaMigrations.readUserVersion(driver))
+            assertEquals(9L, SchemaMigrations.readUserVersion(driver))
             assertTrue(SchemaMigrations.tableExists(driver, "projects"))
             assertTrue(SchemaMigrations.tableExists(driver, "project_notes"))
             assertTrue("project_id" in SchemaMigrations.tableColumns(driver, "tasks"))
@@ -109,7 +110,7 @@ class SchemaMigrationsTest {
 
             // 再次打开严格幂等
             val dbAgain = SchemaMigrations.openAndMigrate(driver, now + 1000)
-            assertEquals(8L, SchemaMigrations.readUserVersion(driver))
+            assertEquals(9L, SchemaMigrations.readUserVersion(driver))
             assertEquals(1, dbAgain.yiqi.notesQueries.selectAllNotes().executeAsList().size)
         } finally {
             driver.close()
@@ -127,7 +128,7 @@ class SchemaMigrationsTest {
                 SchemaMigrations.writeUserVersion(driver, startVersion)
 
                 val db = SchemaMigrations.openAndMigrate(driver, now)
-                assertEquals(8L, SchemaMigrations.readUserVersion(driver))
+                assertEquals(9L, SchemaMigrations.readUserVersion(driver))
                 assertTrue(SchemaMigrations.tableExists(driver, "ideas"))
                 assertTrue(SchemaMigrations.tableExists(driver, "projects"))
                 assertTrue(SchemaMigrations.tableExists(driver, "project_notes"))
@@ -159,7 +160,7 @@ class SchemaMigrationsTest {
             SchemaMigrations.writeUserVersion(driver, 5L)
 
             val db = SchemaMigrations.openAndMigrate(driver, now)
-            assertEquals(8L, SchemaMigrations.readUserVersion(driver))
+            assertEquals(9L, SchemaMigrations.readUserVersion(driver))
             assertTrue(SchemaMigrations.tableExists(driver, "projects"))
 
             val taskCols = SchemaMigrations.tableColumns(driver, "tasks")
@@ -184,7 +185,7 @@ class SchemaMigrationsTest {
         }
     }
 
-    @Test fun `user_version 大于 8 时拒绝降级打开`() {
+    @Test fun `user_version 大于 9 时拒绝降级打开`() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         try {
             YiqiDatabase.Schema.create(driver).value

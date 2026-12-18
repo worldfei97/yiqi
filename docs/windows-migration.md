@@ -1,11 +1,11 @@
 # Windows 端数据迁移与跨端兼容性指南
 
-> **适用版本**：数据库 Schema v8（`SchemaMigrations.CURRENT_VERSION = 8L`）、离线备份 `Backup.SCHEMA = 17`、自托管同步协议 v2（`protocol_version = 2`）。
+> **适用版本**：应用/安装包 **1.4.0**（versionCode 14）、数据库 Schema **v9**（`SchemaMigrations.CURRENT_VERSION = 9L`，新增 `app_meta`）、离线备份 `Backup.SCHEMA = 19`、自托管同步协议 v2（`protocol_version = 2`，每轮同步前校验 `/api/v1/meta`）。
 > **配套文档**：[Windows 端多项目管理指南](windows-project-management.md)、[Windows 端 UI 设计与交互规范（Phase 3–6）](windows-ui-guidelines.md)、[产品与架构演进路线图](roadmap.md)。
 
 ---
 
-## 一、数据库 Schema 升级（v4 / v6 / v7 / v11 → v8）
+## 一、数据库 Schema 升级（v4 / v6 / v7 / v8 / v11 → v9）
 
 ### 1.1 版本矩阵与升级入口
 
@@ -13,12 +13,14 @@
 
 | 来源形态 | 判定方式 | 升级行为 |
 |---|---|---|
-| 全新建库 | `user_version == 0` 且不存在 `tasks` 表 | 直接 `Schema.create` 建出 v8 全表与索引，写入 `PRAGMA user_version = 8` |
-| 桌面 v4 / v6 / v7 旧库 | `0 < user_version < 8` | 走 `YiqiDatabase.Schema.migrate(driver, userVersion, 8)`，随后写入 `user_version = 8` |
-| 历史未打版本号桌面库（`user_version = 0` 且已有 `tasks`） | 逐列/逐表探测结构 | 按缺失项幂等补齐：无 `uuid` 先 `LegacyMigrations.apply`，再依次检测并执行 `1→2`（`notes.body_format`）、`2→3`（`notes.pin`）、`3→4`（`series.subs_json`）、`4→5`（`ideas`）、`5→6`（`projects`）、`6→7`（`subs.parent_id`），最后 `ensureV8Schema` 补齐 v8 新增列/表/索引并写版本 8 |
+| 全新建库 | `user_version == 0` 且不存在 `tasks` 表 | 直接 `Schema.create` 建出 v9 全表与索引（含 `app_meta`），写入 `PRAGMA user_version = 9` |
+| 桌面 v4 / v6 / v7 旧库 | `0 < user_version < 8` | 走 `YiqiDatabase.Schema.migrate(driver, userVersion, 9)`，随后写入 `user_version = 9` |
+| 历史未打版本号桌面库（`user_version = 0` 且已有 `tasks`） | 逐列/逐表探测结构 | 按缺失项幂等补齐：无 `uuid` 先 `LegacyMigrations.apply`，再依次检测并执行 `1→2`…`6→7`，最后 `ensureV8Schema` + `ensureAppMeta` 补齐并写版本 9 |
 | 旧版 Android v11 库（无 `uuid`/软删/项目列，`user_version = 0`） | 同上，逐项探测 | 不假设列存在，按 `sqlite_master` / `PRAGMA table_info` 逐列补齐，保留既有任务/记事/子任务等数据并可继续新建项目、多级子任务、提醒 |
-| `user_version == 8` | 已是当前版本 | 仅执行打开后的数据归一与 UUID 回填检查 |
-| `user_version > 8` | 来自更新版本 | 抛出 `IllegalStateException` 拒绝降级打开，防止损坏更高版本数据 |
+| 正式 v8 库（`user_version == 8`，缺 `app_meta`） | 同号正式结构 | `ensureV8Schema` + `ensureAppMeta` 后写 `user_version = 9` |
+| 历史开发版同号 v8 库（缺 `exec_status`/`follow_up_date`/`default_view`/关联表，或多出 `pending` 列） | 逐列探测 | 补齐缺失列/表并保留多余列；`pending = 1` 的任务登记到保护表，避免被迁移吞掉，然后写 `user_version = 9` |
+| `user_version == 9` | 已是当前版本 | 仅执行打开后的数据归一与 UUID 回填检查；不再重复执行旧版受损识别 |
+| `user_version > 9` | 来自更新版本 | 抛出 `IllegalStateException` 拒绝降级打开，防止损坏更高版本数据 |
 
 ### 1.2 v7 → v8 增量内容（`7.sqm`）
 
@@ -27,6 +29,21 @@
 - 新建 `project_notes`（含 `sync_uuid_project_notes` 唯一索引、`project_notes_pair` 唯一索引、`project_notes_project` / `project_notes_note` 索引）。
 - 新建 `project_templates`（含 `sync_uuid_project_templates` 唯一索引）。
 - 历史迁移脚本 `1.sqm`–`6.sqm` 保持原样，**不修改、不重排**；旧桌面库由 `ensureV8Schema` 以「先探测再 `ALTER TABLE` / `CREATE TABLE`」方式幂等补齐同样结构，避免重复执行报错。
+
+### 1.2.1 v8 → v9 新增（`8.sqm`）
+
+- 新增 `app_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)` 内部元数据表：记录旧版误删/解绑保护 UUID（不参与同步）。
+- 历史开发版同号 v8 的 `tasks.pending` 多余列会被保留但不参与当前查询；升级时 `pending = 1` 的任务加入保护表，防止被后续迁移转成想法。
+- 正式 v8 与历史开发 v8 都由逐列探测补齐到同一 v9 结构；`user_version > 9` 拒绝降级打开。
+
+### 1.2.2 Windows 升级前一致性备份闸门
+
+`DesktopApp.init()` 在打开数据库前检查已有 `tasks.db` 的 `user_version`；低于 9 时：
+
+1. 使用 `VACUUM INTO` 生成包含 WAL 已提交数据的一致性快照到 `%APPDATA%/yiqi/backups/pre-upgrade-v{版本}-{时间}/tasks.db`；
+2. 只读连接校验 `PRAGMA quick_check == ok`、`user_version` 一致与 `tasks` 行数一致；
+3. 任何失败（备份目录被文件占用、权限/磁盘写入失败、完整性/版本/行数校验失败）立即删除半成品并抛出，**阻止迁移**、不打开数据库；启动页显示错误原因与「重试」，原库保持不变；
+4. 仅成功备份后才允许 `openAndMigrate`，成功进入主界面。
 
 ### 1.3 打开时数据归一与多重启幂等
 
@@ -89,22 +106,27 @@ Phase 1 安全修复（提交 `5a6c16e`「stop legacy project cleanup and guard 
 
 ---
 
-## 五、离线备份兼容性矩阵（Backup v13–v17）
+## 五、离线备份兼容性矩阵（Backup v13–v19）
 
-`Backup.SCHEMA = 17L`，ZIP 内为 `data.json + media/`，也可直接导入纯 JSON 备份。导入在单事务内清空并按 `TABLES` 动态插行，媒体先写入临时目录校验后再替换，失败不半途覆盖。
+`Backup.SCHEMA = 19L`，ZIP 内为 `data.json + media/`（含 `db_schema = 9` 与 `protection` 保护 UUID），也可直接导入纯 JSON 备份。导入在单事务内清空并按 `TABLES` 动态插行，**未知/历史多余列按目标表现有列安全过滤**，媒体先写入临时目录校验后再替换，失败不半途覆盖。
 
 | 备份来源 | 明文 ZIP / JSON | 可选口令加密包（PBKDF2-HMAC-SHA256 + AES-256-GCM） | 自动滚动备份（明文） |
 |---|---|---|---|
-| `schema = 17`（当前） | ✅ 完整还原项目/主任务/多级子任务/状态看板/关联记事/模板/提醒/媒体 | ✅ 导入自动识别并提示输入口令；错误口令或篡改抛错且目标库保持不变 | ✅ `yiqi-auto-*.zip` 明文，可正常导入 |
-| `schema = 14`–`16` | ✅ 缺 `projects.default_view` 落 `list`，缺 `tasks.exec_status` 按 `done` 归一，缺 `follow_up_date`/`project_notes`/`project_templates` 安全留空；强制修正 `done <-> exec_status` | ✅ 支持（旧版本导出加密包同样可导入） | 同明文规则 |
-| `schema = 13` 及更早 | ✅ 导入后运行 `DataMigrator.migrate` 完成四域归位（无日期待办/未归类记事→想法、`series`→`habits`、附件改挂、补 UUID） | ✅ 同上 | 同明文规则 |
-| `schema > 17` | ❌ 拒绝并提示「备份来自更新版本」 | ❌ 解密后同样拒绝 | — |
+| `schema = 19`（当前） | ✅ 完整还原 + 随包 `protection` 保护 UUID | ✅ 同上 | ✅ `yiqi-auto-*.zip` 明文 |
+| `schema = 17` / `18`（历史开发版，可能含 `pending` 列/`protection`） | ✅ 忽略多余列，兼容保护 UUID，重新识别旧版清理，包括没有任务的项目墓碑 | ✅ 同上 | 同明文规则 |
+| `schema = 14`–`16` | ✅ 缺 `projects.default_view` 落 `list`，缺 `tasks.exec_status` 按 `done` 归一，缺新表安全留空；强制修正 `done <-> exec_status` | ✅ 支持 | 同明文规则 |
+| `schema = 13` 及更早 | ✅ 旧版清理识别后再运行 `DataMigrator.migrate` 完成四域归位 | ✅ 同上 | 同明文规则 |
+| `schema > 19` | ❌ 拒绝并提示「备份来自更新版本」 | ❌ 解密后同样拒绝 | — |
 | 非法/缺 `data.json` 或 `tasks` | ❌ 明确报错，不破坏目标库 | ❌ 无法解密或解密后校验失败 | — |
 
 补充规则：
 
 - `Backup.TABLES` 覆盖 `lists`、`ideas`、`habits`、`habit_logs`、`series`、`projects`、`tasks`、`reminders`、`subs`、`tags`、`notes`、`attachments`、`project_notes`、`project_templates`；媒体的 `attachments.sha256` 缺失时在随包有媒体字节时自动补齐内容指纹。
-- `schema <= 13` 走 `DataMigrator.migrate`；`schema >= 14` 走 `SchemaMigrations.backfillUuidsInTx` 补齐 UUID 与 `habit_logs.habit_uuid`，不会误删带子任务的历史待办。
+- 导入会先清空本库旧保护状态。schema ≤ 18 时按稳定 UUID 重新识别旧版清理。若所有项目都已软删除，即使没有待办，也会暂缓上传可疑的删除记录。新包保留显式保护标记，用户在新版本主动删除最后一个项目仍可同步。
+- 对同一毫秒批量解绑的任务，`app_meta` 记录清理后的字段快照，再导出时写入备份的可选 `protection.task_bases`。收到远端原件时按字段保留恢复后较新的真实改动，其他内容和删除状态取自远端。其余受保护任务沿用 `project_keep` 保留服务端项目归属。
+- 已登录时导入受保护旧包也会重新拉取一次历史记录。合并前本地数据会保存在 `pre-sync-*.zip`，无法写入时暂停此次合并。旧版的主动删除若与自动清理无法区分，可能恢复为云端有效项目，请核对后按需重新删除。
+- 同步结果提示“旧版记录待确认”时，先在有完整项目的设备上同步，再同步恢复设备。等候期间，可疑任务、关联步骤和提醒保留在本地。没有完整设备时，可手动给任务指定项目。仍未确认的项目墓碑不会发往其他设备。
+- Android 重开没有步骤基线的旧草稿时保留本机最新步骤及完成状态，并补回无法匹配的新增输入。保存后的草稿会记录编辑起点。新格式草稿明确清除项目或日期时保留空值。
 - **加密策略**：手动导出可选择口令整包加密，自动滚动备份永远保持明文（密码不落盘）；解密仅在导入时内存中进行。导入前/恢复前/首次同步前生成的安全副本 `pre-import-*` / `pre-restore-*` / `pre-sync-*` 与自动备份同目录并参与滚动保留（默认 `maxKeep = 7` 份）。
 - 回收站软删超过 30 天由 `TrashAutoPurge` 自动清理（保留天数可配置），清理时连带移除子任务/提醒/关联行与不再被引用且无归属的媒体文件。
 
@@ -114,7 +136,10 @@ Phase 1 安全修复（提交 `5a6c16e`「stop legacy project cleanup and guard 
 
 ### 6.1 协议版本与旧客户端识别
 
-- 新版客户端 Push 报文固定携带 `protocol_version = 2`（`SyncEngine.SYNC_PROTOCOL_VERSION`）。
+- 新版客户端每轮同步前都请求 `GET /api/v1/meta`（不按 URL 缓存）：404/缺失该接口或 `protocol < 2` 时抛出 `server_upgrade_required` 并停止 pull/push；服务端 `min_protocol > 2` 时抛出 `client_upgrade_required`。
+- 新版客户端 Push 报文固定携带 `protocol_version = 2`（`SyncEngine.SYNC_PROTOCOL_VERSION`），请求头同时携带 `X-Yiqi-Protocol: 2`。
+- 受旧版解绑保护的任务推送时附带 `project_keep=true`，服务端沿用已有 `project_uuid`，只同步标题/备注/完成等字段；用户显式解绑/移动/删除/恢复时客户端先清理保护再正常同步。
+- 升级/导入旧库时先把涉及的项目/任务 UUID 写入 `app_meta` 保护表；拉取到远端存活项目或任务归属时恢复并解除保护（本地真实更新版本保留内容与删除状态，只补权威归属）。
 - 服务端 `SyncService.push` 解析 `protocol_version`（缺省按 `1` 处理），满足以下条件即判定为**旧版 Windows 客户端**：
   - `protocol_version < 2`，且
   - `device_id` 以 `windows-` 开头（忽略大小写，桌面端默认生成 `windows-<uuid>`），或设备表中的 `device_name` 包含 `windows`（忽略大小写）。

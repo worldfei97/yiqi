@@ -96,8 +96,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.wufei.yiqi.core.ProjectActions
+import io.github.wufei.yiqi.core.ProjectMath
 import io.github.wufei.yiqi.core.QuickAdd
 import io.github.wufei.yiqi.core.Reminds
+import io.github.wufei.yiqi.core.SubtaskBaseline
+import io.github.wufei.yiqi.core.SubtaskEdit
+import io.github.wufei.yiqi.core.SubtaskEditing
+import io.github.wufei.yiqi.core.TaskDraftRecovery
+import io.github.wufei.yiqi.core.TaskEditMerge
+import io.github.wufei.yiqi.core.TaskEditPatch
 import io.github.wufei.yiqi.notes.IdeaActions
 import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.LocalDate
@@ -170,6 +177,17 @@ fun EditorSheet(
                 }
         } ?: emptyList()
     }
+    val liveSubsBaseline = remember(taskId) {
+        existing?.let { SubtaskEditing.capture(app.db, it._id) }
+    }
+    // 打开时主任务快照（用于已保存草稿恢复后继续识别「用户真正改过」的字段）
+    val initialTaskSnapshot = remember(taskId) { existing }
+    val recovered = remember(taskId) {
+        restored?.let { TaskDraftRecovery.restore(it.toString(), liveSubsBaseline ?: SubtaskBaseline(emptyMap())) }
+    }
+    val subsBaseline = recovered?.baseline ?: liveSubsBaseline
+    fun draftLong(key: String, fallback: Long?): Long? =
+        if (recovered == null) fallback else recovered.nullableLong(key, fallback)
     val initialDue = remember(taskId, existing, prefillDue, prefillProjectId) {
         when {
             existing != null -> existing.due
@@ -182,12 +200,11 @@ fun EditorSheet(
     var title by remember(taskId) { mutableStateOf(restored?.optString("title") ?: existing?.title.orEmpty()) }
     var note by remember(taskId) { mutableStateOf(restored?.optString("note") ?: existing?.note.orEmpty()) }
     var due by remember(taskId) {
-        mutableStateOf(restored?.nullableLong("due") ?: initialDue)
+        mutableStateOf(draftLong("due", initialDue))
     }
     var end by remember(taskId) {
         mutableStateOf(
-            if (restored != null) restored.nullableLong("end")?.takeIf { it > 0L }
-            else existing?.end?.takeIf { it > 0L }
+            draftLong("end", existing?.end)?.takeIf { it > 0L }
         )
     }
     val initialPriority = remember(taskId, existing, prefillPriority) {
@@ -197,7 +214,7 @@ fun EditorSheet(
     val listId = existing?.list_id
     val initialProjectId = remember(taskId) { existing?.project_id ?: prefillProjectId }
     var projectId by remember(taskId) {
-        mutableStateOf(restored?.nullableLong("projectId") ?: initialProjectId)
+        mutableStateOf(draftLong("projectId", initialProjectId))
     }
     var showProjectPick by remember { mutableStateOf(false) }
     var reminders by remember(taskId) {
@@ -209,34 +226,75 @@ fun EditorSheet(
     }
     var subs by remember(taskId) {
         mutableStateOf(
-            restored?.optJSONArray("subs")?.let { values ->
-                List(values.length()) {
-                    val sub = values.getJSONObject(it)
-                    SubDraft(
-                        uid = sub.optString("uid").takeIf { u -> u.isNotBlank() } ?: UUID.randomUUID().toString(),
-                        title = sub.getString("title"),
-                        done = sub.getBoolean("done"),
-                        existingId = sub.nullableLong("existingId"),
-                        parentId = sub.nullableLong("parentId"),
-                        priority = if (sub.has("priority")) sub.optLong("priority") else 0L,
-                        uuid = if (sub.isNull("uuid")) null else sub.optString("uuid").takeIf { u -> u.isNotBlank() },
-                    )
-                }
+            recovered?.edits?.map { step ->
+                SubDraft(
+                    uid = step.key,
+                    title = step.title,
+                    done = step.done,
+                    existingId = step.existingId,
+                    parentId = step.parentId,
+                    priority = step.priority,
+                    uuid = step.existingId?.let { liveSubsBaseline?.rows?.get(it)?.uuid },
+                )
             } ?: originalSubs,
         )
     }
     var newSubTitle by remember(taskId) { mutableStateOf(restored?.optString("newSubTitle").orEmpty()) }
-    val hasDraft = title != existing?.title.orEmpty() || note != existing?.note.orEmpty() ||
-        due != initialDue || end != existing?.end || priority != initialPriority ||
-        projectId != initialProjectId ||
-        reminders != originalReminders || newSubTitle.isNotEmpty() ||
+    // 恢复草稿时优先使用草稿保存的编辑起点；老草稿没有 base 时退回打开时快照
+    val baseTitle = restored?.optString("baseTitle", initialTaskSnapshot?.title.orEmpty())
+        ?: initialTaskSnapshot?.title.orEmpty()
+    val baseNote = restored?.optString("baseNote", initialTaskSnapshot?.note.orEmpty())
+        ?: initialTaskSnapshot?.note.orEmpty()
+    val baseDue = draftLong("baseDue", initialTaskSnapshot?.due)
+    val baseEnd = draftLong("baseEnd", initialTaskSnapshot?.end)
+    val basePriority = draftLong("basePriority", initialTaskSnapshot?.priority) ?: 0L
+    val baseProjectId = draftLong("baseProjectId", initialTaskSnapshot?.project_id)
+    val baseReminders = restored?.optJSONArray("baseReminders")?.let { values ->
+        List(values.length()) { values.getInt(it) }
+    } ?: originalReminders
+    val baseDone = if (restored != null) restored.optBoolean("baseDone", false) else (initialTaskSnapshot?.done ?: 0L) != 0L
+    val baseExecStatus = restored?.optLong("baseExecStatus") ?: initialTaskSnapshot?.exec_status
+    val baseFollowUpDate = draftLong("baseFollowUpDate", initialTaskSnapshot?.follow_up_date)
+    // 用户显式触碰标记：重新选回原值/「无项目」也算主动意图
+    var projectTouchedFlag by remember(taskId) { mutableStateOf(false) }
+    var dueTouchedFlag by remember(taskId) { mutableStateOf(false) }
+    var endTouchedFlag by remember(taskId) { mutableStateOf(false) }
+    var priorityTouchedFlag by remember(taskId) { mutableStateOf(false) }
+    var remindersTouchedFlag by remember(taskId) { mutableStateOf(false) }
+    val hasDraft = title != baseTitle || note != baseNote ||
+        due != baseDue || end != baseEnd || priority != basePriority ||
+        projectId != baseProjectId ||
+        reminders != baseReminders || newSubTitle.isNotEmpty() ||
         subs.map { listOf(it.uid, it.existingId, it.parentId, it.title, it.done, it.priority, it.uuid) } !=
         originalSubs.map { listOf(it.uid, it.existingId, it.parentId, it.title, it.done, it.priority, it.uuid) }
+    fun subsBaseJson(): JSONArray = JSONArray().apply {
+        subsBaseline?.rows?.values?.sortedWith(compareBy({ it.sort }, { it.id }))?.forEach { row ->
+            put(
+                JSONObject()
+                    .put("id", row.id)
+                    .put("uuid", row.uuid ?: JSONObject.NULL)
+                    .put("parentId", row.parentId ?: JSONObject.NULL)
+                    .put("title", row.title)
+                    .put("done", row.done)
+                    .put("priority", row.priority)
+                    .put("sort", row.sort),
+            )
+        }
+    }
     val payload = JSONObject().put("title", title).put("note", note)
         .put("due", due ?: JSONObject.NULL).put("end", end ?: JSONObject.NULL)
         .put("priority", priority).put("reminders", JSONArray(reminders))
         .put("projectId", projectId ?: JSONObject.NULL)
         .put("newSubTitle", newSubTitle)
+        .put("baseTitle", baseTitle).put("baseNote", baseNote)
+        .put("baseDue", baseDue ?: JSONObject.NULL).put("baseEnd", baseEnd ?: JSONObject.NULL)
+        .put("basePriority", basePriority)
+        .put("baseProjectId", baseProjectId ?: JSONObject.NULL)
+        .put("baseReminders", JSONArray(baseReminders))
+        .put("baseDone", baseDone)
+        .put("baseExecStatus", baseExecStatus ?: JSONObject.NULL)
+        .put("baseFollowUpDate", baseFollowUpDate ?: JSONObject.NULL)
+        .put("subsBase", subsBaseJson())
         .put("subs", JSONArray().apply {
             subs.forEach {
                 put(
@@ -300,18 +358,46 @@ fun EditorSheet(
             else -> null
         }
         val outcome = runCatching {
+            val patch = if (existing != null) {
+                TaskEditPatch(
+                    title = title.trim(),
+                    titleTouched = title.trim() != baseTitle,
+                    note = note.trim(),
+                    noteTouched = note.trim() != baseNote,
+                    priority = priority,
+                    priorityTouched = priorityTouchedFlag || priority != basePriority,
+                    due = due,
+                    dueTouched = dueTouchedFlag || due != baseDue,
+                    end = end,
+                    endTouched = endTouchedFlag || end != baseEnd,
+                    listId = listId,
+                    listTouched = false,
+                    projectId = projectId,
+                    projectTouched = projectTouchedFlag || projectId != baseProjectId,
+                    done = baseDone,
+                    doneTouched = false,
+                    execStatus = baseExecStatus ?: ProjectMath.TaskExecStatus.TODO,
+                    execTouched = false,
+                    followUpDate = baseFollowUpDate,
+                    followUpTouched = false,
+                    reminders = reminders,
+                    remindersTouched = remindersTouchedFlag || reminders != baseReminders,
+                )
+            } else null
             saveTask(
                 app = app,
                 existing = existing,
                 title = title.trim(),
                 note = note.trim(),
                 priority = priority,
-                due = effectiveDue,
+                due = if (existing != null) due else effectiveDue,
                 end = end,
                 listId = listId,
                 projectId = projectId,
                 reminders = reminders,
                 subs = finalSubs,
+                patch = patch,
+                subsBaseline = if (existing != null) subsBaseline else null,
             )
             reschedule()
         }
@@ -403,9 +489,10 @@ fun EditorSheet(
                             .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f))
                             .clickable {
                                 title = parsed.title
-                                if (parsed.due > 0L) due = parsed.due
-                                if (parsed.end > 0L) end = parsed.end else if (parsed.due > 0L) end = null
-                                if (parsed.priority > 0) priority = parsed.priority.toLong()
+                                if (parsed.due > 0L) { due = parsed.due; dueTouchedFlag = true }
+                                if (parsed.end > 0L) { end = parsed.end; endTouchedFlag = true }
+                                else if (parsed.due > 0L) { end = null; endTouchedFlag = true }
+                                if (parsed.priority > 0) { priority = parsed.priority.toLong(); priorityTouchedFlag = true }
                             }
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                     ) {
@@ -431,7 +518,8 @@ fun EditorSheet(
                     val base = due?.let { Ui.local(it) } ?: Ui.local(defaultTodayDueMillis())
                     val newDue = target.atTime(base.hour, base.minute).toInstant(Ui.zone).toEpochMilliseconds()
                     due = newDue
-                    if (end != null && end!! <= newDue) end = null
+                    dueTouchedFlag = true
+                    if (end != null && end!! <= newDue) { end = null; endTouchedFlag = true }
                 }
                 val today = Ui.local(System.currentTimeMillis()).date
                 val dueDate = due?.let { Ui.local(it).date }
@@ -448,7 +536,7 @@ fun EditorSheet(
                     ) { showDatePick = true }
                     // 项目主任务开放「暂不排期」：due=null 不写提醒，只出现在项目视图
                     if (projectId != null) {
-                        DayPill("暂不排期", due == null) { due = null; end = null }
+                        DayPill("暂不排期", due == null) { due = null; end = null; dueTouchedFlag = true; endTouchedFlag = true }
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -460,7 +548,7 @@ fun EditorSheet(
                 ) {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)) {
                         EditorRow("开始时间", due?.let { Ui.dateHead(it) + " " + Ui.time(it) } ?: "暂不排期") {
-                            if (due == null) due = defaultTodayDueMillis()
+                            if (due == null) { due = defaultTodayDueMillis(); dueTouchedFlag = true }
                             showTimePick = true
                         }
                         EditorRow("结束时间", end?.let { Ui.time(it) } ?: (if (due == null) "先排开始时间" else "可选"), enabled = due != null) { showEndPick = true }
@@ -719,7 +807,7 @@ fun EditorSheet(
                 TextButton(onClick = {
                     confirmDelete = false
                     val now = System.currentTimeMillis()
-                    app.db.yiqi.tasksQueries.softDeleteTask(now, now, existing._id)
+                    ProjectActions.softDeleteMainTask(app.db, existing._id, now)
                     reschedule()
                     onBump()
                     draft.clear()
@@ -748,9 +836,10 @@ fun EditorSheet(
                     TextButton(onClick = {
                         quickParsed?.let { p ->
                             title = p.title
-                            if (p.due > 0L) due = p.due
-                            if (p.end > 0L) end = p.end else if (p.due > 0L) end = null
-                            if (p.priority > 0) priority = p.priority.toLong()
+                            if (p.due > 0L) { due = p.due; dueTouchedFlag = true }
+                            if (p.end > 0L) { end = p.end; endTouchedFlag = true }
+                            else if (p.due > 0L) { end = null; endTouchedFlag = true }
+                            if (p.priority > 0) { priority = p.priority.toLong(); priorityTouchedFlag = true }
                         }
                         confirmParse = false
                         performSave()
@@ -779,10 +868,10 @@ fun EditorSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .clickable { reminders = emptyList() }
+                            .clickable { reminders = emptyList(); remindersTouchedFlag = true }
                             .padding(horizontal = 4.dp),
                     ) {
-                        RadioButton(selected = reminders.isEmpty(), onClick = { reminders = emptyList() })
+                        RadioButton(selected = reminders.isEmpty(), onClick = { reminders = emptyList(); remindersTouchedFlag = true })
                         Spacer(Modifier.width(6.dp))
                         Text("不提醒", fontSize = 15.sp)
                     }
@@ -797,6 +886,7 @@ fun EditorSheet(
                                     } else {
                                         (reminders + minutes).sorted()
                                     }
+                                    remindersTouchedFlag = true
                                 }
                                 .padding(horizontal = 4.dp),
                         ) {
@@ -828,6 +918,7 @@ fun EditorSheet(
             dismissButton = {
                 TextButton(onClick = {
                     reminders = originalReminders
+                    remindersTouchedFlag = false
                     showReminders = false
                 }) { Text("重置") }
             },
@@ -880,7 +971,8 @@ fun EditorSheet(
                     val d = (due?.let { Ui.local(it) } ?: Ui.local(defaultTodayDueMillis())).date
                     val newDue = d.atTime(state.hour, state.minute).toInstant(Ui.zone).toEpochMilliseconds()
                     due = newDue
-                    if (end != null && end!! <= newDue) end = null
+                    dueTouchedFlag = true
+                    if (end != null && end!! <= newDue) { end = null; endTouchedFlag = true }
                     showTimePick = false
                 }
             },
@@ -941,10 +1033,10 @@ fun EditorSheet(
                     listOf(0L to "无 / 低", 2L to "中", 3L to "高").forEach { (v, name) ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth().clickable { priority = v; showPriority = false }
+                            modifier = Modifier.fillMaxWidth().clickable { priority = v; priorityTouchedFlag = true; showPriority = false }
                                 .padding(vertical = 10.dp),
                         ) {
-                            RadioButton(v == priority, onClick = { priority = v; showPriority = false })
+                            RadioButton(v == priority, onClick = { priority = v; priorityTouchedFlag = true; showPriority = false })
                             Box(Modifier.size(14.dp).background(Pal.priority(v), CircleShape))
                             Spacer(Modifier.width(8.dp))
                             Text(
@@ -973,7 +1065,8 @@ fun EditorSheet(
                             .clip(RoundedCornerShape(10.dp))
                             .clickable {
                                 projectId = null
-                                if (due == null) due = defaultTodayDueMillis()
+                                projectTouchedFlag = true
+                                if (due == null) { due = defaultTodayDueMillis(); dueTouchedFlag = true }
                                 showProjectPick = false
                             }
                             .padding(horizontal = 4.dp),
@@ -982,7 +1075,8 @@ fun EditorSheet(
                             selected = projectId == null,
                             onClick = {
                                 projectId = null
-                                if (due == null) due = defaultTodayDueMillis()
+                                projectTouchedFlag = true
+                                if (due == null) { due = defaultTodayDueMillis(); dueTouchedFlag = true }
                                 showProjectPick = false
                             },
                         )
@@ -995,10 +1089,10 @@ fun EditorSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable { projectId = p._id; showProjectPick = false }
+                                .clickable { projectId = p._id; projectTouchedFlag = true; showProjectPick = false }
                                 .padding(horizontal = 4.dp),
                         ) {
-                            RadioButton(selected = projectId == p._id, onClick = { projectId = p._id; showProjectPick = false })
+                            RadioButton(selected = projectId == p._id, onClick = { projectId = p._id; projectTouchedFlag = true; showProjectPick = false })
                             Spacer(Modifier.width(6.dp))
                             Box(Modifier.size(10.dp).background(pc, CircleShape))
                             Spacer(Modifier.width(8.dp))
@@ -1030,78 +1124,32 @@ private fun saveTask(
     projectId: Long?,
     reminders: List<Int>,
     subs: List<SubDraft>,
+    patch: TaskEditPatch?,
+    subsBaseline: SubtaskBaseline?,
 ) {
     val now = System.currentTimeMillis()
-    fun insertNewSubs(taskId: Long) {
-        subs.forEachIndexed { idx, sub ->
-            app.db.yiqi.subsQueries.insertSubTree(
-                task = taskId,
-                parent_id = sub.parentId,
+    fun saveSubs(taskId: Long, baseline: SubtaskBaseline?) {
+        val edits = subs.map { sub ->
+            SubtaskEdit(
+                key = sub.uid,
+                existingId = sub.existingId,
                 title = sub.title,
-                done = if (sub.done) 1L else 0L,
+                done = sub.done,
                 priority = sub.priority,
-                sort = idx.toLong(),
-                deleted = 0L,
-                uuid = UUID.randomUUID().toString(),
-                updated_at = now,
+                parentId = sub.parentId,
             )
         }
+        SubtaskEditing.saveEditor(app.db, taskId, baseline, edits, now)
     }
     if (existing != null) {
-        app.db.yiqi.transaction {
-            // 已有任务走 updateTaskWithProject 路径：项目归属与日期一并落库
-            app.db.yiqi.tasksQueries.updateTaskWithProject(
-                title, note, priority, due, end?.takeIf { it > 0L }, listId, projectId, now, existing._id,
-            )
-            // 挂入新项目时排到该项目队尾（sort=max+1），保证项目内顺序稳定
-            if (projectId != null && projectId != existing.project_id) {
-                val sort = (app.db.yiqi.tasksQueries.selectMaxSortInProject(projectId).executeAsOneOrNull()?.MAX ?: 0L) + 1L
-                app.db.yiqi.tasksQueries.setTaskSort(sort, now, existing._id)
-            }
-            val prevSubs = app.db.yiqi.subsQueries.selectForTask(existing._id).executeAsList()
-            val prevById = prevSubs.associateBy { it._id }
-            val keptIds = subs.mapNotNullTo(HashSet()) { it.existingId }
-            // 仅软删被用户移除的旧子任务，绝不整组销毁多级树与 UUID
-            for (old in prevSubs) {
-                if (old._id !in keptIds) {
-                    app.db.yiqi.subsQueries.softDeleteSub(now, now, old._id)
-                }
-            }
-            subs.forEachIndexed { idx, sub ->
-                val old = sub.existingId?.let { prevById[it] }
-                if (old != null) {
-                    val resolvedParentId = sub.parentId ?: old.parent_id
-                    app.db.yiqi.subsQueries.updateSubFull(
-                        parent_id = resolvedParentId,
-                        title = sub.title,
-                        done = if (sub.done) 1L else 0L,
-                        priority = sub.priority,
-                        sort = idx.toLong(),
-                        updated_at = now,
-                        _id = old._id,
-                    )
-                } else {
-                    app.db.yiqi.subsQueries.insertSubTree(
-                        task = existing._id,
-                        parent_id = sub.parentId,
-                        title = sub.title,
-                        done = if (sub.done) 1L else 0L,
-                        priority = sub.priority,
-                        sort = idx.toLong(),
-                        deleted = 0L,
-                        uuid = UUID.randomUUID().toString(),
-                        updated_at = now,
-                    )
-                }
-            }
-            // 待排期（due=null）不保留提醒；已排期按编辑器提醒偏移整组替换
-            Reminds.replace(app.db, existing._id, if (due != null) reminders else emptyList(), now)
-        }
+        // 主任务字段级合并：未触碰字段取库内最新值；子任务按打开快照/草稿基线差分
+        if (patch != null) TaskEditMerge.apply(app.db, existing._id, patch, now)
+        saveSubs(existing._id, subsBaseline)
     } else if (projectId != null) {
         // 新任务直接建在项目里：sort=max+1，仅排期时挂默认提醒
         val id = ProjectActions.addMainTask(app.db, projectId, title, note, priority, due, end, now) ?: return
         app.db.yiqi.transaction {
-            insertNewSubs(id)
+            saveSubs(id, null)
             if (due != null && reminders != listOf(0)) {
                 Reminds.replace(app.db, id, reminders, now)
             }
@@ -1114,7 +1162,7 @@ private fun saveTask(
                 requireNotNull(due) { "普通待办必须排期" }, end, listId, uuid, now,
             )
             val id = app.db.yiqi.tasksQueries.selectTaskIdByUuid(uuid).executeAsOne()
-            insertNewSubs(id)
+            saveSubs(id, null)
             if (reminders.isNotEmpty()) Reminds.replace(app.db, id, reminders, now)
         }
     }

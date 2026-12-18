@@ -85,6 +85,7 @@ import kotlinx.datetime.TimeZone
 import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.atTime
 import kotlinx.datetime.toInstant
+import io.github.wufei.yiqi.core.ProjectActions
 import io.github.wufei.yiqi.core.TaskGrouper
 import io.github.wufei.yiqi.core.TaskReschedule
 import io.github.wufei.yiqi.db.Tasks
@@ -173,7 +174,7 @@ fun TasksScreen(
 
     fun batchDelete() {
         val now = System.currentTimeMillis()
-        selected.forEach { app.db.yiqi.tasksQueries.softDeleteTask(now, now, it) }
+        selected.forEach { ProjectActions.softDeleteMainTask(app.db, it, now) }
         Reminders.rescheduleAll(app)
         selected = setOf()
         onBump()
@@ -653,7 +654,7 @@ private fun DeleteTaskDialog(t: Tasks, onBump: () -> Unit, onDismiss: () -> Unit
                 onDismiss()
                 val commit = {
                     val now = System.currentTimeMillis()
-                    app.db.yiqi.tasksQueries.softDeleteTask(now, now, t._id)
+                    ProjectActions.softDeleteMainTask(app.db, t._id, now)
                     Reminders.rescheduleAll(app)
                     onBump()
                 }

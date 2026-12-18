@@ -3,8 +3,10 @@ package io.github.wufei.yiqi.server
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import java.sql.Connection
 import java.sql.PreparedStatement
@@ -139,11 +141,14 @@ class SyncService(
         val deleted = JsonHelpers.run { obj.optLong("deleted", 0L) }
         if (deleted < 0L) badRequest("Field 'deleted' must be >= 0")
         val rawData = JsonHelpers.run { obj.reqObject("data") }
+        val keepProject = JsonHelpers.run {
+            (rawData["project_keep"] as? JsonPrimitive)?.booleanOrNull == true
+        }
         val normalized = spec.normalize(rawData)
         if (spec.name == "attachments") {
             validateAttachmentPath(normalized.values[2] as String)
         }
-        return PushItem(spec, uuid, updatedAt, deleted, normalized.values, normalized.json)
+        return PushItem(spec, uuid, updatedAt, deleted, normalized.values, normalized.json, keepProject)
     }
 
     private fun validateAttachmentPath(path: String) {
@@ -184,13 +189,19 @@ class SyncService(
     private fun processStandardPush(
         conn: Connection,
         accountId: String,
-        item: PushItem,
+        incoming: PushItem,
         accepted: MutableList<JsonObject>,
         rejected: MutableList<JsonObject>,
         legacyWindowsClient: Boolean = false,
     ) {
-        val spec = item.spec
-        val existing = selectStandardRow(conn, spec, accountId, item.uuid)
+        val spec = incoming.spec
+        val existing = selectStandardRow(conn, spec, accountId, incoming.uuid)
+        // 旧版解绑保护：任务只同步其他字段，项目归属沿用服务端已有值
+        val item = if (incoming.keepProject && spec.name == "tasks" && existing != null) {
+            incoming.keepingProjectOf(existing)
+        } else {
+            incoming
+        }
         if (legacyWindowsClient) {
             if (spec.name == "projects" && item.deleted > 0L && existing != null && existing.deleted == 0L) {
                 rejected += rejectedJson(spec.name, existing)
@@ -790,7 +801,26 @@ class SyncService(
         val deleted: Long,
         val values: List<Any?>,
         val normalizedData: JsonObject,
-    )
+        val keepProject: Boolean = false,
+    ) {
+        /**
+         * 客户端标记 `project_keep`：旧版解绑保护中的任务只同步其他字段，
+         * 项目归属沿用服务端已有值，绝不用本地空归属覆盖。
+         */
+        fun keepingProjectOf(existing: PullChange): PushItem {
+            val idx = spec.columns.indexOfFirst { it.jsonName == "project_uuid" }
+            if (idx < 0) return this
+            val kept = (existing.data["project_uuid"] as? JsonPrimitive)
+                ?.takeIf { it !is JsonNull }?.contentOrNull
+            val newValues = values.toMutableList().also { it[idx] = kept }
+            val newData = JsonObject(
+                normalizedData.toMutableMap().also { map ->
+                    map["project_uuid"] = kept?.let { JsonPrimitive(it) } ?: JsonNull
+                },
+            )
+            return copy(values = newValues, normalizedData = newData)
+        }
+    }
 
     private data class HabitLogRow(
         val uuid: String,

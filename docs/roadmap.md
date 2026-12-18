@@ -101,7 +101,7 @@
    - 将在册 `series(deleted = 0)` 自动转换为对应频率的 `habits`（每天→`DAILY`；每周→按 `start` 所在星期转为 `WEEKLY_DAYS`；每月→转为习惯或保留说明，默认提醒时间取 `start` 的本地时分）；
    - 清理 `tasks` 中尚未发生且未完成的预展开实例（`series IS NOT NULL AND done = 0`），**保留所有已完成的历史实例（`done = 1`）**并将其实例的 `series/slot` 置空转为普通历史已完成记录，历史成就绝不丢失。
 4. **桌面端驱动版本号统一**：修复 `JdbcSqliteDriver` 此前未写入 `PRAGMA user_version` 的历史遗留，升级后双端统一通过 `user_version` 管理迁移幂等。
-5. **v8 迁移与读时兼容**：`openAndMigrate` 幂等处理 `user_version = 0`（区分新建库与历史未打版本号桌面库）、`1..7 -> 8`，拒绝 `user_version > 8`；每次打开归一 `tasks.end = 0` 为 `NULL` 并修复 `done <-> exec_status` 不一致行；12 张同步事实表缺失 UUID 自动回填。启动**不再执行**破坏性 `cleanupLegacyProjects`，旧版「有子任务即项目」的待办仅通过 `ProjectActions.previewLegacyTasksToProjects` / `convertLegacyTasksToProjects` 手动预览转换。
+5. **v8/v9 迁移与读时兼容**：`openAndMigrate` 幂等处理 `user_version = 0`（区分新建库与历史未打版本号桌面库）、`1..7 -> 8`，拒绝 `user_version > 8`；每次打开归一 `tasks.end = 0` 为 `NULL` 并修复 `done <-> exec_status` 不一致行；12 张同步事实表缺失 UUID 自动回填。启动**不再执行**破坏性 `cleanupLegacyProjects`，旧版「有子任务即项目」的待办仅通过 `ProjectActions.previewLegacyTasksToProjects` / `convertLegacyTasksToProjects` 手动预览转换。
 
 ---
 
@@ -238,7 +238,7 @@ Windows 桌面端围绕数据安全、多项目模型、自适应 UI、执行效
 | Phase 2 | 显式多项目模型 | ✅ 项目读自 `projects` 表、空项目/置顶/排序/三态流转；待规划主任务严格隔离；多级子任务与主任务进度分离；旧版「有子任务待办」手动预览转换；项目-记事关联与模板基础模型 |
 | Phase 3 | 响应式界面与色彩系统 | ✅ 最小 `840 × 580`、四档自适应断点与 `520dp` 内容保护；6dp 拖拽调宽与「恢复默认布局」；`DesignTokens` 与 `WCAG 2.1` 自动对比度引擎；双密度待办列表与 9 段式详情抽屉；全局搜索防抖与稳定 key |
 | Phase 4 | 今日待办与执行效率 | ✅ 今日重点（最多 3 项按日过期）、5 分区与三分组；未来 7 天 7 日分组与跨日拖拽改期；14 项行菜单、批量多选与 30 步撤销；组合筛选栏；`QuickAdd.parseRich` 与 `#` 项目联想 |
-| Phase 5 | 项目五大视图与增强能力 | ✅ Schema v8 / Backup v17 / 12 张同步表；列表/状态看板/日历/优先级/4 层连接图为项目默认视图；等待反馈跟进日期；6 套内置模板与自定义模板；项目-记事双向关联；连接图视口裁剪与聚焦高亮 |
+| Phase 5 | 项目五大视图与增强能力 | ✅ Schema v9 / Backup v19 / 12 张同步表；列表/状态看板/日历/优先级/4 层连接图为项目默认视图；等待反馈跟进日期；6 套内置模板与自定义模板；项目-记事双向关联；连接图视口裁剪与聚焦高亮 |
 | Phase 6 | 性能优化与兼容回归 | ✅ 消除 N+1、`DesktopDataCache` 快照与后台 `preload`；全迭代深树与 O(N) 环检测；500 层深树零栈溢出；`Phase6PerformanceTest` 与 `Phase6DataCompatTest` 基线；全量 515/515 测试通过（`desktopApp` 136 / `shared` 363 / `server` 16） |
 
 ### 文档索引

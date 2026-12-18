@@ -310,6 +310,40 @@ fun main(args: Array<String>) {
     val startInTray = args.any { it.equals("--tray", ignoreCase = true) || it.equals("--minimized", ignoreCase = true) }
     application {
         remember { DesktopApp.init() }
+        val startupError = DesktopApp.startupError.value
+        if (startupError != null) {
+            Window(
+                onCloseRequest = ::exitApplication,
+                title = "意栖 · 启动失败",
+                state = rememberWindowState(size = DpSize(620.dp, 360.dp)),
+            ) {
+                MaterialTheme(colorScheme = Pal.colorScheme(false)) {
+                    Surface(Modifier.fillMaxSize()) {
+                        Column(
+                            Modifier.fillMaxSize().padding(28.dp),
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Text("升级前备份失败，已停止迁移", style = MaterialTheme.typography.titleLarge)
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                startupError,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                "原数据库未被修改。请检查磁盘空间、备份目录权限或同名文件，然后重试。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(18.dp))
+                            TextButton(onClick = { DesktopApp.retryStartup() }) { Text("重试") }
+                        }
+                    }
+                }
+            }
+            return@application
+        }
         var visible by remember { mutableStateOf(!startInTray) }
         var showRequestSeq by remember { mutableStateOf(0L) }
         var showGlobalSearch by remember { mutableStateOf(false) }

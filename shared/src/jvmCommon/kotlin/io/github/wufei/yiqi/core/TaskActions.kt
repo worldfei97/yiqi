@@ -1,6 +1,7 @@
 package io.github.wufei.yiqi.core
 
 import io.github.wufei.yiqi.db.Db
+import io.github.wufei.yiqi.db.LegacyDataGuard
 import io.github.wufei.yiqi.db.Subs
 import io.github.wufei.yiqi.db.Tasks
 import io.github.wufei.yiqi.db.randomUuid
@@ -240,6 +241,7 @@ object TaskActions {
                 val existing = db.yiqi.tasksQueries.selectTaskById(taskId).executeAsOneOrNull()
                 if (existing == null || existing.deleted != 0L) continue
                 snapshots += snapshotOf(db, existing)
+                LegacyDataGuard.clearTaskProtection(db, existing.uuid)
                 db.yiqi.tasksQueries.softDeleteTask(nowMillis, nowMillis, taskId)
                 updated++
             }

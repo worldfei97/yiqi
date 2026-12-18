@@ -166,8 +166,8 @@ class Phase6DataCompatTest {
                     )
                 }
                 val db = SchemaMigrations.openAndMigrate(driver, now)
-                assertEquals(8L, SchemaMigrations.readUserVersion(driver), "target=$target")
-                assertEquals(8L, YiqiDatabase.Schema.version)
+                assertEquals(9L, SchemaMigrations.readUserVersion(driver), "target=$target")
+                assertEquals(9L, YiqiDatabase.Schema.version)
                 for (table in listOf("ideas", "habits", "habit_logs", "projects", "project_notes", "project_templates")) {
                     assertTrue(SchemaMigrations.tableExists(driver, table), "missing table $table from v$target")
                 }
@@ -230,7 +230,7 @@ class Phase6DataCompatTest {
             v11Ddl.forEach { driver.execute(null, it, 0, null) }
             driver.execute(null, "INSERT INTO tasks (title, done, created, due) VALUES ('v11旧完成任务', 1, 10, 20)", 0, null)
             val db = SchemaMigrations.openAndMigrate(driver, now)
-            assertEquals(8L, SchemaMigrations.readUserVersion(driver))
+            assertEquals(9L, SchemaMigrations.readUserVersion(driver))
             val oldTask = db.yiqi.tasksQueries.selectAllTasks().executeAsList().single()
             assertEquals("v11旧完成任务", oldTask.title)
             assertEquals(3L, oldTask.exec_status)
@@ -301,13 +301,13 @@ class Phase6DataCompatTest {
             assertNotNull(ProjectActions.linkNoteToProject(first, pid, nid, now + 7, uuid = "pn-restart"))
             assertNotNull(ProjectTemplates.saveProjectAsTemplate(first, pid, "重启模板", nowMillis = now + 8, uuid = "tpl-restart"))
             val baseline = signature(first)
-            assertEquals(8L, SchemaMigrations.readUserVersion(first.driver))
+            assertEquals(9L, SchemaMigrations.readUserVersion(first.driver))
             first.driver.close()
 
             for (restart in 1..4) {
                 val db = open()
                 try {
-                    assertEquals(8L, SchemaMigrations.readUserVersion(db.driver), "restart #$restart")
+                    assertEquals(9L, SchemaMigrations.readUserVersion(db.driver), "restart #$restart")
                     assertEquals(1, db.yiqi.projectsQueries.selectAllProjects().executeAsList().size)
                     assertEquals(1, db.yiqi.tasksQueries.selectAllTasks().executeAsList().size)
                     assertEquals(2, db.yiqi.subsQueries.selectAllSubs().executeAsList().size)
@@ -575,6 +575,7 @@ class Phase6DataCompatTest {
             val path = ex.requestURI.path
             ex.requestBody.use { it.readBytes() }
             when (path) {
+                "/api/v1/meta" -> respondJson(ex, 200, """{"protocol":2,"min_protocol":2}""")
                 "/api/v1/auth/login" -> respondJson(
                     ex, 200,
                     """{"account_id":"acc-p6","email":"ooo@example.com","access_token":"tok","refresh_token":"ref","expires_at":${now + 3_600_000L}}""",
@@ -841,7 +842,7 @@ class Phase6DataCompatTest {
             Backup.exportTo(out, db) { name -> File(mediaSrc, name).takeIf { it.isFile }?.readBytes() }
             val bytes = out.toByteArray()
             val dataJson = readZipDataJson(bytes)
-            assertEquals(17L, Json.parseToJsonElement(dataJson).jsonObject["schema"]!!.jsonPrimitive.content.toLong())
+            assertEquals(19L, Json.parseToJsonElement(dataJson).jsonObject["schema"]!!.jsonPrimitive.content.toLong())
 
             val res = Backup.importFrom(bytes, db2, mediaDst)
             assertEquals(2, res.projects)

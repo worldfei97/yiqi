@@ -24,6 +24,7 @@ kotlin {
         jvmMain.get().dependsOn(jvmCommon)
 
         commonMain.dependencies {
+            api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
             // TimeZone 出现在 QuickAdd.parse 的公开签名里，必须 api 外露
             api("org.jetbrains.kotlinx:kotlinx-datetime:0.8.0")
             api("app.cash.sqldelight:runtime:2.4.1")
@@ -31,7 +32,6 @@ kotlin {
         jvmCommon.dependencies {
             implementation("org.jetbrains.compose.material3:material3:1.9.0")
             implementation("org.jetbrains.compose.foundation:foundation:1.9.0")
-            api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
         }
         androidMain.dependencies {
             implementation("androidx.activity:activity-compose:1.9.3")

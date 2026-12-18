@@ -479,7 +479,10 @@ private fun MonthSplitView(
                                         )
                                         if (rowProject != null) {
                                             val tint = projectTint(rowProject, dark)
-                                            val projectText = Pal.projectTextTint(Color(rowProject.color.toInt()), dark)
+                                            val projectText = Pal.projectTextTint(
+                                                Color(rowProject.color.toInt()), dark,
+                                                softBg = MaterialTheme.colorScheme.surfaceContainerLow,
+                                            )
                                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
                                                 Box(Modifier.size(7.dp).clip(CircleShape).background(tint))
                                                 Spacer(Modifier.width(4.dp))
@@ -1064,7 +1067,8 @@ private fun TimelineCard(
             }
             if (project != null && block.groupCount <= 1) {
                 val tint = projectTint(project, dark)
-                val projectText = Pal.projectTextTint(Color(project.color.toInt()), dark)
+                // 项目名位于优先级色与卡片表面合成的真实背景上：按最终 fill 计算 4.5:1+
+                val projectText = Pal.projectTextTint(Color(project.color.toInt()), dark, softBg = fill)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(5.dp).clip(CircleShape).background(tint))
                     Spacer(Modifier.width(3.dp))

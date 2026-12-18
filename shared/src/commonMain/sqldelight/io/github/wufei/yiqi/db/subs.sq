@@ -50,6 +50,9 @@ UPDATE subs SET sort = ?, updated_at = ? WHERE _id = ?;
 updateSubPriority:
 UPDATE subs SET priority = ?, updated_at = ? WHERE _id = ?;
 
+updateSubParent:
+UPDATE subs SET parent_id = ?, updated_at = ? WHERE _id = ?;
+
 updateSubFull:
 UPDATE subs SET parent_id = ?, title = ?, done = ?, priority = ?, sort = ?, updated_at = ? WHERE _id = ?;
 

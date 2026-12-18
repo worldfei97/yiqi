@@ -8,6 +8,7 @@ import io.github.wufei.yiqi.db.Db
 import io.github.wufei.yiqi.db.Habit_logs
 import io.github.wufei.yiqi.db.Habits
 import io.github.wufei.yiqi.db.Ideas
+import io.github.wufei.yiqi.db.LegacyDataGuard
 import io.github.wufei.yiqi.db.Lists
 import io.github.wufei.yiqi.db.Notes
 import io.github.wufei.yiqi.db.Project_notes
@@ -49,16 +50,17 @@ import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 
 /**
- * 完整备份：data.json + 全部被引用的媒体文件（ZIP：`data.json + media/`，`app=yiqi`，`schema=17`）。
- * 旧版 schema <= 16 的 ZIP/JSON 仍可读——动态插行后自动运行 `DataMigrator.migrate` 完成四域数据归位；
- * 旧备份缺 `projects.default_view` / `tasks.exec_status/follow_up_date` / `project_notes` / `project_templates`
- * 时安全落默认值。
+ * 完整备份：data.json + 全部被引用的媒体文件（ZIP：`data.json + media/`，`app=yiqi`，`schema=19`）。
+ * - schema 19 在 `protection` 中携带旧版误删/解绑保护 UUID；
+ * - 旧版 schema <= 18 的 ZIP/JSON 仍可读：未知列（如历史开发版的 `pending`）按目标表现有列安全忽略，
+ *   旧备份缺 `projects.default_view` / `tasks.exec_status/follow_up_date` / `project_notes` / `project_templates`
+ *   时安全落默认值；schema < 19 导入时重新识别旧版清理并写入保护。
  */
 object Backup {
     const val MIME = "application/zip"
     const val APP = "yiqi"
     const val FORMAT = 1L
-    const val SCHEMA = 17L
+    const val SCHEMA = 19L
     private const val BLOB_PREFIX = "\u0001b64:"
     private val COLUMN = Regex("[A-Za-z_][A-Za-z0-9_]*")
     val TABLES = listOf(
@@ -190,8 +192,18 @@ object Backup {
             db.driver.execute(null, "UPDATE tasks SET exec_status = 3 WHERE done <> 0 AND exec_status <> 3", 0, null)
             db.driver.execute(null, "UPDATE tasks SET exec_status = 0 WHERE done = 0 AND exec_status = 3", 0, null)
 
+            // 导入会整表替换：先清空旧保护状态，再应用随包保护与本包识别结果
+            LegacyDataGuard.clearAllProtection(db)
+            applyCarriedProtection(db, root)
+            if (schema < SCHEMA) {
+                // 旧包（含历史开发版 schema 17/18）不带或只带部分保护信息：按稳定 UUID 重新识别
+                LegacyDataGuard.detectAndProtect(db, nowMillis)
+            } else {
+                LegacyDataGuard.rememberCleanupBases(db)
+            }
+
             if (schema <= 13L) {
-                DataMigrator.migrate(db, nowMillis)
+                DataMigrator.migrate(db, nowMillis, preserveUndatedTasksWithSubs = false)
             } else {
                 SchemaMigrations.backfillUuidsInTx(db, nowMillis)
             }
@@ -227,6 +239,33 @@ object Backup {
     }
 
     private class Payload(val root: JsonObject, val media: MutableMap<String, ByteArray>)
+
+    /**
+     * 应用备份携带的保护 UUID（schema 18/19）。只接受导入后仍存在的行，
+     * 避免旧状态污染新库；旧开发版 schema 18 的 `protection` 结构同样兼容。
+     */
+    private fun applyCarriedProtection(db: Db, root: JsonObject) {
+        val protection = root["protection"] as? JsonObject ?: return
+        val projectUuids = (protection["projects"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            .orEmpty()
+        val taskUuids = (protection["tasks"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            .orEmpty()
+        for (uuid in projectUuids) {
+            if (db.yiqi.projectsQueries.selectProjectIdByUuid(uuid).executeAsOneOrNull() != null) {
+                LegacyDataGuard.protectProject(db, uuid)
+            }
+        }
+        val bases = protection["task_bases"] as? JsonObject
+        for (uuid in taskUuids) {
+            if (db.yiqi.tasksQueries.selectTaskIdByUuid(uuid).executeAsOneOrNull() != null) {
+                LegacyDataGuard.protectTask(db, uuid)
+                (bases?.get(uuid) as? JsonObject)?.let { LegacyDataGuard.putCleanupBase(db, uuid, it) }
+            }
+        }
+        if (LegacyDataGuard.protectedKeys(db).isNotEmpty()) LegacyDataGuard.requestReplay(db)
+    }
 
     private fun parse(bytes: ByteArray): Payload {
         if (bytes.size >= 2 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()) {
@@ -280,6 +319,30 @@ object Backup {
             put("attachments", JsonArray(db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList().map(::attachmentJson)))
             put("project_notes", JsonArray(db.yiqi.project_notesQueries.selectAllProjectNotes().executeAsList().map(::projectNoteJson)))
             put("project_templates", JsonArray(db.yiqi.project_templatesQueries.selectAllProjectTemplates().executeAsList().map(::projectTemplateJson)))
+        })
+        put("db_schema", SchemaMigrations.CURRENT_VERSION)
+        put("protection", buildJsonObject {
+            put("task_bases", buildJsonObject {
+                for (uuid in LegacyDataGuard.protectedTaskUuids(db).sorted()) {
+                    LegacyDataGuard.cleanupBase(db, uuid)?.let { put(uuid, it) }
+                }
+            })
+            put(
+                "projects",
+                JsonArray(
+                    LegacyDataGuard.protectedProjectUuids(db).sorted().filter { uuid ->
+                        db.yiqi.projectsQueries.selectProjectIdByUuid(uuid).executeAsOneOrNull() != null
+                    }.map { JsonPrimitive(it) },
+                ),
+            )
+            put(
+                "tasks",
+                JsonArray(
+                    LegacyDataGuard.protectedTaskUuids(db).sorted().filter { uuid ->
+                        db.yiqi.tasksQueries.selectTaskIdByUuid(uuid).executeAsOneOrNull() != null
+                    }.map { JsonPrimitive(it) },
+                ),
+            )
         })
         if (settings != null) put("settings", settings)
     }
@@ -382,12 +445,15 @@ object Backup {
         put("uuid", r.uuid); put("updated_at", r.updated_at)
     }
 
-    /** 动态插行：列集来自 JSON 本身（旧备份缺新列也能进），列名过白名单正则。 */
+    /** 动态插行：列集来自 JSON 本身（旧备份缺新列/带历史多余列也能导入），列名过白名单并按目标表实际列过滤。 */
     private fun insertRow(db: Db, table: String, row: JsonObject) {
+        val targetColumns = SchemaMigrations.tableColumns(db.driver, table)
         val cols = ArrayList<String>(row.size)
         val values = ArrayList<Any?>(row.size)
         for ((key, value) in row) {
             if (!COLUMN.matches(key)) throw IllegalArgumentException("非法列名 $key")
+            // 历史开发版备份可能带 pending 等当前 schema 不存在的列：安全忽略，绝不报 no such column
+            if (key !in targetColumns) continue
             cols.add(key)
             var v: Any? = sqlValue(value)
             // 旧备份/旧客户端可能把「无结束时间」写成 0，导入时归一为 NULL。

@@ -107,6 +107,11 @@ import io.github.wufei.yiqi.core.ProjectActions
 import io.github.wufei.yiqi.core.ProjectMath
 import io.github.wufei.yiqi.core.QuickAdd
 import io.github.wufei.yiqi.core.Reminds
+import io.github.wufei.yiqi.core.SubtaskBaseline
+import io.github.wufei.yiqi.core.SubtaskEdit
+import io.github.wufei.yiqi.core.SubtaskEditing
+import io.github.wufei.yiqi.core.TaskEditMerge
+import io.github.wufei.yiqi.core.TaskEditPatch
 import io.github.wufei.yiqi.core.TaskGrouper
 import io.github.wufei.yiqi.core.TaskTime
 import io.github.wufei.yiqi.db.Notes
@@ -356,6 +361,8 @@ fun EditorDialog(
             }
         } ?: emptyList()
     }
+    // 子任务编辑起点快照：保存时只写用户真正改过/删除的行，绝不覆盖并发新增/修改
+    val subsBaseline = remember(existing) { existing?.let { SubtaskEditing.capture(db, it._id) } }
     val initialTitle = remember(existing, prefillTitle) { existing?.title ?: prefillTitle ?: "" }
     val initialNote = remember(existing, prefillNote) { existing?.note ?: prefillNote ?: "" }
     // 项目主任务允许 due = null（待排期）；普通待办维持 due 必填（默认今天时间）
@@ -431,6 +438,12 @@ fun EditorDialog(
         matchRelatedNotes(aliveNotes, title, currentProject?.title)
     }
     val initialDone = isTaskDoneFlag(existing?.done)
+    // 用户显式触碰标记：即使重新选回原值/「无项目」，也视为主动意图，优先于并发远端值
+    var projectTouchedFlag by remember(existing) { mutableStateOf(false) }
+    var dueTouchedFlag by remember(existing) { mutableStateOf(false) }
+    var endTouchedFlag by remember(existing) { mutableStateOf(false) }
+    var priorityTouchedFlag by remember(existing) { mutableStateOf(false) }
+    var remindersTouchedFlag by remember(existing) { mutableStateOf(false) }
 
     val hasChanges = title != initialTitle ||
         note != initialNote ||
@@ -481,6 +494,8 @@ fun EditorDialog(
             }
             end = null
         }
+        dueTouchedFlag = true
+        endTouchedFlag = true
         orphanDateWarning = false
         highlightDateRow = false
     }
@@ -562,20 +577,48 @@ fun EditorDialog(
                 val pending = newSubText.text.trim()
                 if (pending.isNotEmpty()) add(SubDraft(title = pending, done = false))
             }
-            // 待排期主任务（due = null）不写提醒与结束时间
-            val effectiveDue = due ?: if (projectId == null) {
-                TaskTime.defaultTodayDueMillis(System.currentTimeMillis(), desktopZone)
-            } else null
-            val effectiveEnd = if (effectiveDue == null) null else end?.takeIf { it > effectiveDue }
-            val effectiveReminders = if (effectiveDue == null) emptyList() else reminders
             val wasDone = isTaskDoneFlag(existing?.done)
-            saveTask(
-                existing, title.trim(), note.trimEnd(), priority, effectiveDue, effectiveEnd,
-                selectedListId, projectId, effectiveReminders, originalReminders, finalSubs, sourceIdeaId, allowDropAttachments,
-                done = doneDraft,
-                execStatus = if (doneDraft) ProjectMath.TaskExecStatus.DONE else ProjectMath.TaskExecStatus.normalize(execStatusDraft, 0L),
-                followUpDate = followUpDateDraft,
-            )
+            if (existing != null) {
+                // 既有任务：按打开时快照做字段级合并，未触碰字段取保存时库内最新值
+                val patch = TaskEditPatch(
+                    title = title.trim(),
+                    titleTouched = title.trim() != initialTitle.trim(),
+                    note = note.trimEnd(),
+                    noteTouched = note.trimEnd() != initialNote,
+                    priority = priority,
+                    priorityTouched = priorityTouchedFlag || priority != initialPriority,
+                    due = due,
+                    dueTouched = dueTouchedFlag || due != initialDue,
+                    end = end,
+                    endTouched = endTouchedFlag || end != initialEnd,
+                    listId = selectedListId,
+                    listTouched = selectedListId != existing.list_id,
+                    projectId = projectId,
+                    projectTouched = projectTouchedFlag || projectId != initialProjectId,
+                    done = doneDraft,
+                    doneTouched = doneDraft != initialDone,
+                    execStatus = execStatusDraft,
+                    execTouched = execStatusDraft != initialExecStatus,
+                    followUpDate = followUpDateDraft,
+                    followUpTouched = followUpDateDraft != initialFollowUpDate,
+                    reminders = reminders,
+                    remindersTouched = remindersTouchedFlag || reminders != originalReminders,
+                )
+                saveTaskMerged(existing, patch, subsBaseline, finalSubs, sourceIdeaId, allowDropAttachments)
+            } else {
+                val effectiveDue = due ?: if (projectId == null) {
+                    TaskTime.defaultTodayDueMillis(System.currentTimeMillis(), desktopZone)
+                } else null
+                val effectiveEnd = if (effectiveDue == null) null else end?.takeIf { it > effectiveDue }
+                val effectiveReminders = if (effectiveDue == null) emptyList() else reminders
+                saveTask(
+                    existing, title.trim(), note.trimEnd(), priority, effectiveDue, effectiveEnd,
+                    selectedListId, projectId, effectiveReminders, originalReminders, finalSubs, sourceIdeaId, allowDropAttachments,
+                    done = doneDraft,
+                    execStatus = if (doneDraft) ProjectMath.TaskExecStatus.DONE else ProjectMath.TaskExecStatus.normalize(execStatusDraft, 0L),
+                    followUpDate = followUpDateDraft,
+                )
+            }
             if (existing != null && doneDraft != wasDone) {
                 onToggleTaskDone?.invoke(existing._id, doneDraft)
                 if (doneDraft) DesktopPetController.onYiqiGoalCompleted(title.trim())
@@ -704,9 +747,10 @@ fun EditorDialog(
                                     .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f))
                                     .clickable {
                                         title = parsed.title + restLines
-                                        if (parsed.due > 0L) due = parsed.due
-                                        if (parsed.end > 0L) end = parsed.end else if (parsed.due > 0L) end = null
-                                        if (parsed.priority > 0) priority = parsed.priority.toLong()
+                                        if (parsed.due > 0L) { due = parsed.due; dueTouchedFlag = true }
+                                        if (parsed.end > 0L) { end = parsed.end; endTouchedFlag = true }
+                                        else if (parsed.due > 0L) { end = null; endTouchedFlag = true }
+                                        if (parsed.priority > 0) { priority = parsed.priority.toLong(); priorityTouchedFlag = true }
                                     }
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                             ) {
@@ -732,8 +776,12 @@ fun EditorDialog(
                                     onClick = {
                                         showProjectMenu = false
                                         projectId = null
+                                        projectTouchedFlag = true
                                         if (due == null) {
                                             due = TaskTime.defaultTodayDueMillis(System.currentTimeMillis(), desktopZone)
+                                            end = null
+                                            dueTouchedFlag = true
+                                            endTouchedFlag = true
                                             orphanDateWarning = true
                                             highlightDateRow = true
                                         }
@@ -765,6 +813,7 @@ fun EditorDialog(
                                         onClick = {
                                             showProjectMenu = false
                                             projectId = p._id
+                                            projectTouchedFlag = true
                                             orphanDateWarning = false
                                             highlightDateRow = false
                                         },
@@ -847,6 +896,7 @@ fun EditorDialog(
                             ) {
                                 if (due == null) {
                                     due = TaskTime.defaultTodayDueMillis(System.currentTimeMillis(), desktopZone)
+                                    dueTouchedFlag = true
                                 } else {
                                     datePick = true
                                 }
@@ -878,7 +928,7 @@ fun EditorDialog(
                                             if (selected) Pal.priorityColor(v, dark) else MaterialTheme.colorScheme.outlineVariant,
                                             RoundedCornerShape(DesignTokens.chip),
                                         )
-                                        .clickable { priority = v }
+                                        .clickable { priority = v; priorityTouchedFlag = true }
                                         .padding(horizontal = 14.dp, vertical = 5.dp),
                                 ) {
                                     Text(
@@ -1557,6 +1607,8 @@ fun EditorDialog(
                         val pair = TaskTime.shiftToDate(due, end, d, desktopZone)
                         due = pair.due
                         end = pair.end
+                        dueTouchedFlag = true
+                        endTouchedFlag = true
                         orphanDateWarning = false
                         highlightDateRow = false
                     }
@@ -1588,6 +1640,7 @@ fun EditorDialog(
                     val pair = TaskTime.shiftStartKeepingDuration(due, end, newDue)
                     due = pair.due
                     end = pair.end
+                    dueTouchedFlag = true
                     timePick = false
                 }) { Text("确定") }
             },
@@ -1613,11 +1666,11 @@ fun EditorDialog(
                 TextButton(onClick = {
                     val day = local(due!!).date
                     val picked = day.atTime(LocalTime(state.hour, state.minute)).toInstant(desktopZone).toEpochMilliseconds()
-                    if (picked > due!!) end = picked
+                    if (picked > due!!) { end = picked; endTouchedFlag = true }
                     endPick = false
                 }) { Text("确定") }
             },
-            dismissButton = { TextButton(onClick = { end = null; endPick = false }) { Text("清除") } },
+            dismissButton = { TextButton(onClick = { end = null; endTouchedFlag = true; endPick = false }) { Text("清除") } },
         )
     }
     if (confirmDelete && existing != null) {
@@ -1633,7 +1686,7 @@ fun EditorDialog(
                 TextButton(onClick = {
                     confirmDelete = false
                     val now = System.currentTimeMillis()
-                    db.yiqi.tasksQueries.softDeleteTask(now, now, existing._id)
+                    ProjectActions.softDeleteMainTask(db, existing._id, now)
                     DesktopApp.bump()
                     onClose()
                 }) { Text("删除", color = Pal.dangerColor(dark)) }
@@ -1679,10 +1732,10 @@ fun EditorDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp)
                             .clip(RoundedCornerShape(DesignTokens.button))
-                            .clickable { reminders = emptyList() }
+                            .clickable { reminders = emptyList(); remindersTouchedFlag = true }
                             .padding(horizontal = 4.dp),
                     ) {
-                        RadioButton(selected = reminders.isEmpty(), onClick = { reminders = emptyList() })
+                        RadioButton(selected = reminders.isEmpty(), onClick = { reminders = emptyList(); remindersTouchedFlag = true })
                         Spacer(Modifier.width(6.dp))
                         Text("不提醒", fontSize = 14.sp)
                     }
@@ -1697,6 +1750,7 @@ fun EditorDialog(
                                     } else {
                                         (reminders + minutes).distinct().sorted()
                                     }
+                                    remindersTouchedFlag = true
                                 }
                                 .padding(horizontal = 4.dp),
                         ) {
@@ -1719,6 +1773,7 @@ fun EditorDialog(
             dismissButton = {
                 TextButton(onClick = {
                     reminders = originalReminders
+                    remindersTouchedFlag = false
                     showReminders = false
                 }) { Text("重置") }
             },
@@ -1731,6 +1786,7 @@ fun EditorDialog(
             onSaved = { newId ->
                 projectOptions = db.yiqi.projectsQueries.selectAliveProjects().executeAsList()
                 projectId = newId
+                projectTouchedFlag = true
                 orphanDateWarning = false
                 highlightDateRow = false
                 showNewProjectDialog = false
@@ -1765,6 +1821,35 @@ fun EditorDialog(
     }
 }
 
+/**
+ * 既有任务保存入口（真实 Compose 保存按钮最终调用）：
+ * - 主任务走 [TaskEditMerge] 字段级合并，未触碰字段取库内最新值、无变化零写入；
+ * - 子任务走 [SubtaskEditing] 快照差分，不删除并发新增、不覆盖并发修改。
+ */
+private fun saveTaskMerged(
+    existing: Tasks,
+    patch: TaskEditPatch,
+    subsBaseline: SubtaskBaseline?,
+    subs: List<SubDraft>,
+    sourceIdeaId: Long? = null,
+    allowDropAttachments: Boolean = true,
+) {
+    val db = DesktopApp.db
+    val now = System.currentTimeMillis()
+    TaskEditMerge.apply(db, existing._id, patch, now)
+    val edits = orderedDraftTree(subs).map { (s, _) ->
+        SubtaskEdit(
+            key = s.key,
+            parentKey = s.parentKey,
+            existingId = s.existingId,
+            title = s.title.trim(),
+            done = s.done,
+            priority = Pal.normalizePriority(s.priority),
+        )
+    }
+    SubtaskEditing.saveEditor(db, existing._id, subsBaseline, edits, now)
+}
+
 private fun saveTask(
     existing: Tasks?,
     title: String,
@@ -1786,51 +1871,19 @@ private fun saveTask(
     val db = DesktopApp.db
     val now = System.currentTimeMillis()
     fun replaceSubs(taskId: Long) {
-        val prevSubs = db.yiqi.subsQueries.selectForTask(taskId).executeAsList()
-        val keptIds = subs.mapNotNullTo(HashSet()) { it.existingId }
-        for (old in prevSubs) {
-            if (old._id !in keptIds) {
-                db.yiqi.subsQueries.softDeleteSub(now, now, old._id)
-            }
+        // 兼容旧调用入口：以保存时快照为基线（不删除未提交行），新草稿按临时键建立层级
+        val baseline = SubtaskEditing.capture(db, taskId)
+        val edits = orderedDraftTree(subs).map { (s, _) ->
+            SubtaskEdit(
+                key = s.key,
+                parentKey = s.parentKey,
+                existingId = s.existingId,
+                title = s.title,
+                done = s.done,
+                priority = Pal.normalizePriority(s.priority),
+            )
         }
-        val keyToDbId = HashMap<String, Long>()
-        for (s in subs) {
-            s.existingId?.let { keyToDbId[s.key] = it }
-        }
-        val ordered = orderedDraftTree(subs)
-        val siblingIndexByParent = HashMap<String?, Long>()
-        for ((s, _) in ordered) {
-            val resolvedParentId = s.parentKey?.let { keyToDbId[it] }
-            val sort = siblingIndexByParent[s.parentKey] ?: 0L
-            siblingIndexByParent[s.parentKey] = sort + 1L
-            val normPrio = Pal.normalizePriority(s.priority)
-            val doneFlag = if (s.done) 1L else 0L
-            if (s.existingId != null) {
-                db.yiqi.subsQueries.updateSubFull(
-                    parent_id = resolvedParentId,
-                    title = s.title.trim(),
-                    done = doneFlag,
-                    priority = normPrio,
-                    sort = sort,
-                    updated_at = now,
-                    _id = s.existingId,
-                )
-            } else {
-                val uuid = UUID.randomUUID().toString()
-                db.yiqi.subsQueries.insertSubTree(
-                    task = taskId,
-                    parent_id = resolvedParentId,
-                    title = s.title.trim(),
-                    done = doneFlag,
-                    priority = normPrio,
-                    sort = sort,
-                    deleted = 0L,
-                    uuid = uuid,
-                    updated_at = now,
-                )
-                keyToDbId[s.key] = db.yiqi.subsQueries.selectSubIdByUuid(uuid).executeAsOne()
-            }
-        }
+        SubtaskEditing.save(db, taskId, baseline, edits, now, legacyDraft = false)
     }
     if (existing != null) {
         db.yiqi.transaction {

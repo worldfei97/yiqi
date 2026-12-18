@@ -852,35 +852,26 @@ fun ProjectGraphCanvas(
             val chPx = with(density) { layout.canvasHeight.dp.toPx() }
 
             fun fitReadable() {
-                if (cwPx <= 0f || chPx <= 0f) {
-                    scale = 1f
-                    panX = 0f
-                    panY = 0f
-                    return
-                }
-                val rawFit = minOf((viewW - 48f) / cwPx, (viewH - 48f) / chPx)
-                val fit = rawFit.coerceIn(0.72f, 1.08f)
-                scale = fit
-                val scaledW = cwPx * fit
-                panX = if (scaledW > viewW - 48f) 24f else (viewW - scaledW) / 2f
-                panY = (viewH - chPx * fit) / 2f
+                val fit = GraphViewportPolicy.fit(
+                    cwPx, chPx, viewW, viewH, density.density,
+                    minScale = 0.72f, maxScale = 1.08f, readableClamp = true,
+                )
+                scale = fit.scale
+                panX = fit.panX
+                panY = fit.panY
             }
 
             fun fitEntireGraph() {
-                if (cwPx <= 0f || chPx <= 0f) {
-                    scale = 1f
-                    panX = 0f
-                    panY = 0f
-                    return
-                }
-                val rawFit = minOf((viewW - 48f) / cwPx, (viewH - 48f) / chPx)
-                val fit = rawFit.coerceIn(0.45f, 1.08f)
-                scale = fit
-                panX = (viewW - cwPx * fit) / 2f
-                panY = (viewH - chPx * fit) / 2f
+                val fit = GraphViewportPolicy.fit(
+                    cwPx, chPx, viewW, viewH, density.density,
+                    minScale = 0.25f, maxScale = 1.08f, readableClamp = false,
+                )
+                scale = fit.scale
+                panX = fit.panX
+                panY = fit.panY
             }
 
-            LaunchedEffect(focusedTaskId, items.isEmpty()) {
+            LaunchedEffect(focusedTaskId, items.isEmpty(), viewW, viewH) {
                 fitReadable()
             }
 
@@ -902,7 +893,7 @@ fun ProjectGraphCanvas(
                                     val delta = ev.changes.firstOrNull()?.scrollDelta?.y ?: 0f
                                     if (delta != 0f) {
                                         val factor = if (delta < 0f) 1.09f else 0.91f
-                                        val nextScale = (scale * factor).coerceIn(0.45f, 1.45f)
+                                        val nextScale = (scale * factor).coerceIn(0.25f, 1.45f)
                                         val cursor = ev.changes.firstOrNull()?.position ?: Offset(viewW / 2f, viewH / 2f)
                                         val ratio = nextScale / scale
                                         panX = cursor.x - (cursor.x - panX) * ratio
@@ -1110,18 +1101,19 @@ fun ProjectGraphCanvas(
                             onClick = {
                                 val targetNode = layout.nodes.firstOrNull { it.projectTaskId == focusedTaskId && it.kind == GraphNodeKind.PROJECT }
                                 if (targetNode != null) {
-                                    val nextScale = scale.coerceAtLeast(0.9f).coerceIn(0.45f, 1.45f)
+                                    val nextScale = scale.coerceAtLeast(0.9f).coerceIn(0.25f, 1.45f)
                                     scale = nextScale
                                     val cxPx = with(density) { (targetNode.x + targetNode.width / 2f).dp.toPx() } * nextScale
                                     val cyPx = with(density) { (targetNode.y + targetNode.height / 2f).dp.toPx() } * nextScale
-                                    panX = viewW / 2f - cxPx
-                                    panY = viewH / 2f - cyPx
+                                    val fp = GraphViewportPolicy.focusPan(viewW, viewH, density.density, cxPx, cyPx)
+                                    panX = fp.first
+                                    panY = fp.second
                                 }
                             },
                         ) { Text("聚焦选中", fontSize = 12.sp, maxLines = 1, softWrap = false) }
-                        TextButton(onClick = { scale = (scale - 0.12f).coerceIn(0.45f, 1.45f) }) { Text("−", fontSize = 14.sp) }
+                        TextButton(onClick = { scale = (scale - 0.12f).coerceIn(0.25f, 1.45f) }) { Text("−", fontSize = 14.sp) }
                         TextButton(onClick = { scale = 1f }) { Text("${(scale * 100).roundToInt()}%", fontSize = 12.sp) }
-                        TextButton(onClick = { scale = (scale + 0.12f).coerceIn(0.45f, 1.45f) }) { Text("+", fontSize = 14.sp) }
+                        TextButton(onClick = { scale = (scale + 0.12f).coerceIn(0.25f, 1.45f) }) { Text("+", fontSize = 14.sp) }
                         TextButton(onClick = { fitEntireGraph() }) { Text("适应全图", fontSize = 12.sp) }
                         TextButton(onClick = onExpandAll) { Text("全部展开", fontSize = 12.sp) }
                         TextButton(onClick = onCollapseAll) { Text("全部折叠", fontSize = 12.sp) }
@@ -1589,27 +1581,24 @@ fun ProjectHierarchyGraphCanvas(
             val chPx = with(density) { layout.canvasHeight.dp.toPx() }
 
             fun fitReadable() {
-                if (cwPx <= 0f || chPx <= 0f) {
-                    scale = 1f; panX = 0f; panY = 0f; return
-                }
-                val rawFit = minOf((viewW - 48f) / cwPx, (viewH - 48f) / chPx)
-                val fit = rawFit.coerceIn(0.72f, 1.08f)
-                scale = fit
-                val scaledW = cwPx * fit
-                panX = if (scaledW > viewW - 48f) 24f else (viewW - scaledW) / 2f
-                panY = (viewH - chPx * fit) / 2f
+                val fit = GraphViewportPolicy.fit(
+                    cwPx, chPx, viewW, viewH, density.density,
+                    minScale = 0.72f, maxScale = 1.08f, readableClamp = true,
+                )
+                scale = fit.scale
+                panX = fit.panX
+                panY = fit.panY
             }
             fun fitEntireGraph() {
-                if (cwPx <= 0f || chPx <= 0f) {
-                    scale = 1f; panX = 0f; panY = 0f; return
-                }
-                val rawFit = minOf((viewW - 48f) / cwPx, (viewH - 48f) / chPx)
-                val fit = rawFit.coerceIn(0.45f, 1.08f)
-                scale = fit
-                panX = (viewW - cwPx * fit) / 2f
-                panY = (viewH - chPx * fit) / 2f
+                val fit = GraphViewportPolicy.fit(
+                    cwPx, chPx, viewW, viewH, density.density,
+                    minScale = 0.25f, maxScale = 1.08f, readableClamp = false,
+                )
+                scale = fit.scale
+                panX = fit.panX
+                panY = fit.panY
             }
-            LaunchedEffect(focusedProjectId, projects.isEmpty()) { fitReadable() }
+            LaunchedEffect(focusedProjectId, projects.isEmpty(), viewW, viewH) { fitReadable() }
 
             Box(
                 Modifier.fillMaxSize()
@@ -1628,7 +1617,7 @@ fun ProjectHierarchyGraphCanvas(
                                     val delta = ev.changes.firstOrNull()?.scrollDelta?.y ?: 0f
                                     if (delta != 0f) {
                                         val factor = if (delta < 0f) 1.09f else 0.91f
-                                        val nextScale = (scale * factor).coerceIn(0.45f, 1.45f)
+                                        val nextScale = (scale * factor).coerceIn(0.25f, 1.45f)
                                         val cursor = ev.changes.firstOrNull()?.position ?: Offset(viewW / 2f, viewH / 2f)
                                         val ratio = nextScale / scale
                                         panX = cursor.x - (cursor.x - panX) * ratio
@@ -1857,19 +1846,20 @@ fun ProjectHierarchyGraphCanvas(
                                     it.taskId == focusTargetId || (it.kind == GraphNodeKind.TASK && it.projectTaskId == focusTargetId)
                                 }
                                 if (targetNode != null) {
-                                    val nextScale = scale.coerceAtLeast(0.9f).coerceIn(0.45f, 1.45f)
+                                    val nextScale = scale.coerceAtLeast(0.9f).coerceIn(0.25f, 1.45f)
                                     scale = nextScale
                                     val cxPx = with(density) { (targetNode.x + targetNode.width / 2f).dp.toPx() } * nextScale
                                     val cyPx = with(density) { (targetNode.y + targetNode.height / 2f).dp.toPx() } * nextScale
-                                    panX = viewW / 2f - cxPx
-                                    panY = viewH / 2f - cyPx
+                                    val fp = GraphViewportPolicy.focusPan(viewW, viewH, density.density, cxPx, cyPx)
+                                    panX = fp.first
+                                    panY = fp.second
                                 }
                                 onFocusTask(focusTargetId)
                             },
                         ) { Text("聚焦选中", fontSize = 12.sp, maxLines = 1, softWrap = false) }
-                        TextButton(onClick = { scale = (scale - 0.12f).coerceIn(0.45f, 1.45f) }) { Text("−", fontSize = 14.sp) }
+                        TextButton(onClick = { scale = (scale - 0.12f).coerceIn(0.25f, 1.45f) }) { Text("−", fontSize = 14.sp) }
                         TextButton(onClick = { scale = 1f }) { Text("${(scale * 100).roundToInt()}%", fontSize = 12.sp) }
-                        TextButton(onClick = { scale = (scale + 0.12f).coerceIn(0.45f, 1.45f) }) { Text("+", fontSize = 14.sp) }
+                        TextButton(onClick = { scale = (scale + 0.12f).coerceIn(0.25f, 1.45f) }) { Text("+", fontSize = 14.sp) }
                         TextButton(onClick = { fitEntireGraph() }) { Text("适应全图", fontSize = 12.sp) }
                         TextButton(onClick = onExpandAll) { Text("全部展开", fontSize = 12.sp) }
                         TextButton(onClick = onCollapseAll) { Text("全部折叠", fontSize = 12.sp) }

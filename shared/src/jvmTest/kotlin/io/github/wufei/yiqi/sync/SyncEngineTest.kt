@@ -631,6 +631,8 @@ class SyncEngineTest {
             val query = ex.requestURI.rawQuery ?: ""
             ex.requestBody.use { it.readBytes() }
             when {
+                path == "/api/v1/meta" ->
+                    respondJson(ex, 200, """{"protocol":2,"min_protocol":2}""")
                 path == "/api/v1/auth/login" -> {
                     respondJson(ex, 200, """{"account_id":"acc1","email":"g2@example.com","access_token":"tok","refresh_token":"ref","expires_at":${now + 3_600_000L}}""")
                 }
@@ -701,6 +703,8 @@ class SyncEngineTest {
             val path = ex.requestURI.path
             ex.requestBody.use { it.readBytes() }
             when {
+                path == "/api/v1/meta" ->
+                    respondJson(ex, 200, """{"protocol":2,"min_protocol":2}""")
                 path == "/api/v1/auth/login" -> {
                     respondJson(ex, 200, """{"account_id":"acc1","email":"g3@example.com","access_token":"tok","refresh_token":"ref","expires_at":${now + 3_600_000L}}""")
                 }
@@ -802,14 +806,14 @@ class SyncEngineTest {
             val path = ex.requestURI.path
             ex.requestBody.use { it.readBytes() }
             when (path) {
-                "/api/v1/auth/login" -> {
-                    respondJson(ex, 200, """{"account_id":"acc1","email":"g6@example.com","access_token":"tok","refresh_token":"ref","expires_at":${now + 3_600_000L}}""")
-                }
-                "/api/v1/sync/pull" -> {
+                "/api/v1/meta", "/api/v1/sync/pull" -> {
                     val html = "<html><body>Captive Portal Login</body></html>".toByteArray(StandardCharsets.UTF_8)
                     ex.responseHeaders.add("Content-Type", "text/html")
                     ex.sendResponseHeaders(200, html.size.toLong())
                     ex.responseBody.use { it.write(html) }
+                }
+                "/api/v1/auth/login" -> {
+                    respondJson(ex, 200, """{"account_id":"acc1","email":"g6@example.com","access_token":"tok","refresh_token":"ref","expires_at":${now + 3_600_000L}}""")
                 }
                 else -> respondJson(ex, 404, """{"error":"not_found"}""")
             }
@@ -875,6 +879,8 @@ class SyncEngineTest {
             val path = ex.requestURI.path
             ex.requestBody.use { it.readBytes() }
             when (path) {
+                "/api/v1/meta" ->
+                    respondJson(ex, 200, """{"protocol":2,"min_protocol":2}""")
                 "/api/v1/auth/login" -> {
                     respondJson(ex, 200, """{"account_id":"acc1","email":"g7@example.com","access_token":"tok","refresh_token":"ref","expires_at":${now + 3_600_000L}}""")
                 }
@@ -1074,6 +1080,8 @@ class SyncEngineTest {
             val path = ex.requestURI.path
             ex.requestBody.use { it.readBytes() }
             when (path) {
+                "/api/v1/meta" ->
+                    respondJson(ex, 200, """{"protocol":2,"min_protocol":2}""")
                 "/api/v1/auth/login" -> respondJson(
                     ex,
                     200,
