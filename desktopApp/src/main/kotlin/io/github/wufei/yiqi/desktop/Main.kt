@@ -187,9 +187,11 @@ fun computeAdaptiveShellLayout(
     drawerOpen: Boolean,
     sidebarWidthOverrideDp: Float? = null,
     drawerWidthOverrideDp: Float? = null,
+    compactSidebarExpanded: Boolean = false,
 ): AdaptiveShellLayout {
     val sidebarCompact = windowWidthDp < 1200f
-    val collapsed = sidebarCompact || userCollapsedSidebar
+    // 紧凑档下用户可点击箭头 / Ctrl+\ 临时展开侧栏，不改写 sidebar_collapsed 偏好
+    val collapsed = if (sidebarCompact) !compactSidebarExpanded else userCollapsedSidebar
     val sidebarWidthDp = when {
         collapsed -> DesignTokens.SIDEBAR_COMPACT_DP.toInt()
         sidebarWidthOverrideDp != null && sidebarWidthOverrideDp.isFinite() ->
@@ -650,6 +652,16 @@ fun MainRoot(
     var habitsSecCollapsed by remember { mutableStateOf(DesktopApp.prefSidebarSectionCollapsed("habits")) }
     var notesSecCollapsed by remember { mutableStateOf(DesktopApp.prefSidebarSectionCollapsed("notes")) }
     val exitRequested = DesktopApp.exitRequested.value
+    // 紧凑窗口（< 1200dp）下侧栏的临时展开态：仅本次会话有效，不写入 sidebar_collapsed 偏好
+    var compactSidebarExpanded by remember { mutableStateOf(false) }
+    val currentWindowWidthDp = remember { mutableStateOf(1200f) }
+    fun toggleSidebarCollapsed() {
+        if (currentWindowWidthDp.value < 1200f) {
+            compactSidebarExpanded = !compactSidebarExpanded
+        } else {
+            DesktopApp.setSidebarCollapsed(!sidebarCollapsed)
+        }
+    }
 
     // 右栏抽屉（编辑已有待办、习惯详情）不拦截主界面交互，不计入 modal
     val taskDrawerOpen = editing != null && editing!! > 0
@@ -718,7 +730,7 @@ fun MainRoot(
     // Ctrl+1/2/3/4 高频切域：每次重组后重新登记最新闭包，避免捕获过期状态
     SideEffect {
         onRegisterSidebarToggle {
-            DesktopApp.setSidebarCollapsed(!sidebarCollapsed)
+            toggleSidebarCollapsed()
         }
         onRegisterDomainShortcut { idx ->
             when (idx) {
@@ -793,6 +805,10 @@ fun MainRoot(
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val windowWidthDp = maxWidth.value
+            SideEffect { currentWindowWidthDp.value = windowWidthDp }
+            LaunchedEffect(windowWidthDp >= 1200f) {
+                if (windowWidthDp >= 1200f) compactSidebarExpanded = false
+            }
             val drawerOpen = (editing != null && editing!! > 0) || habitDetail != null
             var sidebarPreviewDp by remember { mutableStateOf<Float?>(null) }
             var drawerPreviewDp by remember { mutableStateOf<Float?>(null) }
@@ -802,8 +818,9 @@ fun MainRoot(
                 drawerOpen = drawerOpen,
                 sidebarWidthOverrideDp = sidebarPreviewDp ?: sidebarOverrideDp,
                 drawerWidthOverrideDp = drawerPreviewDp ?: drawerOverrideDp,
+                compactSidebarExpanded = compactSidebarExpanded,
             )
-            val sidebarVisuallyCollapsed = sidebarCollapsed || shellLayout.sidebarCompact
+            val sidebarVisuallyCollapsed = if (shellLayout.sidebarCompact) !compactSidebarExpanded else sidebarCollapsed
             val expandedSidebar = !sidebarVisuallyCollapsed
             val sidebarColumnWidthDp = if (expandedSidebar) {
                 (shellLayout.sidebarWidthDp - 6f).coerceAtLeast(DesignTokens.SIDEBAR_COMPACT_DP)
@@ -822,7 +839,8 @@ fun MainRoot(
                 widthDp = sidebarColumnWidthDp,
                 collapsed = sidebarVisuallyCollapsed,
                 onToggleCollapsed = {
-                    DesktopApp.setSidebarCollapsed(!sidebarCollapsed)
+                    if (shellLayout.sidebarCompact) compactSidebarExpanded = !compactSidebarExpanded
+                    else DesktopApp.setSidebarCollapsed(!sidebarCollapsed)
                 },
                 tasksCollapsed = tasksSecCollapsed,
                 onToggleTasksCollapsed = {
@@ -842,14 +860,38 @@ fun MainRoot(
                     notesSecCollapsed = next
                     DesktopApp.setSidebarSectionCollapsed("notes", next)
                 },
-                onGlobalSearch = onOpenGlobalSearch,
-                onSelect = { key -> selectSidebar(key) },
-                onNewList = { showNewList = true },
-                onStyleList = { styleList = it },
-                onRenameList = { renameList = it },
-                onDeleteList = { deleteList = it },
-                onTrash = { guardedNavigate { pane = "trash" } },
-                onSettings = { guardedNavigate { pane = "settings" } },
+                onGlobalSearch = {
+                    compactSidebarExpanded = false
+                    onOpenGlobalSearch()
+                },
+                onSelect = { key ->
+                    compactSidebarExpanded = false
+                    selectSidebar(key)
+                },
+                onNewList = {
+                    compactSidebarExpanded = false
+                    showNewList = true
+                },
+                onStyleList = {
+                    compactSidebarExpanded = false
+                    styleList = it
+                },
+                onRenameList = {
+                    compactSidebarExpanded = false
+                    renameList = it
+                },
+                onDeleteList = {
+                    compactSidebarExpanded = false
+                    deleteList = it
+                },
+                onTrash = {
+                    compactSidebarExpanded = false
+                    guardedNavigate { pane = "trash" }
+                },
+                onSettings = {
+                    compactSidebarExpanded = false
+                    guardedNavigate { pane = "settings" }
+                },
                 selectedProjectId = selectedProjectId,
                 projectsCollapsed = projectsSecCollapsed,
                 onToggleProjectsCollapsed = {
@@ -858,6 +900,7 @@ fun MainRoot(
                     DesktopApp.setSidebarSectionCollapsed("projects", next)
                 },
                 onSelectProject = { id ->
+                    compactSidebarExpanded = false
                     guardedNavigate {
                         pane = "projects"
                         listKey = "projects"
@@ -866,8 +909,14 @@ fun MainRoot(
                         searchQuery = ""
                     }
                 },
-                onCreateProject = { showNewProjectDialog = true },
-                onEditProject = { p -> editingProjectTarget = p._id },
+                onCreateProject = {
+                    compactSidebarExpanded = false
+                    showNewProjectDialog = true
+                },
+                onEditProject = {
+                    compactSidebarExpanded = false
+                    editingProjectTarget = it._id
+                },
                 onArchiveProject = { p ->
                     val impact = ProjectActions.inspectArchiveProjectImpact(DesktopApp.db, p._id)
                     if (impact.incompleteTaskCount > 0) {

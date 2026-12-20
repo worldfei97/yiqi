@@ -49,6 +49,37 @@ class Phase1LayoutProtectionTest {
     }
 
     @Test
+    fun compactWindowsCanTemporarilyExpandSidebar() {
+        val collapsed = computeAdaptiveShellLayout(1024f, userCollapsedSidebar = false, drawerOpen = false)
+        assertTrue(collapsed.sidebarCompact)
+        assertEquals(64, collapsed.sidebarWidthDp)
+
+        val expanded = computeAdaptiveShellLayout(
+            1024f, userCollapsedSidebar = false, drawerOpen = false, compactSidebarExpanded = true,
+        )
+        assertTrue(expanded.sidebarCompact)
+        assertEquals(200, expanded.sidebarWidthDp)
+        assertEquals(1024 - 200, expanded.contentWidthDp)
+
+        // 持久化偏好为收起时，紧凑档的临时展开仍应生效
+        val expandedFromCollapsedPref = computeAdaptiveShellLayout(
+            1024f, userCollapsedSidebar = true, drawerOpen = false, compactSidebarExpanded = true,
+        )
+        assertEquals(200, expandedFromCollapsedPref.sidebarWidthDp)
+
+        // 临时展开后抽屉停靠仍遵守中栏 >= 520dp，必要时转覆盖式
+        val withDrawer = computeAdaptiveShellLayout(
+            960f, userCollapsedSidebar = false, drawerOpen = true, compactSidebarExpanded = true,
+        )
+        assertTrue(withDrawer.drawerOverlay)
+        assertEquals(960 - 200, withDrawer.contentWidthDp)
+        for (w in listOf(840f, 900f, 960f, 1024f, 1199f)) {
+            val layout = computeAdaptiveShellLayout(w, false, true, compactSidebarExpanded = true)
+            assertTrue(layout.contentWidthDp >= 520, "width=$w -> ${layout.contentWidthDp}")
+        }
+    }
+
+    @Test
     fun sidebarCompactBreakpointIs1200() {
         assertTrue(computeAdaptiveShellLayout(1199f, userCollapsedSidebar = false, drawerOpen = false).sidebarCompact)
         assertEquals(64, computeAdaptiveShellLayout(1199f, userCollapsedSidebar = false, drawerOpen = false).sidebarWidthDp)
