@@ -1267,7 +1267,7 @@ fun TasksPane(
                             onClick = { standaloneSubtasksOnly = !standaloneSubtasksOnly },
                         )
                     }
-                    // 统一视图菜单：收纳分组方式 / 显示密度 / 多选 / 旧版转换
+                    // 统一视图菜单：收纳分组方式 / 显示密度 / 多选
                     Box {
                         if (compactActions) {
                             DesktopToolbarIconButton(
@@ -1345,16 +1345,6 @@ fun TasksPane(
                                     }
                                 },
                             )
-                            if (legacyCandidates.isNotEmpty()) {
-                                DesktopMenuItem(
-                                    label = "旧版待办转项目 (${legacyCandidates.size})",
-                                    icon = Icons.Filled.Build,
-                                    onClick = {
-                                        viewMenuOpen = false
-                                        legacyConvertInitial = legacyCandidates.first()._id
-                                    },
-                                )
-                            }
                         }
                     }
                     Button(
@@ -2269,7 +2259,7 @@ fun TasksPane(
             onClose = { legacyConvertInitial = null },
             onConverted = { result ->
                 undoBanner = DesktopUndoBanner(
-                    message = "旧版待办转换完成：新建 ${result.createdProjectIds.size} 个项目，转换 ${result.convertedTaskIds.size} 条待办，跳过 ${result.skippedTaskIds.size} 条",
+                    message = "已转换为项目：新建 ${result.createdProjectIds.size} 个项目，转换 ${result.convertedTaskIds.size} 条待办，跳过 ${result.skippedTaskIds.size} 条",
                     warning = null,
                     onUndo = null,
                 )

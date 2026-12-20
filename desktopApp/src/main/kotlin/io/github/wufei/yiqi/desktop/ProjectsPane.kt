@@ -146,7 +146,7 @@ private fun toProjectTaskItem(
 
 /**
  * 正式多项目待办视图（Phase 2）：
- * - 项目列表来自正式 `projects` 表，支持状态筛选、搜索、旧版待办转项目（手动预览转换）；
+ * - 项目列表来自正式 `projects` 表，支持状态筛选、搜索、待办批量转项目（手动预览转换）；
  * - 单项目详情支持待规划隔离、排期、多级子任务、提升子任务、连接图与三象图；
  * - 项目归属待办域，不新增第五业务域。
  */
@@ -399,22 +399,38 @@ fun ProjectsPane(
                             }
                             Spacer(Modifier.width(4.dp))
                         }
-                        if (narrowTemplateMenu) {
-                            Box {
-                                IconButton(onClick = { listMoreMenuOpen = true }, modifier = Modifier.size(34.dp)) {
-                                    Icon(Icons.Filled.MoreVert, "更多", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                DropdownMenu(expanded = listMoreMenuOpen, onDismissRequest = { listMoreMenuOpen = false }) {
-                                    DropdownMenuItem(
-                                        text = { Text("从模板新建…", maxLines = 1, softWrap = false) },
-                                        onClick = { listMoreMenuOpen = false; showTemplatePicker = true },
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.width(4.dp))
-                        } else {
+                        if (!narrowTemplateMenu) {
                             TextButton(onClick = { showTemplatePicker = true }) {
                                 Text("从模板新建", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+                            }
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        if (narrowTemplateMenu || legacyCandidates.isNotEmpty()) {
+                            Box {
+                                DesktopToolbarIconButton(
+                                    tooltip = "更多",
+                                    icon = Icons.Filled.MoreVert,
+                                    active = listMoreMenuOpen,
+                                    dark = dark,
+                                    onClick = { listMoreMenuOpen = true },
+                                )
+                                DropdownMenu(expanded = listMoreMenuOpen, onDismissRequest = { listMoreMenuOpen = false }) {
+                                    if (narrowTemplateMenu) {
+                                        DropdownMenuItem(
+                                            text = { Text("从模板新建…", maxLines = 1, softWrap = false) },
+                                            onClick = { listMoreMenuOpen = false; showTemplatePicker = true },
+                                        )
+                                    }
+                                    if (legacyCandidates.isNotEmpty()) {
+                                        DropdownMenuItem(
+                                            text = { Text("待办批量转项目 (${legacyCandidates.size})…", maxLines = 1, softWrap = false) },
+                                            onClick = {
+                                                listMoreMenuOpen = false
+                                                legacyConvertIds = legacyCandidates.map { it._id }
+                                            },
+                                        )
+                                    }
+                                }
                             }
                             Spacer(Modifier.width(4.dp))
                         }
@@ -444,29 +460,33 @@ fun ProjectsPane(
                             )
                             Spacer(Modifier.width(6.dp))
                         }
-                        if (legacyCandidates.isNotEmpty()) {
-                            Spacer(Modifier.width(6.dp))
-                            FilterPill(
-                                label = "旧版待办转项目 (${legacyCandidates.size})",
-                                selected = false,
-                                dark = dark,
-                                onClick = { legacyConvertIds = legacyCandidates.map { it._id } },
-                            )
-                            Spacer(Modifier.width(6.dp))
-                        }
                     }
                     Spacer(Modifier.height(10.dp))
                     if (visibleProjects.isEmpty()) {
-                        EmptyMascotState(
-                            text = when {
-                                searchQuery.isNotBlank() -> "没有匹配的项目"
-                                statusFilter == ProjectListStatusFilter.ARCHIVED -> "还没有已归档的项目"
-                                statusFilter == ProjectListStatusFilter.COMPLETED -> "还没有已完成的项目"
-                                else -> "还没有项目"
-                            },
-                            kind = DomainKind.TASK,
-                            hint = if (legacyCandidates.isNotEmpty()) "也可以点击上方「旧版待办转项目」手动选择转换带子任务的旧版待办" else "点击右上角「新建项目」开始组织多条待办",
-                        )
+                        val showBulkConvertHint = searchQuery.isBlank() &&
+                            statusFilter != ProjectListStatusFilter.ARCHIVED &&
+                            statusFilter != ProjectListStatusFilter.COMPLETED &&
+                            legacyCandidates.isNotEmpty()
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            EmptyMascotState(
+                                text = when {
+                                    searchQuery.isNotBlank() -> "没有匹配的项目"
+                                    statusFilter == ProjectListStatusFilter.ARCHIVED -> "还没有已归档的项目"
+                                    statusFilter == ProjectListStatusFilter.COMPLETED -> "还没有已完成的项目"
+                                    else -> "还没有项目"
+                                },
+                                kind = DomainKind.TASK,
+                                hint = if (showBulkConvertHint) "点击右上角「新建项目」，或将已有带子任务的待办批量升级为项目" else "点击右上角「新建项目」开始组织多条待办",
+                            )
+                            if (showBulkConvertHint) {
+                                TextButton(onClick = { legacyConvertIds = legacyCandidates.map { it._id } }) {
+                                    Text("待办批量转项目 (${legacyCandidates.size})", fontSize = 13.sp)
+                                }
+                            }
+                        }
                     } else {
                         val listState = rememberLazyListState()
                         Box(Modifier.fillMaxSize()) {

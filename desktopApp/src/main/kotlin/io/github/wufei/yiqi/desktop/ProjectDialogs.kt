@@ -877,10 +877,10 @@ fun LegacyConvertToProjectDialog(
             modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth().padding(horizontal = 12.dp),
         ) {
             Column(Modifier.padding(20.dp)) {
-                Text("旧版待办转项目", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text("待办批量转项目", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "不会改动原完成记录与日期，不产生重复提醒，已归属项目自动跳过。",
+                    "将包含子任务的普通待办升级为独立项目；不会改动原日期、完成记录与提醒，已归属项目将自动跳过。",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.outline,
                 )
