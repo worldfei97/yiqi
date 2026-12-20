@@ -32,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import kotlinx.coroutines.CoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
@@ -54,31 +55,64 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.swing.Swing
 import kotlinx.coroutines.withContext
 
+/** 提升后的同步设置表单状态：切分类时不丢失输入内容，也不打断进行中的登录/同步任务。 */
+class SyncSettingsFormState(
+    initialServerUrl: String,
+    initialEmail: String,
+    initialAutoSync: Boolean,
+) {
+    internal val serverUrlState = mutableStateOf(initialServerUrl)
+    internal val emailState = mutableStateOf(initialEmail)
+    internal val passwordState = mutableStateOf("")
+    internal val passwordVisibleState = mutableStateOf(false)
+    internal val busyState = mutableStateOf(false)
+    internal val noticeState = mutableStateOf("")
+    internal val showDevicesState = mutableStateOf(false)
+    internal val autoSyncState = mutableStateOf(initialAutoSync)
+
+    var serverUrl by serverUrlState
+    var email by emailState
+    var password by passwordState
+    var passwordVisible by passwordVisibleState
+    var busy by busyState
+    var notice by noticeState
+    var showDevices by showDevicesState
+    var autoSync by autoSyncState
+}
+
+@Composable
+fun rememberSyncSettingsFormState(): SyncSettingsFormState = remember {
+    val session = DesktopApp.syncEngine.currentSession()
+    SyncSettingsFormState(
+        initialServerUrl = session?.serverUrl ?: DesktopApp.syncServerUrl(),
+        initialEmail = session?.email ?: "",
+        initialAutoSync = DesktopApp.prefAutoSyncEnabled(),
+    )
+}
+
 /**
  * Windows 设置页「账号与数据同步」专区：与 Android 同一套 SyncEngine，
  * 支持服务器配置、注册/登录、立即同步、自动同步、设备管理与退出登录（保留本地数据）。
  */
 @Composable
-fun SyncSettingsSection(onModalStateChange: (Boolean) -> Unit = {}) {
+fun SyncSettingsSection(
+    formState: SyncSettingsFormState = rememberSyncSettingsFormState(),
+    scope: CoroutineScope = rememberCoroutineScope(),
+    onModalStateChange: (Boolean) -> Unit = {},
+) {
     // 订阅 syncUiTick：后台自动同步完成/失败时本页与侧边栏同步刷新「最近同步」与错误红点
     val syncTick = DesktopApp.syncUiTick.value
     val dataVersion = DesktopApp.dataVersion.value
     var session by remember(syncTick, dataVersion) { mutableStateOf<SyncSession?>(DesktopApp.syncEngine.currentSession()) }
     var syncState by remember(syncTick, dataVersion) { mutableStateOf<SyncState>(DesktopApp.syncEngine.currentState()) }
-    var serverUrl by remember {
-        mutableStateOf(
-            session?.serverUrl
-                ?: DesktopApp.syncServerUrl(),
-        )
-    }
-    var email by remember { mutableStateOf(session?.email ?: "") }
-    var password by remember { mutableStateOf("") }
-    var passwordVisible by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var notice by remember { mutableStateOf("") }
-    var showDevices by remember { mutableStateOf(false) }
-    var autoSync by remember { mutableStateOf(DesktopApp.prefAutoSyncEnabled()) }
-    val scope = rememberCoroutineScope()
+    var serverUrl by formState.serverUrlState
+    var email by formState.emailState
+    var password by formState.passwordState
+    var passwordVisible by formState.passwordVisibleState
+    var busy by formState.busyState
+    var notice by formState.noticeState
+    var showDevices by formState.showDevicesState
+    var autoSync by formState.autoSyncState
     val divColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
 
     // 设备管理弹窗打开期间上报全局模态状态，屏蔽 Ctrl+K/Ctrl+1..4 等全局快捷键

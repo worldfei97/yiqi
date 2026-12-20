@@ -9,6 +9,14 @@ data class ProjectDetailLayoutSpec(
     val minTaskAreaDp: Float,
 )
 
+data class ProjectDetailViewportSpec(
+    val compactHeader: Boolean,
+    val allowOverviewExpanded: Boolean,
+    val overviewMaxHeightDp: Float,
+    val minTaskAreaDp: Float,
+    val showQuickAddPlaceholderShort: Boolean,
+)
+
 object ProjectDetailLayoutPolicy {
 
     /** 840×580 等最低窗口下调到紧凑摘要；1024×768/1280×800 保留完整摘要。 */
@@ -33,6 +41,37 @@ object ProjectDetailLayoutPolicy {
             showNextTask = true,
             linkedNotesExpandedMaxHeightDp = 132f,
             minTaskAreaDp = 160f,
+        )
+    }
+
+    /** 结合实际可用高度、宽度、视图类型、概览展开态与资料抽屉状态，保证工作区占足够空间。 */
+    fun forViewport(
+        heightDp: Float,
+        widthDp: Float,
+        viewMode: ProjectViewMode,
+        overviewExpanded: Boolean,
+        notesDrawerOpen: Boolean = false,
+    ): ProjectDetailViewportSpec {
+        val compactHeader = heightDp < 640f || widthDp < 700f || notesDrawerOpen && widthDp < 820f
+        val baseHeaderAndQuickAdd = if (viewMode == ProjectViewMode.LIST) 172f else 128f
+        val targetMinTaskArea = maxOf(
+            if (heightDp < 640f) 200f else 240f,
+            heightDp * 0.65f - if (overviewExpanded) 60f else 0f,
+        )
+        // 概览内部独立滚动。扣除摘要、快添和间距，低窗口仍保留可操作的概览入口。
+        val available = (heightDp - baseHeaderAndQuickAdd).coerceAtLeast(0f)
+        val gap = 6f
+        val minOverview = 64f
+        val overviewReserve = if (overviewExpanded) minOverview + gap else 0f
+        val minTaskArea = minOf(targetMinTaskArea, (available - overviewReserve).coerceAtLeast(0f))
+        val maxOverview = (available - minTaskArea - gap)
+            .coerceIn(minOverview, if (heightDp < 640f) 120f else 220f)
+        return ProjectDetailViewportSpec(
+            compactHeader = compactHeader,
+            allowOverviewExpanded = available >= minOverview + gap,
+            overviewMaxHeightDp = maxOverview,
+            minTaskAreaDp = minTaskArea,
+            showQuickAddPlaceholderShort = widthDp < 680f,
         )
     }
 }

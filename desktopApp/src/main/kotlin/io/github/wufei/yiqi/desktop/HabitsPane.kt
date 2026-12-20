@@ -283,20 +283,26 @@ fun HabitsPane(
         }
         val gridGap = 12.dp
         val cardWidth = (contentWidth - 48.dp - gridGap * (columns - 1)) / columns
-        Column(Modifier.widthIn(max = 1180.dp).fillMaxSize().padding(horizontal = 24.dp, vertical = 22.dp)) {
+        Column(Modifier.widthIn(max = 1180.dp).fillMaxSize().padding(horizontal = DesignTokens.pagePaddingH, vertical = DesignTokens.pagePaddingV)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.weight(1f)) {
-                    Text("习惯", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "隔天自动翻篇，只记录连续坚持；今天完成 $completed/$todayTotal",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.outline,
-                    )
-                }
-                Button(onClick = { onEdit(null) }, shape = RoundedCornerShape(50)) {
+                Text("习惯", fontSize = DesignTokens.pageTitle, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "今日 $completed/$todayTotal",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+                Spacer(Modifier.width(2.dp))
+                DesktopHelpTooltipIcon("隔天自动翻篇，绝不堆积逾期焦虑，只记录连续坚持", dark)
+                Spacer(Modifier.weight(1f))
+                Button(
+                    onClick = { onEdit(null) },
+                    shape = RoundedCornerShape(DesignTokens.button),
+                    modifier = Modifier.height(36.dp),
+                ) {
                     Icon(Icons.Filled.Add, null, Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("新建习惯")
+                    Spacer(Modifier.width(4.dp))
+                    Text("新建习惯", fontSize = 13.sp, maxLines = 1, softWrap = false)
                 }
             }
             Spacer(Modifier.height(12.dp))
@@ -484,12 +490,18 @@ private fun HabitCard(
 
     Box(modifier) {
         Surface(
-            shape = RoundedCornerShape(Pal.radiusCard),
-            color = if (hovered || focused) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surface,
-            border = if (hovered || focused) {
-                BorderStroke(1.5.dp, if (focused) MaterialTheme.colorScheme.primary else color.copy(alpha = 0.45f))
+            shape = RoundedCornerShape(DesignTokens.card),
+            color = when {
+                hovered || focused -> Pal.hoverSurfaceBg(dark)
+                status.isTodayCompleted -> MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+                else -> MaterialTheme.colorScheme.surface
+            },
+            border = if (focused) {
+                BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+            } else if (hovered) {
+                BorderStroke(1.dp, color.copy(alpha = 0.4f))
             } else {
-                Pal.softCardBorder(MaterialTheme.colorScheme)
+                Pal.subtleCardBorder(MaterialTheme.colorScheme)
             },
             modifier = Modifier.fillMaxWidth()
                 .hoverLift(hovered, RoundedCornerShape(Pal.radiusCard))
@@ -565,14 +577,16 @@ private fun HabitCard(
                     TextButton(onClick = onDecrement, modifier = Modifier.heightIn(min = 30.dp)) { Text("-1", fontSize = 12.sp) }
                 }
                 HabitCheckButton(status.todayCount, status.targetCount, status.isTodayCompleted, color, onCheckIn)
-                DesktopTooltip("编辑习惯") {
-                    IconButton(onClick = onEdit, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Filled.Edit, "编辑习惯", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.outline)
+                if (hovered || focused || contextMenuOpen) {
+                    DesktopTooltip("编辑习惯") {
+                        IconButton(onClick = onEdit, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Filled.Edit, "编辑习惯", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.outline)
+                        }
                     }
-                }
-                DesktopTooltip("删除习惯") {
-                    IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Filled.Delete, "删除", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.outline)
+                    DesktopTooltip("删除习惯") {
+                        IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Filled.Delete, "删除", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.outline)
+                        }
                     }
                 }
             }
@@ -596,19 +610,13 @@ private fun HabitFilterPill(label: String, selected: Boolean, dark: Boolean, onC
     val hovered by interaction.collectIsHoveredAsState()
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(Pal.radiusCapsule))
+            .clip(RoundedCornerShape(DesignTokens.chip))
             .background(
                 when {
                     selected -> Candy.soft(DomainKind.HABIT, dark)
-                    hovered -> MaterialTheme.colorScheme.surfaceContainerHigh
-                    else -> MaterialTheme.colorScheme.surface
-                }
-            )
-            .border(
-                1.dp,
-                if (selected) Candy.main(DomainKind.HABIT).copy(alpha = 0.5f)
-                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f),
-                RoundedCornerShape(Pal.radiusCapsule),
+                    hovered -> Pal.hoverSurfaceBg(dark)
+                    else -> Pal.subtleSurfaceBg(dark)
+                },
             )
             .hoverable(interaction)
             .clickable(onClick = onClick)

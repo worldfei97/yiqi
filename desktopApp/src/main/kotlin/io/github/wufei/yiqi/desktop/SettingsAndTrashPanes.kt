@@ -89,10 +89,22 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.jsonObject
 import java.awt.event.KeyEvent as AwtKeyEvent
 
-/** Windows 宽屏设置主工作区（分组柔彩卡片 + 全局热键自定义与冲突提示 + 自动滚动备份 + 可见滚动条）。 */
+/** Windows 设置主工作区：7 分类响应导航（宽屏左侧栏 / 窄屏顶部横向条），所有表单与协程状态提升至顶层避免切分类丢失。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SettingsPane(onModalStateChange: (Boolean) -> Unit = {}) {
+fun SettingsPane(
+    selectedCategory: SettingsCategory = SettingsCategory.APPEARANCE,
+    onSelectCategory: (SettingsCategory) -> Unit = {},
+    onModalStateChange: (Boolean) -> Unit = {},
+) {
+    var localCategory by remember { mutableStateOf(selectedCategory) }
+    LaunchedEffect(selectedCategory) { localCategory = selectedCategory }
+    val activeCategory = localCategory
+    fun selectCat(cat: SettingsCategory) {
+        localCategory = cat
+        onSelectCategory(cat)
+    }
+
     var showTitle by remember { mutableStateOf(DesktopApp.prefShowTitle()) }
     var strongReminder by remember { mutableStateOf(DesktopApp.prefStrongReminder()) }
     var alarmDuration by remember { mutableIntStateOf(DesktopApp.prefAlarmDurationSec()) }
@@ -109,8 +121,8 @@ fun SettingsPane(onModalStateChange: (Boolean) -> Unit = {}) {
     var autostart by remember { mutableStateOf(DesktopApp.autostartEnabled()) }
     var autostartMsg by remember { mutableStateOf("") }
     var capturingHotkey by remember { mutableStateOf(false) }
-    var shortcutsExpanded by remember { mutableStateOf(false) }
     var layoutResetNotice by remember { mutableStateOf(false) }
+    val syncFormState = rememberSyncSettingsFormState()
     val hotkeyFocus = remember { FocusRequester() }
     val hotkeyStatus = DesktopApp.hotkeyStatus.value
     val lastAutoBackup = DesktopApp.lastAutoBackupMs.value
@@ -164,16 +176,14 @@ fun SettingsPane(onModalStateChange: (Boolean) -> Unit = {}) {
         }
     }
 
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        Box(Modifier.widthIn(max = 780.dp).fillMaxSize()) {
-            Column(
-                Modifier.fillMaxSize().verticalScroll(scrollState).padding(start = 24.dp, end = 28.dp, top = 24.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Text("设置", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+    LaunchedEffect(activeCategory) {
+        scrollState.scrollTo(0)
+    }
 
-                // 一、外观与动效
-                SettingsSectionLabel("外观与动效")
+    val categoryContent: @Composable () -> Unit = {
+        when (activeCategory) {
+            SettingsCategory.APPEARANCE -> {
+                SettingsSectionLabel("外观与布局")
                 SettingsGroupCard {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         AdaptiveSettingRow(
@@ -272,8 +282,8 @@ fun SettingsPane(onModalStateChange: (Boolean) -> Unit = {}) {
                         }
                     }
                 }
-
-                // 二、提醒与系统
+            }
+            SettingsCategory.REMINDERS -> {
                 SettingsSectionLabel("提醒与系统")
                 SettingsGroupCard {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -352,126 +362,111 @@ fun SettingsPane(onModalStateChange: (Boolean) -> Unit = {}) {
                                 else autostartMsg = "写入注册表失败"
                             })
                         }
-                        HorizontalDivider(color = divColor)
-                        // 全局热键状态与自定义
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("全局快速记想法热键", fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                                    Text(
-                                        if (hotkeyStatus.registered) "状态：已生效（${hotkeyStatus.spec.label()}）" else "冲突警告：${hotkeyStatus.message}",
-                                        fontSize = 12.sp,
-                                        color = if (hotkeyStatus.registered) MaterialTheme.colorScheme.primary else Pal.dangerColor(dark),
-                                    )
+                        if (message.isNotBlank()) {
+                            Text(message, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
+            SettingsCategory.SHORTCUTS -> {
+                SettingsSectionLabel("快捷键")
+                SettingsGroupCard {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.weight(1f)) {
+                                Text("全局快速记想法热键", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                                    if (hotkeyStatus.registered) "状态：已生效（${hotkeyStatus.spec.label()}）" else "冲突警告：${hotkeyStatus.message}",
+                                    fontSize = 12.sp,
+                                    color = if (hotkeyStatus.registered) MaterialTheme.colorScheme.primary else Pal.dangerColor(dark),
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedButton(
+                                    onClick = { capturingHotkey = !capturingHotkey },
+                                    modifier = Modifier
+                                        .focusRequester(hotkeyFocus)
+                                        .focusable()
+                                        .onPreviewKeyEvent { ev ->
+                                            if (!capturingHotkey || ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                            if (ev.key == Key.Escape) {
+                                                capturingHotkey = false
+                                                return@onPreviewKeyEvent true
+                                            }
+                                            val awt = ev.nativeKeyEvent as? AwtKeyEvent ?: return@onPreviewKeyEvent true
+                                            val vk = awt.keyCode
+                                            if (vk == AwtKeyEvent.VK_CONTROL || vk == AwtKeyEvent.VK_ALT ||
+                                                vk == AwtKeyEvent.VK_SHIFT || vk == AwtKeyEvent.VK_META ||
+                                                vk == AwtKeyEvent.VK_WINDOWS || vk == AwtKeyEvent.VK_UNDEFINED
+                                            ) {
+                                                return@onPreviewKeyEvent true
+                                            }
+                                            var mods = 0
+                                            if (ev.isCtrlPressed) mods = mods or WinUser.MOD_CONTROL
+                                            if (ev.isAltPressed) mods = mods or WinUser.MOD_ALT
+                                            if (ev.isShiftPressed) mods = mods or WinUser.MOD_SHIFT
+                                            if (ev.isMetaPressed) mods = mods or WinUser.MOD_WIN
+                                            if (mods != 0) {
+                                                DesktopApp.updateHotkey(HotkeySpec(mods, HotkeySpec.fromAwtKeyCode(vk)))
+                                                capturingHotkey = false
+                                            }
+                                            true
+                                        },
+                                ) {
+                                    Text(if (capturingHotkey) "请按下组合键 (Esc取消)…" else "修改热键", fontSize = 12.sp)
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    OutlinedButton(
-                                        onClick = { capturingHotkey = !capturingHotkey },
-                                        modifier = Modifier
-                                            .focusRequester(hotkeyFocus)
-                                            .focusable()
-                                            .onPreviewKeyEvent { ev ->
-                                                if (!capturingHotkey || ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                                                if (ev.key == Key.Escape) {
-                                                    capturingHotkey = false
-                                                    return@onPreviewKeyEvent true
-                                                }
-                                                val awt = ev.nativeKeyEvent as? AwtKeyEvent ?: return@onPreviewKeyEvent true
-                                                val vk = awt.keyCode
-                                                if (vk == AwtKeyEvent.VK_CONTROL || vk == AwtKeyEvent.VK_ALT ||
-                                                    vk == AwtKeyEvent.VK_SHIFT || vk == AwtKeyEvent.VK_META ||
-                                                    vk == AwtKeyEvent.VK_WINDOWS || vk == AwtKeyEvent.VK_UNDEFINED
-                                                ) {
-                                                    return@onPreviewKeyEvent true
-                                                }
-                                                var mods = 0
-                                                if (ev.isCtrlPressed) mods = mods or WinUser.MOD_CONTROL
-                                                if (ev.isAltPressed) mods = mods or WinUser.MOD_ALT
-                                                if (ev.isShiftPressed) mods = mods or WinUser.MOD_SHIFT
-                                                if (ev.isMetaPressed) mods = mods or WinUser.MOD_WIN
-                                                if (mods != 0) {
-                                                    DesktopApp.updateHotkey(HotkeySpec(mods, HotkeySpec.fromAwtKeyCode(vk)))
-                                                    capturingHotkey = false
-                                                }
-                                                true
-                                            },
-                                    ) {
-                                        Text(if (capturingHotkey) "请按下组合键 (Esc取消)…" else "修改热键", fontSize = 12.sp)
-                                    }
-                                    if (hotkeyStatus.spec != HotkeySpec.DEFAULT) {
-                                        TextButton(onClick = {
-                                            capturingHotkey = false
-                                            DesktopApp.resetHotkeyToDefault()
-                                        }) { Text("恢复默认", fontSize = 12.sp) }
-                                    }
+                                if (hotkeyStatus.spec != HotkeySpec.DEFAULT) {
+                                    TextButton(onClick = {
+                                        capturingHotkey = false
+                                        DesktopApp.resetHotkeyToDefault()
+                                    }) { Text("恢复默认", fontSize = 12.sp) }
                                 }
                             }
                         }
                         HorizontalDivider(color = divColor)
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            val shortcuts = listOf(
-                                "快速记想法浮条（全局可用）" to hotkeyStatus.spec.label(),
-                                "跨四域全局搜索（主窗）" to "Ctrl + K",
-                                "当前页搜索（主窗）" to "Ctrl + F",
-                                "收起 / 展开侧边栏" to "Ctrl + \\",
-                                "快速切换 想法 / 待办 / 习惯 / 记事" to "Ctrl + 1 / 2 / 3 / 4",
-                                "记事/想法粘贴截图或文件" to "Ctrl + V",
-                                "记事原地保存（不关窗）" to "Ctrl + S",
-                                "记事切换 编辑 / 分栏 / 阅读" to "Ctrl + Shift + P",
-                                "弹窗保存并关闭" to "Ctrl + Enter",
-                                "Markdown 粗体 / 斜体开关" to "Ctrl + B / Ctrl + I",
-                                "Markdown 插入链接（编辑窗）" to "Ctrl + K",
-                                "Markdown 标题 H1–H3" to "Ctrl + 1 / 2 / 3",
-                                "Markdown 插入代码块" to "Ctrl + Shift + C",
-                                "Markdown 列表/代码缩进与反缩进" to "Tab / Shift + Tab",
-                                "Markdown 列表/清单/引用自动续行" to "Enter",
-                            )
+                        val shortcuts = listOf(
+                            "快速记想法浮条（全局可用）" to hotkeyStatus.spec.label(),
+                            "跨四域全局搜索（主窗）" to "Ctrl + K",
+                            "当前页搜索（主窗）" to "Ctrl + F",
+                            "记事专注写作模式" to "Ctrl + Shift + F",
+                            "收起 / 展开侧边栏" to "Ctrl + \\",
+                            "快速切换 想法 / 待办 / 习惯 / 记事" to "Ctrl + 1 / 2 / 3 / 4",
+                            "记事/想法粘贴截图或文件" to "Ctrl + V",
+                            "记事原地保存（不关窗）" to "Ctrl + S",
+                            "记事切换 编辑 / 分栏 / 阅读" to "Ctrl + Shift + P",
+                            "弹窗保存并关闭" to "Ctrl + Enter",
+                            "Markdown 粗体 / 斜体开关" to "Ctrl + B / Ctrl + I",
+                            "Markdown 插入链接（编辑窗）" to "Ctrl + K",
+                            "Markdown 标题 H1–H3" to "Ctrl + 1 / 2 / 3",
+                            "Markdown 插入代码块" to "Ctrl + Shift + C",
+                            "Markdown 列表/代码缩进与反缩进" to "Tab / Shift + Tab",
+                            "Markdown 列表/清单/引用自动续行" to "Enter",
+                        )
+                        shortcuts.forEach { (action, keys) ->
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { shortcutsExpanded = !shortcutsExpanded }
-                                    .padding(vertical = 2.dp),
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp),
                             ) {
-                                Text("键盘快捷键", fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    if (shortcutsExpanded) "收起" else "展开 ${shortcuts.size} 项",
-                                    fontSize = 11.5.sp,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                Spacer(Modifier.weight(1f))
-                                Text(if (shortcutsExpanded) "▾" else "▸", color = MaterialTheme.colorScheme.outline)
-                            }
-                            if (shortcutsExpanded) {
-                                shortcuts.forEach { (action, keys) ->
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp),
-                                    ) {
-                                        Text(action, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                                        Surface(
-                                            shape = RoundedCornerShape(7.dp),
-                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                            border = Pal.softCardBorder(MaterialTheme.colorScheme),
-                                        ) {
-                                            Text(
-                                                keys,
-                                                fontSize = 11.5.sp,
-                                                fontFamily = FontFamily.Monospace,
-                                                fontWeight = FontWeight.Medium,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                            )
-                                        }
-                                    }
+                                Text(action, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                                Surface(
+                                    shape = RoundedCornerShape(DesignTokens.chip),
+                                    color = Pal.subtleSurfaceBg(dark),
+                                ) {
+                                    Text(
+                                        keys,
+                                        fontSize = 12.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
                                 }
                             }
                         }
                     }
                 }
-
-                // 三、桌面桌宠与自定义提醒
+            }
+            SettingsCategory.PET -> {
                 SettingsSectionLabel("桌面桌宠")
                 SettingsGroupCard {
                     val petEnabled = DesktopPetController.enabled.value
@@ -504,15 +499,15 @@ fun SettingsPane(onModalStateChange: (Boolean) -> Unit = {}) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(12.dp))
+                                            .clip(RoundedCornerShape(DesignTokens.card))
                                             .background(
                                                 if (selected) Color(ch.themeHex).copy(alpha = 0.16f)
-                                                else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                else Pal.subtleSurfaceBg(dark),
                                             )
                                             .border(
-                                                if (selected) 1.5.dp else 1.dp,
+                                                if (selected) 1.5.dp else 0.dp,
                                                 if (selected) Color(ch.themeHex) else Color.Transparent,
-                                                RoundedCornerShape(12.dp),
+                                                RoundedCornerShape(DesignTokens.card),
                                             )
                                             .clickable { DesktopPetController.selectCharacter(ch) }
                                             .padding(horizontal = 8.dp, vertical = 5.dp),
@@ -563,8 +558,15 @@ fun SettingsPane(onModalStateChange: (Boolean) -> Unit = {}) {
                         }
                     }
                 }
-
-                // 四、数据与备份
+            }
+            SettingsCategory.SYNC -> {
+                SyncSettingsSection(
+                    formState = syncFormState,
+                    scope = scope,
+                    onModalStateChange = onModalStateChange,
+                )
+            }
+            SettingsCategory.BACKUP -> {
                 SettingsSectionLabel("数据与备份（与 Android 备份 ZIP 互通）")
                 SettingsGroupCard {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -599,10 +601,7 @@ fun SettingsPane(onModalStateChange: (Boolean) -> Unit = {}) {
                                 }
                             }) { Text("导入备份 (.zip)") }
                         }
-
                         HorizontalDivider(color = divColor)
-
-                        // 本地自动滚动备份
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.weight(1f)) {
                                 Text("本地自动滚动备份", fontSize = 15.sp, fontWeight = FontWeight.Medium)
@@ -652,9 +651,7 @@ fun SettingsPane(onModalStateChange: (Boolean) -> Unit = {}) {
                                 Text("打开备份目录", fontSize = 12.5.sp)
                             }
                         }
-
                         HorizontalDivider(color = divColor)
-
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.weight(1f)) {
                                 Text("回收站 30 天自动清理", fontSize = 15.sp, fontWeight = FontWeight.Medium)
@@ -674,17 +671,13 @@ fun SettingsPane(onModalStateChange: (Boolean) -> Unit = {}) {
                                 }
                             })
                         }
-
                         if (message.isNotBlank()) {
                             Text(message, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                         }
                     }
                 }
-
-                // 四、账号与数据同步
-                SyncSettingsSection(onModalStateChange = onModalStateChange)
-
-                // 五、关于意栖
+            }
+            SettingsCategory.ABOUT -> {
                 SettingsSectionLabel("关于意栖")
                 SettingsGroupCard {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -707,9 +700,95 @@ fun SettingsPane(onModalStateChange: (Boolean) -> Unit = {}) {
                         AboutInfoRow("隐私", AppInfo.privacyNote)
                     }
                 }
-                Spacer(Modifier.height(16.dp))
             }
-            DesktopVerticalScrollbar(scrollState)
+        }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wide = isWideSettingsLayout(maxWidth.value)
+        if (wide) {
+            Row(Modifier.fillMaxSize()) {
+                Column(
+                    Modifier.width(184.dp)
+                        .padding(start = DesignTokens.pagePaddingH, top = DesignTokens.pagePaddingV, end = 12.dp, bottom = DesignTokens.pagePaddingV),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text("设置", fontSize = DesignTokens.pageTitle, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp, bottom = 10.dp))
+                    SettingsCategory.entries.forEach { cat ->
+                        val selected = activeCategory == cat
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(DesignTokens.listRowRadius))
+                                .background(if (selected) Pal.selectedBgColor(dark) else Color.Transparent)
+                                .clickable { selectCat(cat) }
+                                .padding(horizontal = 10.dp),
+                        ) {
+                            Text(
+                                cat.title,
+                                fontSize = 13.5.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (selected) Pal.selectedTextColor(dark) else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                Box(Modifier.width(1.dp).fillMaxSize().background(Pal.hairlineDivider(MaterialTheme.colorScheme)))
+                Box(Modifier.weight(1f).fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                    Box(Modifier.widthIn(max = 740.dp).fillMaxSize()) {
+                        Column(
+                            Modifier.fillMaxSize().verticalScroll(scrollState).padding(start = 24.dp, end = 28.dp, top = 20.dp, bottom = 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            categoryContent()
+                            Spacer(Modifier.height(12.dp))
+                        }
+                        DesktopVerticalScrollbar(scrollState)
+                    }
+                }
+            }
+        } else {
+            Column(Modifier.fillMaxSize().padding(horizontal = DesignTokens.pagePaddingH, vertical = DesignTokens.pagePaddingV)) {
+                Text("设置", fontSize = DesignTokens.pageTitle, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                ) {
+                    SettingsCategory.entries.forEach { cat ->
+                        val selected = activeCategory == cat
+                        Box(
+                            Modifier.clip(RoundedCornerShape(DesignTokens.chip))
+                                .background(if (selected) Pal.selectedBgColor(dark) else Pal.subtleSurfaceBg(dark))
+                                .clickable { selectCat(cat) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                cat.title,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (selected) Pal.selectedTextColor(dark) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    Column(
+                        Modifier.fillMaxSize().verticalScroll(scrollState).padding(end = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        categoryContent()
+                        Spacer(Modifier.height(12.dp))
+                    }
+                    DesktopVerticalScrollbar(scrollState)
+                }
+            }
         }
     }
 
@@ -844,9 +923,9 @@ private fun AdaptiveSettingRow(
 private fun SettingsGroupCard(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(DesignTokens.card),
         color = MaterialTheme.colorScheme.surface,
-        border = Pal.softCardBorder(MaterialTheme.colorScheme),
+        border = Pal.subtleCardBorder(MaterialTheme.colorScheme),
     ) {
         Column(Modifier.fillMaxWidth().padding(18.dp), content = content)
     }

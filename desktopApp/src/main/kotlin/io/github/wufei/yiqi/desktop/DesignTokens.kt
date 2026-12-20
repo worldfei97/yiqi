@@ -42,9 +42,17 @@ object DesignTokens {
     val sectionGap = 12.dp
     val itemGap = 8.dp
     val compactItemGap = 4.dp
+    val controlGap = 6.dp
+    val blockGap = 14.dp
     val drawerPadding = 20.dp
     val comfortableRowMinHeight = 54.dp
     val compactRowMinHeight = 40.dp
+
+    // —— 轻量扩展令牌（桌面端 UI 精简与降噪）——
+    val groupTitle = 13.5.sp
+    val listRowRadius = 8.dp
+    const val MOTION_FAST_MS = 140
+    const val MOTION_NORMAL_MS = 160
 
     // —— 三栏布局默认与边界（dp）——
     const val SIDEBAR_DEFAULT_WIDE_DP = 220f

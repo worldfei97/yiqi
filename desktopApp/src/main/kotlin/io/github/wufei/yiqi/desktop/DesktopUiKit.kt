@@ -71,6 +71,7 @@ import androidx.compose.ui.awt.SwingDialog
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -318,7 +319,7 @@ fun DesktopTooltip(
     )
 }
 
-/** Windows 风格紧凑搜索栏（38dp 高度，与标题与按钮齐平，避免 56dp 移动端大框显得笨重）。 */
+/** Windows 风格轻量搜索栏（36dp 高度，默认浅底色无重边框，仅聚焦时展示清晰焦点边框）。 */
 @Composable
 fun DesktopSearchBox(
     value: String,
@@ -327,17 +328,34 @@ fun DesktopSearchBox(
     focusRequester: FocusRequester,
     modifier: Modifier = Modifier,
 ) {
+    val dark = MaterialTheme.colorScheme.background.red < 0.3f
+    var focused by remember { mutableStateOf(false) }
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
     Surface(
-        modifier = modifier.height(38.dp),
-        shape = RoundedCornerShape(Pal.radiusCapsule),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)),
+        modifier = modifier.height(36.dp).hoverable(interaction),
+        shape = RoundedCornerShape(DesignTokens.button),
+        color = when {
+            focused -> MaterialTheme.colorScheme.surface
+            hovered -> Pal.hoverSurfaceBg(dark)
+            else -> Pal.subtleSurfaceBg(dark)
+        },
+        border = if (focused) {
+            BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+        } else {
+            null
+        },
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp),
         ) {
-            Icon(Icons.Filled.Search, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
+            Icon(
+                Icons.Filled.Search,
+                null,
+                Modifier.size(16.dp),
+                tint = if (focused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+            )
             Spacer(Modifier.width(8.dp))
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 if (value.isEmpty()) {
@@ -349,7 +367,9 @@ fun DesktopSearchBox(
                     singleLine = true,
                     textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+                    modifier = Modifier.fillMaxWidth()
+                        .focusRequester(focusRequester)
+                        .onFocusChanged { focused = it.hasFocus },
                 )
             }
             if (value.isNotEmpty()) {

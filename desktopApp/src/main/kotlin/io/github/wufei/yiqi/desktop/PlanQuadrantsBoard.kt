@@ -143,6 +143,7 @@ fun PlanQuadrantsBoard(
     onDuplicate: (Tasks) -> Unit = {},
     onQuickInputFocusChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
+    emptyHint: String? = null,
 ) {
     val columnBounds = remember { mutableStateMapOf<TaskGrouper.PlanQuadrant, Rect>() }
     var draggingTask by remember { mutableStateOf<Tasks?>(null) }
@@ -163,6 +164,7 @@ fun PlanQuadrantsBoard(
                 ) {
                     buckets.forEach { bucket ->
                         PlanQuadrantWindow(
+                            emptyHint = emptyHint,
                             dark = dark,
                             bucket = bucket,
                             subCountsByTask = subCountsByTask,
@@ -224,6 +226,7 @@ fun PlanQuadrantsBoard(
                     ) {
                         buckets.forEach { bucket ->
                             PlanQuadrantWindow(
+                                emptyHint = emptyHint,
                                 dark = dark,
                                 bucket = bucket,
                                 subCountsByTask = subCountsByTask,
@@ -310,6 +313,7 @@ fun PlanQuadrantsBoard(
 
 @Composable
 private fun PlanQuadrantWindow(
+    emptyHint: String?,
     dark: Boolean,
     bucket: TaskGrouper.PlanQuadrantBucket,
     subCountsByTask: Map<Long, Pair<Int, Int>>,
@@ -356,10 +360,10 @@ private fun PlanQuadrantWindow(
 
     Surface(
         modifier = modifier.onGloballyPositioned { onColumnBounds(it.boundsInRoot()) },
-        shape = RoundedCornerShape(DesignTokens.panel),
-        color = Pal.cardColor(dark),
-        border = if (highlighted) BorderStroke(2.dp, style.accent) else BorderStroke(1.dp, style.border),
-        shadowElevation = if (highlighted) 4.dp else 1.dp,
+        shape = RoundedCornerShape(DesignTokens.card),
+        color = Pal.subtleSurfaceBg(dark),
+        border = if (highlighted) BorderStroke(1.5.dp, style.accent) else null,
+        shadowElevation = 0.dp,
     ) {
         Column(Modifier.fillMaxSize()) {
             // 独立窗口顶部标题条
@@ -426,9 +430,8 @@ private fun PlanQuadrantWindow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 10.dp, vertical = 8.dp)
-                    .clip(RoundedCornerShape(DesignTokens.card))
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), RoundedCornerShape(DesignTokens.card))
+                    .clip(RoundedCornerShape(DesignTokens.button))
+                    .background(Pal.cardColor(dark))
                     .padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
             ) {
                 BasicTextField(
@@ -482,7 +485,7 @@ private fun PlanQuadrantWindow(
                     Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                "暂无${quadrant.title}",
+                                emptyHint ?: "暂无${quadrant.title}",
                                 fontSize = DesignTokens.body,
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.outline,

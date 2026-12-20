@@ -36,8 +36,10 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
@@ -182,6 +184,8 @@ internal fun NoteEditorPanel(
     defaultListId: Long? = null,
     embedded: Boolean = false,
     controller: NoteEditorController = remember { NoteEditorController() },
+    focusMode: Boolean = false,
+    onToggleFocusMode: () -> Unit = {},
     onViewModeChange: (NoteViewMode) -> Unit = {},
     onBodyFocusChange: (Boolean) -> Unit = {},
     onSavedNoteId: (Long) -> Unit = {},
@@ -690,126 +694,25 @@ internal fun NoteEditorPanel(
             },
     ) {
         Box(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxSize().padding(if (embedded) 18.dp else 20.dp)) {
-                // 顶部栏：FlowRow 自适应，所有文本单行不折字
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically,
+            Column(Modifier.fillMaxSize().padding(if (embedded) 16.dp else 18.dp)) {
+                var headerMoreOpen by remember { mutableStateOf(false) }
+                var toolbarExpanded by remember { mutableStateOf(true) }
+                var moreMdMenuOpen by remember { mutableStateOf(false) }
+
+                // 单行精简顶栏：清单 + 格式简标 + 编辑/分栏/阅读 + 保存状态 + 专注模式 + 更多菜单
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(38.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            when {
-                                currentNoteId == null -> "新建记事"
-                                viewMode == NoteViewMode.READ -> "阅读记事"
-                                viewMode == NoteViewMode.SPLIT -> "分栏编辑"
-                                else -> "编辑记事"
-                            },
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                        if (hasChanges) {
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                "未保存",
-                                fontSize = 11.5.sp,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                    }
-                    SingleChoiceSegmentedButtonRow(Modifier.width(204.dp)) {
-                        listOf(
-                            NoteViewMode.EDIT to "编辑",
-                            NoteViewMode.SPLIT to "分栏",
-                            NoteViewMode.READ to "阅读",
-                        ).forEachIndexed { idx, (mode, label) ->
-                            SegmentedButton(
-                                selected = viewMode == mode,
-                                onClick = { viewMode = mode },
-                                icon = {},
-                                shape = SegmentedButtonDefaults.itemShape(idx, 3),
-                            ) { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
-                        }
-                    }
-                    TextButton(
-                        onClick = {
-                            bodyFormat = if (bodyFormat == Markdown.FORMAT) Markdown.PLAIN_FORMAT else Markdown.FORMAT
-                            statusHint = if (bodyFormat == Markdown.FORMAT) "已切换为 Markdown 格式" else "已切换为纯文本格式"
-                        },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            if (bodyFormat == Markdown.FORMAT) "Markdown · 切纯文本" else "纯文本 · 转 Markdown",
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                    if (currentNoteId != null) {
-                        TextButton(
-                            onClick = {
-                                val nextPin = if (livePin == 0L) 1L else 0L
-                                db.yiqi.notesQueries.setNotePin(nextPin, System.currentTimeMillis(), currentNoteId!!)
-                                DesktopApp.bump()
-                                statusHint = if (nextPin != 0L) "已置顶" else "已取消置顶"
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        ) {
-                            Icon(
-                                IcPushPin,
-                                null,
-                                modifier = Modifier.size(13.dp),
-                                tint = if (livePin != 0L) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                            )
-                            Spacer(Modifier.width(3.dp))
-                            Text(
-                                if (livePin != 0L) "已置顶" else "置顶",
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                    }
-                    TextButton(
-                        onClick = {
-                            scope.launch(Dispatchers.Swing) {
-                                val target = WindowsMedia.pickSaveFile(
-                                    title = "导出记事为 Markdown (.md)",
-                                    defaultFileName = sanitizeExportFileName(title),
-                                    extension = "md",
-                                )
-                                if (target != null) {
-                                    runCatching {
-                                        withContext(Dispatchers.IO) {
-                                            target.writeText(buildMarkdownExportContent(title, body), Charsets.UTF_8)
-                                        }
-                                        statusHint = "已导出：${target.name}"
-                                    }.onFailure {
-                                        statusHint = "导出失败：${it.message}"
-                                    }
-                                }
-                            }
-                        },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    ) { Text("导出 .md", fontSize = 12.sp, maxLines = 1, softWrap = false) }
-                    Box {
+                    // 先为保存状态、视图和操作按钮留出宽度，清单名称使用剩余空间。
+                    Box(Modifier.weight(1f)) {
                         val listName = noteLists.firstOrNull { it._id == selectedListId }?.name ?: "无清单"
-                        TextButton(
-                            onClick = { showListMenu = true },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        ) {
-                            Text(
-                                "清单：$listName",
-                                fontSize = 12.5.sp,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 180.dp),
+                        DesktopTooltip(listName) {
+                            DesktopSubtleButton(
+                                label = listName,
+                                dark = darkSurface,
+                                onClick = { showListMenu = true },
                             )
                         }
                         DropdownMenu(expanded = showListMenu, onDismissRequest = { showListMenu = false }) {
@@ -842,10 +745,168 @@ internal fun NoteEditorPanel(
                             )
                         }
                     }
+                    if (livePin != 0L) {
+                        DesktopTooltip("已置顶") {
+                            Icon(IcPushPin, "已置顶", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    DesktopTooltip(if (bodyFormat == Markdown.FORMAT) "Markdown 格式" else "纯文本格式") {
+                        Text(
+                            if (bodyFormat == Markdown.FORMAT) "MD" else "TXT",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.outline,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Pal.subtleSurfaceBg(darkSurface))
+                                .padding(horizontal = 5.dp, vertical = 2.dp),
+                        )
+                    }
+                    if (hasChanges) {
+                        Text(
+                            "未保存",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    } else if (statusHint.startsWith("已保存")) {
+                        Text(
+                            "已保存",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.outline,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    DesktopTooltip("双击阅读正文可进入编辑 · Ctrl+Shift+P 循环切换") {
+                        SingleChoiceSegmentedButtonRow(Modifier.width(156.dp).height(32.dp)) {
+                            listOf(
+                                NoteViewMode.EDIT to "编辑",
+                                NoteViewMode.SPLIT to "分栏",
+                                NoteViewMode.READ to "阅读",
+                            ).forEachIndexed { idx, (mode, label) ->
+                                SegmentedButton(
+                                    selected = viewMode == mode,
+                                    onClick = { viewMode = mode },
+                                    icon = {},
+                                    shape = SegmentedButtonDefaults.itemShape(idx, 3),
+                                ) { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                            }
+                        }
+                    }
+                    if (embedded) {
+                        DesktopSubtleButton(
+                            label = if (focusMode) "退出专注" else "专注",
+                            active = focusMode,
+                            dark = darkSurface,
+                            onClick = onToggleFocusMode,
+                        )
+                    }
+                    Box {
+                        DesktopToolbarIconButton(
+                            tooltip = "更多操作",
+                            icon = Icons.Filled.MoreVert,
+                            dark = darkSurface,
+                            onClick = { headerMoreOpen = true },
+                        )
+                        DesktopContextMenu(
+                            expanded = headerMoreOpen,
+                            offset = DpOffset((-150).dp, 4.dp),
+                            onDismissRequest = { headerMoreOpen = false },
+                        ) {
+                            DesktopMenuItem(
+                                label = if (bodyFormat == Markdown.FORMAT) "切换为纯文本" else "转换为 Markdown",
+                                icon = Icons.Filled.Edit,
+                            ) {
+                                headerMoreOpen = false
+                                bodyFormat = if (bodyFormat == Markdown.FORMAT) Markdown.PLAIN_FORMAT else Markdown.FORMAT
+                                statusHint = if (bodyFormat == Markdown.FORMAT) "已切换为 Markdown 格式" else "已切换为纯文本格式"
+                            }
+                            if (currentNoteId != null) {
+                                DesktopMenuItem(
+                                    label = if (livePin != 0L) "取消置顶" else "置顶记事",
+                                    icon = IcPushPin,
+                                ) {
+                                    headerMoreOpen = false
+                                    val nextPin = if (livePin == 0L) 1L else 0L
+                                    db.yiqi.notesQueries.setNotePin(nextPin, System.currentTimeMillis(), currentNoteId!!)
+                                    DesktopApp.bump()
+                                    statusHint = if (nextPin != 0L) "已置顶" else "已取消置顶"
+                                }
+                            }
+                            DesktopMenuItem(
+                                label = "导出为 .md",
+                                icon = Icons.Filled.Share,
+                            ) {
+                                headerMoreOpen = false
+                                scope.launch(Dispatchers.Swing) {
+                                    val target = WindowsMedia.pickSaveFile(
+                                        title = "导出记事为 Markdown (.md)",
+                                        defaultFileName = sanitizeExportFileName(title),
+                                        extension = "md",
+                                    )
+                                    if (target != null) {
+                                        runCatching {
+                                            withContext(Dispatchers.IO) {
+                                                target.writeText(buildMarkdownExportContent(title, body), Charsets.UTF_8)
+                                            }
+                                            statusHint = "已导出：${target.name}"
+                                        }.onFailure {
+                                            statusHint = "导出失败：${it.message}"
+                                        }
+                                    }
+                                }
+                            }
+                            if (currentNoteId != null) {
+                                DesktopMenuItem(
+                                    label = "关联到项目…",
+                                    icon = Icons.Filled.Add,
+                                ) {
+                                    headerMoreOpen = false
+                                    showLinkProjectMenu = true
+                                }
+                            }
+                            if (viewMode != NoteViewMode.READ && bodyFormat == Markdown.FORMAT) {
+                                DesktopMenuItem(
+                                    label = if (toolbarExpanded) "隐藏格式工具栏" else "显示格式工具栏",
+                                ) {
+                                    headerMoreOpen = false
+                                    toolbarExpanded = !toolbarExpanded
+                                }
+                            }
+                            if (currentNoteId != null) {
+                                DesktopMenuDivider()
+                                DesktopMenuItem(
+                                    label = "删除记事",
+                                    icon = Icons.Filled.Delete,
+                                    color = Pal.dangerColor(darkSurface),
+                                ) {
+                                    headerMoreOpen = false
+                                    val delId = currentNoteId!!
+                                    val now = System.currentTimeMillis()
+                                    db.yiqi.notesQueries.softDeleteNote(now, now, delId)
+                                    discardStagedAddedFiles()
+                                    DesktopApp.bump()
+                                    onDeleted(delId)
+                                    if (!embedded) onClose()
+                                }
+                            }
+                        }
+                    }
+                    if (!embedded) {
+                        DesktopToolbarIconButton(
+                            tooltip = "关闭",
+                            shortcut = "Esc",
+                            icon = Icons.Filled.Close,
+                            dark = darkSurface,
+                            onClick = requestClose,
+                        )
+                    }
                 }
 
-                // 5.5 顶部元信息区：已关联项目彩色胶囊 + 快速关联/解除关联
-                if (currentNoteId != null) {
+                // 关联项目轻量胶囊行（仅在有关联项目或打开关联菜单时显示，避免空白常驻占高）
+                if (currentNoteId != null && (linkedProjects.isNotEmpty() || showLinkProjectMenu)) {
                     Spacer(Modifier.height(6.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -856,9 +917,8 @@ internal fun NoteEditorPanel(
                             val tint = Pal.paint(Color(p.color.toInt()), darkSurface)
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.clip(RoundedCornerShape(Pal.radiusCapsule))
+                                modifier = Modifier.clip(RoundedCornerShape(DesignTokens.chip))
                                     .background(tint.copy(alpha = 0.14f))
-                                    .border(1.dp, tint.copy(alpha = 0.45f), RoundedCornerShape(Pal.radiusCapsule))
                                     .padding(start = 8.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
                             ) {
                                 Box(Modifier.size(7.dp).clip(androidx.compose.foundation.shape.CircleShape).background(tint))
@@ -889,10 +949,12 @@ internal fun NoteEditorPanel(
                             }
                         }
                         Box {
-                            TextButton(
-                                onClick = { showLinkProjectMenu = true },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            ) { Text("+ 关联项目", fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                            if (linkedProjects.isNotEmpty()) {
+                                TextButton(
+                                    onClick = { showLinkProjectMenu = true },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                ) { Text("+ 关联", fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                            }
                             DropdownMenu(expanded = showLinkProjectMenu, onDismissRequest = { showLinkProjectMenu = false }) {
                                 val linkedIds = linkedProjects.mapTo(HashSet()) { it._id }
                                 val candidates = allAliveProjects.filter { it._id !in linkedIds }
@@ -962,34 +1024,62 @@ internal fun NoteEditorPanel(
                     Spacer(Modifier.height(8.dp))
                 }
 
-                // Markdown 工具栏
-                if (viewMode != NoteViewMode.READ && bodyFormat == Markdown.FORMAT) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                // 单行可折叠 Markdown 工具栏（高频按钮外露，低频格式收入更多菜单）
+                if (viewMode != NoteViewMode.READ && bodyFormat == Markdown.FORMAT && toolbarExpanded) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                            .clip(RoundedCornerShape(DesignTokens.button))
+                            .background(Pal.subtleSurfaceBg(darkSurface))
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     ) {
-                        ToolbarChip("H2") { applyEditResult(MarkdownEditorLogic.toggleLinePrefix(bodyValue.text, bodyValue.selection.min, bodyValue.selection.max, MarkdownEditorLogic.LinePrefixKind.HEADING_2)) }
-                        ToolbarChip("粗体") { applyEditResult(MarkdownEditorLogic.toggleInline(bodyValue.text, bodyValue.selection.min, bodyValue.selection.max, "**")) }
-                        ToolbarChip("斜体") { applyEditResult(MarkdownEditorLogic.toggleInline(bodyValue.text, bodyValue.selection.min, bodyValue.selection.max, "*")) }
-                        ToolbarChip("删除线") { applyEditResult(MarkdownEditorLogic.toggleInline(bodyValue.text, bodyValue.selection.min, bodyValue.selection.max, "~~")) }
-                        ToolbarChip("行内码") { applyEditResult(MarkdownEditorLogic.toggleInline(bodyValue.text, bodyValue.selection.min, bodyValue.selection.max, "`")) }
-                        ToolbarChip("列表") { applyEditResult(MarkdownEditorLogic.toggleLinePrefix(bodyValue.text, bodyValue.selection.min, bodyValue.selection.max, MarkdownEditorLogic.LinePrefixKind.BULLET)) }
-                        ToolbarChip("有序") { applyEditResult(MarkdownEditorLogic.toggleLinePrefix(bodyValue.text, bodyValue.selection.min, bodyValue.selection.max, MarkdownEditorLogic.LinePrefixKind.ORDERED)) }
-                        ToolbarChip("清单") { applyEditResult(MarkdownEditorLogic.toggleLinePrefix(bodyValue.text, bodyValue.selection.min, bodyValue.selection.max, MarkdownEditorLogic.LinePrefixKind.TASK)) }
-                        ToolbarChip("引用") { applyEditResult(MarkdownEditorLogic.toggleLinePrefix(bodyValue.text, bodyValue.selection.min, bodyValue.selection.max, MarkdownEditorLogic.LinePrefixKind.QUOTE)) }
-                        ToolbarChip("链接") { applyEditResult(MarkdownEditorLogic.insertLink(bodyValue.text, bodyValue.selection.min, bodyValue.selection.max)) }
-                        ToolbarChip("代码块") { applyEditResult(MarkdownEditorLogic.insertCodeBlock(bodyValue.text, bodyValue.selection.min, bodyValue.selection.max)) }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                        ) {
+                            ToolbarChip("H2") { applyEditResult(MarkdownEditorLogic.toggleLinePrefix(bodyValue.text, bodyValue.selection.min, bodyValue.selection.max, MarkdownEditorLogic.LinePrefixKind.HEADING_2)) }
+                            ToolbarChip("粗体") { applyEditResult(MarkdownEditorLogic.toggleInline(bodyValue.text, bodyValue.selection.min, bodyValue.selection.max, "**")) }
+                            ToolbarChip("斜体") { applyEditResult(MarkdownEditorLogic.toggleInline(bodyValue.text, bodyValue.selection.min, bodyValue.selection.max, "*")) }
+                            ToolbarChip("列表") { applyEditResult(MarkdownEditorLogic.toggleLinePrefix(bodyValue.text, bodyValue.selection.min, bodyValue.selection.max, MarkdownEditorLogic.LinePrefixKind.BULLET)) }
+                            ToolbarChip("清单") { applyEditResult(MarkdownEditorLogic.toggleLinePrefix(bodyValue.text, bodyValue.selection.min, bodyValue.selection.max, MarkdownEditorLogic.LinePrefixKind.TASK)) }
+                            ToolbarChip("引用") { applyEditResult(MarkdownEditorLogic.toggleLinePrefix(bodyValue.text, bodyValue.selection.min, bodyValue.selection.max, MarkdownEditorLogic.LinePrefixKind.QUOTE)) }
+                            ToolbarChip("链接") { applyEditResult(MarkdownEditorLogic.insertLink(bodyValue.text, bodyValue.selection.min, bodyValue.selection.max)) }
+                        }
+                        Box {
+                            ToolbarChip("更多 ▾") { moreMdMenuOpen = true }
+                            DropdownMenu(expanded = moreMdMenuOpen, onDismissRequest = { moreMdMenuOpen = false }) {
+                                DropdownMenuItem(text = { Text("删除线") }, onClick = {
+                                    moreMdMenuOpen = false
+                                    applyEditResult(MarkdownEditorLogic.toggleInline(bodyValue.text, bodyValue.selection.min, bodyValue.selection.max, "~~"))
+                                })
+                                DropdownMenuItem(text = { Text("行内代码") }, onClick = {
+                                    moreMdMenuOpen = false
+                                    applyEditResult(MarkdownEditorLogic.toggleInline(bodyValue.text, bodyValue.selection.min, bodyValue.selection.max, "`"))
+                                })
+                                DropdownMenuItem(text = { Text("有序列表") }, onClick = {
+                                    moreMdMenuOpen = false
+                                    applyEditResult(MarkdownEditorLogic.toggleLinePrefix(bodyValue.text, bodyValue.selection.min, bodyValue.selection.max, MarkdownEditorLogic.LinePrefixKind.ORDERED))
+                                })
+                                DropdownMenuItem(text = { Text("代码块") }, onClick = {
+                                    moreMdMenuOpen = false
+                                    applyEditResult(MarkdownEditorLogic.insertCodeBlock(bodyValue.text, bodyValue.selection.min, bodyValue.selection.max))
+                                })
+                                HorizontalDivider()
+                                DropdownMenuItem(text = { Text("收起工具栏") }, onClick = {
+                                    moreMdMenuOpen = false
+                                    toolbarExpanded = false
+                                })
+                            }
+                        }
                     }
                     Spacer(Modifier.height(8.dp))
                 }
 
-                // 主内容区（编辑 / 左右分栏实时预览 / 阅读）
+                // 主内容区（编辑 / 左右分栏实时预览 / 阅读；专注模式单栏居中限制舒适阅读宽度）
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                 Row(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    modifier = (if (focusMode && viewMode != NoteViewMode.SPLIT) Modifier.widthIn(max = 860.dp) else Modifier).fillMaxSize(),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     if (viewMode == NoteViewMode.EDIT || viewMode == NoteViewMode.SPLIT) {
@@ -1137,12 +1227,6 @@ internal fun NoteEditorPanel(
                                     if (title.isNotBlank()) {
                                         Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                                     }
-                                } else {
-                                    Text(
-                                        "双击正文可快速进入编辑 · 清单复选框可直接点击勾选",
-                                        fontSize = 11.5.sp,
-                                        color = MaterialTheme.colorScheme.outline,
-                                    )
                                 }
 
                                 if (body.isBlank()) {
@@ -1191,6 +1275,7 @@ internal fun NoteEditorPanel(
                             DesktopVerticalScrollbar(previewScrollState)
                         }
                     }
+                }
                 }
 
                 // 附件导入操作条（聚焦 图片 / 视频 / 录音 三大媒体）

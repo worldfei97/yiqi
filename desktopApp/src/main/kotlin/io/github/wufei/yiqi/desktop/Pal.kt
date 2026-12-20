@@ -88,6 +88,23 @@ object Pal {
     fun softCardBorder(colors: ColorScheme): BorderStroke =
         BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.9f))
 
+    /** 轻量卡片/浮层边界：弱化线框存在感，保留必要层次。 */
+    fun subtleCardBorder(colors: ColorScheme): BorderStroke =
+        BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.5f))
+
+    /** 极细列表分隔线。 */
+    fun hairlineDivider(colors: ColorScheme): Color =
+        colors.outlineVariant.copy(alpha = 0.55f)
+
+    /** 轻量无边框容器底色（搜索条、筛选按钮、属性触发器默认态）。 */
+    fun subtleSurfaceBg(dark: Boolean): Color = if (dark) Color(0xFF231E18) else Color(0xFFF3F0E9)
+
+    /** 悬停态浅底色（用于无框列表行与轻量按钮）。 */
+    fun hoverSurfaceBg(dark: Boolean): Color = if (dark) Color(0xFF2B251E) else Color(0xFFECE7DD)
+
+    /** 按下态底色。 */
+    fun pressedSurfaceBg(dark: Boolean): Color = if (dark) Color(0xFF332C24) else Color(0xFFE8E2D8)
+
     fun sidebarColor(dark: Boolean): Color = if (dark) sidebarDark else sidebar
     fun canvasColor(dark: Boolean): Color = if (dark) canvasDark else canvas
     fun cardColor(dark: Boolean): Color = if (dark) cardDark else card

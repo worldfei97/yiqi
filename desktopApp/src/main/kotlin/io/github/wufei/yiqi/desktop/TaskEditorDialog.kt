@@ -14,6 +14,7 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -68,6 +69,7 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -460,7 +462,7 @@ fun EditorDialog(
         subs.map { listOf(it.key, it.parentKey, it.title, it.done, it.priority) } !=
         baselineSubs.map { listOf(it.key, it.parentKey, it.title, it.done, it.priority) }
 
-    LaunchedEffect(hasChanges) { onDirtyChange(hasChanges) }
+    SideEffect { onDirtyChange(hasChanges) }
     DisposableEffect(Unit) {
         onDispose { onDirtyChange(false) }
     }
@@ -674,8 +676,51 @@ fun EditorDialog(
             },
         ) {
             Column(columnModifier) {
-                Text(if (existing == null) "新建待办" else "编辑待办", fontSize = DesignTokens.sectionTitle, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        if (existing == null) "新建待办" else "编辑待办",
+                        fontSize = DesignTokens.sectionTitle,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (existing != null) {
+                        var headerMenuOpen by remember { mutableStateOf(false) }
+                        Box {
+                            DesktopToolbarIconButton(
+                                tooltip = "更多操作",
+                                icon = Icons.Filled.MoreVert,
+                                dark = dark,
+                                onClick = { headerMenuOpen = true },
+                            )
+                            DesktopContextMenu(
+                                expanded = headerMenuOpen,
+                                offset = DpOffset((-130).dp, 4.dp),
+                                onDismissRequest = { headerMenuOpen = false },
+                            ) {
+                                if (existing.done == 0L) {
+                                    DesktopMenuItem("退回想法", IcIdea) {
+                                        headerMenuOpen = false
+                                        IdeaActions.returnTaskToIdea(db, existing._id, System.currentTimeMillis())
+                                        DesktopApp.bump()
+                                        onClose()
+                                    }
+                                }
+                                DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.dangerColor(dark)) {
+                                    headerMenuOpen = false
+                                    confirmDelete = true
+                                }
+                            }
+                        }
+                    }
+                    DesktopToolbarIconButton(
+                        tooltip = "关闭",
+                        shortcut = "Esc",
+                        icon = Icons.Filled.Close,
+                        dark = dark,
+                        onClick = requestClose,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
 
                 Box(Modifier.weight(1f, fill = false).fillMaxWidth()) {
                     Column(Modifier.fillMaxWidth().verticalScroll(dialogScroll).padding(end = 10.dp)) {
@@ -758,100 +803,11 @@ fun EditorDialog(
                             }
                         }
 
-                        // 2. 所属项目（2.4）：支持无项目 / 各存活项目 / 新建项目并关联
-                        EditorSectionLabel("所属项目", Modifier.padding(top = 10.dp))
-                        Box {
-                            EditorRow(
-                                label = "项目",
-                                value = currentProject?.title ?: "无所属项目（普通待办）",
-                                leadingDotColor = currentProject?.let { projectTint(it, dark) },
-                                valueColor = currentProject?.let { Pal.projectTextTint(Color(it.color.toInt()), dark) },
-                            ) { showProjectMenu = true }
-                            DropdownMenu(
-                                expanded = showProjectMenu,
-                                onDismissRequest = { showProjectMenu = false },
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("无所属项目（普通待办）") },
-                                    onClick = {
-                                        showProjectMenu = false
-                                        projectId = null
-                                        projectTouchedFlag = true
-                                        if (due == null) {
-                                            due = TaskTime.defaultTodayDueMillis(System.currentTimeMillis(), desktopZone)
-                                            end = null
-                                            dueTouchedFlag = true
-                                            endTouchedFlag = true
-                                            orphanDateWarning = true
-                                            highlightDateRow = true
-                                        }
-                                    },
-                                )
-                                ProjectMath.sortProjects(projectOptions).forEach { p ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Box(Modifier.size(9.dp).clip(CircleShape).background(projectTint(p, dark)))
-                                                Spacer(Modifier.width(7.dp))
-                                                Text(
-                                                    p.title,
-                                                    modifier = Modifier.weight(1f),
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    color = Pal.projectTextTint(Color(p.color.toInt()), dark),
-                                                )
-                                                if (p.status != ProjectMath.ProjectStatus.ACTIVE) {
-                                                    Spacer(Modifier.width(6.dp))
-                                                    Text(
-                                                        if (p.status == ProjectMath.ProjectStatus.ARCHIVED) "已归档" else "已完成",
-                                                        fontSize = 12.sp,
-                                                        color = MaterialTheme.colorScheme.outline,
-                                                    )
-                                                }
-                                            }
-                                        },
-                                        onClick = {
-                                            showProjectMenu = false
-                                            projectId = p._id
-                                            projectTouchedFlag = true
-                                            orphanDateWarning = false
-                                            highlightDateRow = false
-                                        },
-                                    )
-                                }
-                                DropdownMenuItem(
-                                    text = { Text("+ 新建项目并关联", color = MaterialTheme.colorScheme.primary) },
-                                    onClick = {
-                                        showProjectMenu = false
-                                        showNewProjectDialog = true
-                                    },
-                                )
-                            }
-                        }
-                        if (orphanDateWarning) {
-                            Spacer(Modifier.height(4.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(DesignTokens.button))
-                                    .background(Pal.prioritySoftBg(3L, dark))
-                                    .border(1.dp, Pal.priorityColor(3L, dark).copy(alpha = 0.55f), RoundedCornerShape(DesignTokens.button))
-                                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                            ) {
-                                Text(
-                                    "普通待办必须设置日期，请确认或修改执行日期",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = Pal.priorityColor(3L, dark),
-                                )
-                            }
-                        }
-
-                        // 3. 日期及时间段（放在子任务之前）
-                        EditorSectionLabel("日期与时间", Modifier.padding(top = 12.dp))
+                        // 2. 紧凑属性区（日期快捷 + 响应式两列/单列属性触发器）
+                        Spacer(Modifier.height(10.dp))
                         val selectedDate = due?.let { local(it).date }
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -881,195 +837,257 @@ fun EditorDialog(
                                 )
                             }
                         }
-                        Spacer(Modifier.height(4.dp))
-                        Box(
-                            Modifier.fillMaxWidth().then(
-                                if (highlightDateRow) {
-                                    Modifier.clip(RoundedCornerShape(DesignTokens.button))
-                                        .border(1.5.dp, Pal.priorityColor(3L, dark), RoundedCornerShape(DesignTokens.button))
-                                } else Modifier,
-                            ),
-                        ) {
-                            EditorRow(
-                                label = "日期",
-                                value = due?.let { dateHead(it) } ?: "暂不排期（项目内）",
-                            ) {
-                                if (due == null) {
-                                    due = TaskTime.defaultTodayDueMillis(System.currentTimeMillis(), desktopZone)
-                                    dueTouchedFlag = true
-                                } else {
-                                    datePick = true
-                                }
-                            }
-                        }
+                        Spacer(Modifier.height(8.dp))
                         val currentDue = due
-                        if (currentDue != null) {
-                            EditorRow("开始时间", timeOf(currentDue)) { timePick = true }
-                            EditorRow("结束时间", end?.let { timeOf(it) } ?: "（可选）") { endPick = true }
+                        val dateSummaryValue = if (currentDue != null) {
+                            val d = local(currentDue)
+                            val endSuffix = end?.let { "–${timeOf(it)}" } ?: ""
+                            "${d.month.number}月${d.day}日 ${timeOf(currentDue)}$endSuffix"
+                        } else {
+                            "暂不排期"
                         }
-
-                        // 4. 优先级：直接可点的高/中/低语义色选项
-                        EditorSectionLabel("优先级", Modifier.padding(top = 12.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            listOf(3L to "高", 2L to "中", 0L to "低").forEach { (v, _) ->
-                                val selected = Pal.normalizePriority(priority) == v
-                                Box(
-                                    Modifier.clip(RoundedCornerShape(DesignTokens.chip))
-                                        .background(
-                                            if (selected) Pal.prioritySoftBg(v, dark)
-                                            else MaterialTheme.colorScheme.surfaceContainerLow,
-                                        )
-                                        .border(
-                                            if (selected) 1.5.dp else 1.dp,
-                                            if (selected) Pal.priorityColor(v, dark) else MaterialTheme.colorScheme.outlineVariant,
-                                            RoundedCornerShape(DesignTokens.chip),
-                                        )
-                                        .clickable { priority = v; priorityTouchedFlag = true }
-                                        .padding(horizontal = 14.dp, vertical = 5.dp),
-                                ) {
-                                    Text(
-                                        "${Pal.priorityLabel(v)}优先级",
-                                        fontSize = 12.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (selected) Pal.priorityColor(v, dark) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
+                        val remindSummaryValue = when {
+                            currentDue == null -> "待排期不提醒"
+                            reminders.isEmpty() -> "不提醒"
+                            reminders.none { it > 0 } -> "准时提醒"
+                            else -> Reminds.label(reminders)
                         }
+                        var showPriorityMenu by remember { mutableStateOf(false) }
+                        var showDateDetailMenu by remember { mutableStateOf(false) }
 
-                        // 4b. 执行状态（与完成态双向联动）
-                        EditorSectionLabel("执行状态", Modifier.padding(top = 12.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        ) {
-                            listOf(
-                                ProjectMath.TaskExecStatus.TODO to "待处理",
-                                ProjectMath.TaskExecStatus.IN_PROGRESS to "进行中",
-                                ProjectMath.TaskExecStatus.WAITING to "等待反馈",
-                                ProjectMath.TaskExecStatus.DONE to "已完成",
-                            ).forEach { (status, label) ->
-                                val selected = execStatusDraft == status
-                                val accent = when (status) {
-                                    ProjectMath.TaskExecStatus.DONE -> Pal.successColor(dark)
-                                    ProjectMath.TaskExecStatus.WAITING -> Pal.priorityColor(2L, dark)
-                                    ProjectMath.TaskExecStatus.IN_PROGRESS -> MaterialTheme.colorScheme.primary
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                                Box(
-                                    Modifier.clip(RoundedCornerShape(DesignTokens.chip))
-                                        .background(if (selected) accent.copy(alpha = if (dark) 0.24f else 0.14f) else MaterialTheme.colorScheme.surfaceContainerLow)
-                                        .border(
-                                            if (selected) 1.5.dp else 1.dp,
-                                            if (selected) accent else MaterialTheme.colorScheme.outlineVariant,
-                                            RoundedCornerShape(DesignTokens.chip),
-                                        )
-                                        .clickable {
-                                            execStatusDraft = status
-                                            doneDraft = status == ProjectMath.TaskExecStatus.DONE
+                        val dateTrigger: @Composable (Modifier) -> Unit = { mod ->
+                            Box(mod) {
+                                DesktopPropertyTrigger(
+                                    label = "日期",
+                                    value = dateSummaryValue,
+                                    icon = Icons.Filled.DateRange,
+                                    dark = dark,
+                                    highlighted = highlightDateRow,
+                                    onClick = {
+                                        if (currentDue == null) {
+                                            due = TaskTime.defaultTodayDueMillis(System.currentTimeMillis(), desktopZone)
+                                            dueTouchedFlag = true
+                                        } else {
+                                            showDateDetailMenu = true
                                         }
-                                        .padding(horizontal = 9.dp, vertical = 5.dp),
-                                ) {
-                                    Text(
-                                        label,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                            }
-                        }
-                        if (execStatusDraft == ProjectMath.TaskExecStatus.WAITING) {
-                            EditorSectionLabel("等待反馈跟进日期", Modifier.padding(top = 10.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Box(
-                                    Modifier.weight(1f).clip(RoundedCornerShape(DesignTokens.card))
-                                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), RoundedCornerShape(DesignTokens.card))
-                                        .clickable { followUpPick = true }
-                                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                                ) {
-                                    Text(
-                                        followUpDateDraft?.let { "跟进 ${followUpDateText(it)}" } ?: "设置跟进日期（不影响排期与提醒）",
-                                        fontSize = 12.5.sp,
-                                        color = if (followUpDateDraft != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
-                                    )
-                                }
-                                if (followUpDateDraft != null) {
-                                    TextButton(onClick = { followUpDateDraft = null }) {
-                                        Text("清除", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                    },
+                                )
+                                DropdownMenu(expanded = showDateDetailMenu, onDismissRequest = { showDateDetailMenu = false }) {
+                                    DropdownMenuItem(text = { Text("修改日期（${due?.let { dateHead(it) } ?: "未设"}）") }, onClick = { showDateDetailMenu = false; datePick = true })
+                                    DropdownMenuItem(text = { Text("开始时间（${due?.let { timeOf(it) } ?: "--:--"}）") }, onClick = { showDateDetailMenu = false; timePick = true })
+                                    DropdownMenuItem(text = { Text("结束时间（${end?.let { timeOf(it) } ?: "可选"}）") }, onClick = { showDateDetailMenu = false; endPick = true })
+                                    if (end != null) {
+                                        DropdownMenuItem(text = { Text("清除结束时间") }, onClick = { showDateDetailMenu = false; end = null; endTouchedFlag = true })
                                     }
                                 }
                             }
                         }
+                        val remindTrigger: @Composable (Modifier) -> Unit = { mod ->
+                            DesktopPropertyTrigger(
+                                label = "提醒",
+                                value = remindSummaryValue,
+                                icon = Icons.Filled.Notifications,
+                                valueColor = if (currentDue == null) MaterialTheme.colorScheme.outline else null,
+                                dark = dark,
+                                modifier = mod,
+                                onClick = { if (currentDue != null) showReminders = true },
+                            )
+                        }
+                        val priorityTrigger: @Composable (Modifier) -> Unit = { mod ->
+                            Box(mod) {
+                                DesktopPropertyTrigger(
+                                    label = "优先级",
+                                    value = Pal.priorityFullLabel(priority),
+                                    leadingDotColor = Pal.priorityColor(priority, dark),
+                                    valueColor = Pal.priorityColor(priority, dark),
+                                    dark = dark,
+                                    onClick = { showPriorityMenu = true },
+                                )
+                                DropdownMenu(expanded = showPriorityMenu, onDismissRequest = { showPriorityMenu = false }) {
+                                    listOf(3L to "高优先级", 2L to "中优先级", 0L to "低优先级").forEach { (v, label) ->
+                                        DropdownMenuItem(
+                                            text = { Text(label, color = Pal.priorityColor(v, dark)) },
+                                            onClick = {
+                                                showPriorityMenu = false
+                                                priority = v
+                                                priorityTouchedFlag = true
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        val projectTrigger: @Composable (Modifier) -> Unit = { mod ->
+                            Box(mod) {
+                                DesktopPropertyTrigger(
+                                    label = "项目",
+                                    value = currentProject?.title ?: "无项目",
+                                    leadingDotColor = currentProject?.let { projectTint(it, dark) },
+                                    valueColor = currentProject?.let { Pal.projectTextTint(Color(it.color.toInt()), dark) },
+                                    dark = dark,
+                                    onClick = { showProjectMenu = true },
+                                )
+                                DropdownMenu(
+                                    expanded = showProjectMenu,
+                                    onDismissRequest = { showProjectMenu = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("无所属项目（普通待办）") },
+                                        onClick = {
+                                            showProjectMenu = false
+                                            projectId = null
+                                            projectTouchedFlag = true
+                                            if (due == null) {
+                                                due = TaskTime.defaultTodayDueMillis(System.currentTimeMillis(), desktopZone)
+                                                end = null
+                                                dueTouchedFlag = true
+                                                endTouchedFlag = true
+                                                orphanDateWarning = true
+                                                highlightDateRow = true
+                                            }
+                                        },
+                                    )
+                                    ProjectMath.sortProjects(projectOptions).forEach { p ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Box(Modifier.size(9.dp).clip(CircleShape).background(projectTint(p, dark)))
+                                                    Spacer(Modifier.width(7.dp))
+                                                    Text(
+                                                        p.title,
+                                                        modifier = Modifier.weight(1f),
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        color = Pal.projectTextTint(Color(p.color.toInt()), dark),
+                                                    )
+                                                    if (p.status != ProjectMath.ProjectStatus.ACTIVE) {
+                                                        Spacer(Modifier.width(6.dp))
+                                                        Text(
+                                                            if (p.status == ProjectMath.ProjectStatus.ARCHIVED) "已归档" else "已完成",
+                                                            fontSize = 12.sp,
+                                                            color = MaterialTheme.colorScheme.outline,
+                                                        )
+                                                    }
+                                                }
+                                            },
+                                            onClick = {
+                                                showProjectMenu = false
+                                                projectId = p._id
+                                                projectTouchedFlag = true
+                                                orphanDateWarning = false
+                                                highlightDateRow = false
+                                            },
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text("+ 新建项目并关联", color = MaterialTheme.colorScheme.primary) },
+                                        onClick = {
+                                            showProjectMenu = false
+                                            showNewProjectDialog = true
+                                        },
+                                    )
+                                }
+                            }
+                        }
 
-                        // 5. 提醒：高亮卡片显示具体时间与偏移，点击弹出多选
-                        Spacer(Modifier.height(10.dp))
-                        if (due != null) {
-                            val d = local(due!!)
-                            val dateStr = "${d.month.number}月${d.day}日 ${timeOf(due!!)}"
-                            val remindText = when {
-                                reminders.isEmpty() -> "不提醒"
-                                reminders.none { it > 0 } -> "将于 $dateStr 准时提醒"
-                                else -> "将于 $dateStr 提醒（${Reminds.label(reminders)}）"
+                        BoxWithConstraints(Modifier.fillMaxWidth()) {
+                            val twoColumns = maxWidth >= 360.dp
+                            if (twoColumns) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                        dateTrigger(Modifier.weight(1f))
+                                        remindTrigger(Modifier.weight(1f))
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                        priorityTrigger(Modifier.weight(1f))
+                                        projectTrigger(Modifier.weight(1f))
+                                    }
+                                }
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    dateTrigger(Modifier.fillMaxWidth())
+                                    remindTrigger(Modifier.fillMaxWidth())
+                                    priorityTrigger(Modifier.fillMaxWidth())
+                                    projectTrigger(Modifier.fillMaxWidth())
+                                }
                             }
+                        }
+                        if (orphanDateWarning) {
+                            Spacer(Modifier.height(6.dp))
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(DesignTokens.card))
-                                    .background(MaterialTheme.colorScheme.primaryContainer)
-                                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), RoundedCornerShape(DesignTokens.card))
-                                    .clickable { showReminders = true }
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    .clip(RoundedCornerShape(DesignTokens.button))
+                                    .background(Pal.prioritySoftBg(3L, dark))
+                                    .border(1.dp, Pal.priorityColor(3L, dark).copy(alpha = 0.55f), RoundedCornerShape(DesignTokens.button))
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
                             ) {
-                                Icon(
-                                    Icons.Filled.Notifications,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                )
-                                Spacer(Modifier.width(8.dp))
                                 Text(
-                                    remindText,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text("修改", fontSize = 12.sp, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                            }
-                        } else {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(DesignTokens.card))
-                                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), RoundedCornerShape(DesignTokens.card))
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                            ) {
-                                Icon(
-                                    Icons.Filled.Notifications,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = MaterialTheme.colorScheme.outline,
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    "待排期主任务不进入「今天 / 计划 / 日历」，也不触发提醒",
+                                    "普通待办必须设置日期，请确认或修改执行日期",
                                     fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.outline,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Pal.priorityColor(3L, dark),
                                 )
+                            }
+                        }
+
+                        // 若为等待反馈/有跟进日期/非默认执行状态，主动展示状态条以便用户直接关注与调整
+                        val hasNotableExecStatus = execStatusDraft == ProjectMath.TaskExecStatus.WAITING ||
+                            followUpDateDraft != null ||
+                            (execStatusDraft != ProjectMath.TaskExecStatus.TODO && !(doneDraft && execStatusDraft == ProjectMath.TaskExecStatus.DONE))
+                        if (hasNotableExecStatus) {
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            ) {
+                                Text("状态", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                                listOf(
+                                    ProjectMath.TaskExecStatus.TODO to "待处理",
+                                    ProjectMath.TaskExecStatus.IN_PROGRESS to "进行中",
+                                    ProjectMath.TaskExecStatus.WAITING to "等待反馈",
+                                    ProjectMath.TaskExecStatus.DONE to "已完成",
+                                ).forEach { (status, label) ->
+                                    val selected = execStatusDraft == status
+                                    val accent = when (status) {
+                                        ProjectMath.TaskExecStatus.DONE -> Pal.successColor(dark)
+                                        ProjectMath.TaskExecStatus.WAITING -> Pal.priorityColor(2L, dark)
+                                        ProjectMath.TaskExecStatus.IN_PROGRESS -> MaterialTheme.colorScheme.primary
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                    Box(
+                                        Modifier.clip(RoundedCornerShape(DesignTokens.chip))
+                                            .background(if (selected) accent.copy(alpha = if (dark) 0.24f else 0.14f) else Pal.subtleSurfaceBg(dark))
+                                            .clickable {
+                                                execStatusDraft = status
+                                                doneDraft = status == ProjectMath.TaskExecStatus.DONE
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    ) {
+                                        Text(label, fontSize = 12.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, color = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                            if (execStatusDraft == ProjectMath.TaskExecStatus.WAITING) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                ) {
+                                    DesktopPropertyTrigger(
+                                        label = "跟进日期",
+                                        value = followUpDateDraft?.let { followUpDateText(it) } ?: "未设置（不影响排期与提醒）",
+                                        dark = dark,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { followUpPick = true },
+                                    )
+                                    if (followUpDateDraft != null) {
+                                        TextButton(onClick = { followUpDateDraft = null }) {
+                                            Text("清除", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -1094,13 +1112,15 @@ fun EditorDialog(
                                 )
                             }
                             Spacer(Modifier.weight(1f))
-                            Text(
-                                if (focusSubtaskInput) "在此添加子任务" else "独立于项目 · 点击折叠/展开",
-                                fontSize = 12.sp,
-                                color = if (focusSubtaskInput) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            if (focusSubtaskInput) {
+                                Text(
+                                    "在此添加子任务",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                         if (!subsCollapsed) {
                             Spacer(Modifier.height(4.dp))
@@ -1337,87 +1357,132 @@ fun EditorDialog(
                             maxLines = 6,
                         )
 
-                        // 8. 关联记事
-                        EditorSectionLabel("关联记事", Modifier.padding(top = 14.dp))
-                        if (relatedNotes.isEmpty()) {
-                            Text(
-                                "暂无同名关联记事；可在记事页按标题整理",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.outline,
-                                modifier = Modifier.padding(vertical = 4.dp),
-                            )
-                        } else {
+                        // 5. 更多属性（默认折叠；执行状态/跟进日期/清单归属/关联记事）
+                        var morePropsExpanded by remember(taskId) { mutableStateOf(relatedNotes.isNotEmpty()) }
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(DesignTokens.listRowRadius))
+                                .clickable { morePropsExpanded = !morePropsExpanded }
+                                .padding(vertical = 5.dp),
+                        ) {
+                            Text(if (morePropsExpanded) "▾" else "▸", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                            Spacer(Modifier.width(5.dp))
+                            Text("更多属性", fontSize = DesignTokens.body, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (relatedNotes.isNotEmpty() && !morePropsExpanded) {
+                                Spacer(Modifier.width(6.dp))
+                                Text("关联记事 ${relatedNotes.size}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                            }
+                        }
+                        if (morePropsExpanded) {
                             Column(
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxWidth()
                                     .clip(RoundedCornerShape(DesignTokens.card))
-                                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                    .padding(6.dp),
+                                    .background(Pal.subtleSurfaceBg(dark).copy(alpha = 0.65f))
+                                    .padding(10.dp),
                             ) {
-                                relatedNotes.forEach { noteItem ->
+                                if (!hasNotableExecStatus) {
+                                    Text("执行状态", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                                     Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.fillMaxWidth()
-                                            .clip(RoundedCornerShape(DesignTokens.chip))
-                                            .clickable { onOpenNote?.invoke(noteItem._id) }
-                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                     ) {
-                                        Box(
-                                            Modifier.size(6.dp).clip(CircleShape)
-                                                .background(Candy.iconTint(DomainKind.NOTE, dark)),
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            noteItem.title.ifBlank { "（无标题记事）" },
-                                            fontSize = DesignTokens.body,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        if (onOpenNote != null) {
-                                            Text("打开", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                                        listOf(
+                                            ProjectMath.TaskExecStatus.TODO to "待处理",
+                                            ProjectMath.TaskExecStatus.IN_PROGRESS to "进行中",
+                                            ProjectMath.TaskExecStatus.WAITING to "等待反馈",
+                                            ProjectMath.TaskExecStatus.DONE to "已完成",
+                                        ).forEach { (status, label) ->
+                                            val selected = execStatusDraft == status
+                                            val accent = when (status) {
+                                                ProjectMath.TaskExecStatus.DONE -> Pal.successColor(dark)
+                                                ProjectMath.TaskExecStatus.WAITING -> Pal.priorityColor(2L, dark)
+                                                ProjectMath.TaskExecStatus.IN_PROGRESS -> MaterialTheme.colorScheme.primary
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                            Box(
+                                                Modifier.clip(RoundedCornerShape(DesignTokens.chip))
+                                                    .background(if (selected) accent.copy(alpha = if (dark) 0.24f else 0.14f) else MaterialTheme.colorScheme.surface)
+                                                    .clickable {
+                                                        execStatusDraft = status
+                                                        doneDraft = status == ProjectMath.TaskExecStatus.DONE
+                                                    }
+                                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                            ) {
+                                                Text(label, fontSize = 12.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, color = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
                                         }
                                     }
                                 }
-                            }
-                        }
-
-                        // 9. 更多操作：清单归属（删除/退回想法在底部操作栏常驻）
-                        EditorSectionLabel("更多操作", Modifier.padding(top = 14.dp))
-                        Box {
-                            EditorRow(
-                                label = "清单",
-                                value = taskLists.firstOrNull { it._id == selectedListId }?.name ?: "无清单",
-                            ) { showListMenu = true }
-                            DropdownMenu(
-                                expanded = showListMenu,
-                                onDismissRequest = { showListMenu = false },
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("无清单") },
-                                    onClick = {
-                                        selectedListId = null
-                                        showListMenu = false
-                                    },
-                                )
-                                taskLists.forEach { list ->
-                                    DropdownMenuItem(
-                                        text = { Text(list.name) },
-                                        onClick = {
-                                            selectedListId = list._id
-                                            showListMenu = false
-                                        },
+                                Box {
+                                    EditorRow(
+                                        label = "清单",
+                                        value = taskLists.firstOrNull { it._id == selectedListId }?.name ?: "无清单",
+                                    ) { showListMenu = true }
+                                    DropdownMenu(
+                                        expanded = showListMenu,
+                                        onDismissRequest = { showListMenu = false },
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("无清单") },
+                                            onClick = {
+                                                selectedListId = null
+                                                showListMenu = false
+                                            },
+                                        )
+                                        taskLists.forEach { list ->
+                                            DropdownMenuItem(
+                                                text = { Text(list.name) },
+                                                onClick = {
+                                                    selectedListId = list._id
+                                                    showListMenu = false
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                                if (relatedNotes.isNotEmpty()) {
+                                    Text("关联记事", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        relatedNotes.forEach { noteItem ->
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.fillMaxWidth()
+                                                    .clip(RoundedCornerShape(DesignTokens.chip))
+                                                    .clickable { onOpenNote?.invoke(noteItem._id) }
+                                                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                                            ) {
+                                                Box(
+                                                    Modifier.size(6.dp).clip(CircleShape)
+                                                        .background(Candy.iconTint(DomainKind.NOTE, dark)),
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(
+                                                    noteItem.title.ifBlank { "（无标题记事）" },
+                                                    fontSize = DesignTokens.body,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                if (onOpenNote != null) {
+                                                    Text("打开", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Text(
+                                        "暂无关联记事，可在记事页按标题整理",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.outline,
                                     )
                                 }
                             }
                         }
-                        Text(
-                            "删除、退回想法等状态动作常驻显示在底部操作栏",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.outline,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
                     }
                     DesktopVerticalScrollbar(dialogScroll)
                 }

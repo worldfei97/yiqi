@@ -9,6 +9,7 @@
 - [Windows 端多项目管理指南](windows-project-management.md)：五视图、状态看板、待规划隔离、模板、关联记事、删除与归档规则。
 - [Windows 端数据迁移与跨端兼容性指南](windows-migration.md)：Schema v4/v6/v7/v8/v11 → v9、旧包受损记录的识别与保护、Backup v13–v19、协议 v2 混用保护与跨端恢复。
 - [Windows 端 UI 设计与交互规范（Phase 3–6）](windows-ui-guidelines.md)：窗口下限 `840 × 580`、四档断点、拖拽布局、快捷键与对比度规范。
+- [Windows 桌面端 UI/UX 优化与信息层级重构](desktop-ui-refinement.md)：视觉降噪、侧栏与工具栏重构、按需筛选、项目资料抽屉、记事专注写作模式、设置分类导航与功能入口迁移对照。
 
 ## 自托管者
 

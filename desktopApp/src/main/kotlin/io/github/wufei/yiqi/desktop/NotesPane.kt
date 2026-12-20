@@ -155,6 +155,8 @@ fun NotesPane(
     searchQuery: String,
     onSearchChange: (String) -> Unit,
     searchFocus: FocusRequester,
+    focusMode: Boolean = false,
+    onToggleFocusMode: () -> Unit = {},
     onEdit: (Long) -> Unit,
     onEditorBodyFocusChange: (Boolean) -> Unit = {},
     editorController: NoteEditorController? = null,
@@ -258,11 +260,13 @@ fun NotesPane(
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val isMasterDetail = maxWidth >= 820.dp
+        val showListAlongside = maxWidth >= 820.dp && !focusMode
+        // 窗口缩窄时只收起列表，保留编辑器及其草稿、录音和暂存附件。
+        val keepEditor = showListAlongside || focusMode || selectedNoteId != null
 
         // 宽屏模式自动维持有效选中项（列表非空且不在新建态时默认选中第一条）
-        LaunchedEffect(isMasterDetail, listKey, filtered) {
-            if (!isMasterDetail) {
+        LaunchedEffect(keepEditor, listKey, filtered) {
+            if (!keepEditor) {
                 onEditorBodyFocusChange(false)
                 return@LaunchedEffect
             }
@@ -273,12 +277,13 @@ fun NotesPane(
             }
         }
 
-        if (isMasterDetail) {
-            // ---------------- 宽屏三栏：左侧记事列表 + 右侧常驻编辑器/阅读器 ----------------
+        if (keepEditor) {
+            // ---------------- 宽屏三栏（专注模式隐藏左侧列表栏，保留右侧编辑器避免丢失草稿与滚动位置） ----------------
             Row(Modifier.fillMaxSize()) {
+                if (showListAlongside) {
                 // 左侧列表栏
                 Column(
-                    Modifier.width(356.dp)
+                    Modifier.width(340.dp)
                         .fillMaxHeight()
                         .padding(start = 16.dp, top = 16.dp, bottom = 16.dp, end = 12.dp),
                 ) {
@@ -408,10 +413,22 @@ fun NotesPane(
                 }
 
                 // 中间竖向分隔线
-                Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)))
+                Box(Modifier.width(1.dp).fillMaxHeight().background(Pal.hairlineDivider(MaterialTheme.colorScheme)))
+                }
 
                 // 右侧常驻编辑器/阅读器面板
-                Box(Modifier.weight(1f).fillMaxHeight().padding(16.dp)) {
+                Column(
+                    Modifier.weight(1f).fillMaxHeight().padding(if (focusMode) 20.dp else 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    if (!showListAlongside && !focusMode) {
+                        DesktopSubtleButton(
+                            label = "‹ 返回记事列表",
+                            dark = dark,
+                            modifier = Modifier.align(Alignment.Start),
+                            onClick = { requestEditorSwitch { selectedNoteId = null } },
+                        )
+                    }
                     val activeId = selectedNoteId
                     if (activeId == null) {
                         Surface(
@@ -444,6 +461,8 @@ fun NotesPane(
                                 defaultListId = listId,
                                 embedded = true,
                                 controller = controller,
+                                focusMode = focusMode,
+                                onToggleFocusMode = onToggleFocusMode,
                                 onBodyFocusChange = onEditorBodyFocusChange,
                                 onSavedNoteId = { newId ->
                                     selectedNoteId = newId
@@ -711,17 +730,15 @@ private fun DesktopNoteCard(
                         }
                     }
                 },
-            shape = RoundedCornerShape(if (compactCard) 14.dp else 18.dp),
+            shape = RoundedCornerShape(if (compactCard) DesignTokens.card else 14.dp),
             color = when {
-                selected -> Candy.soft(DomainKind.NOTE, dark).copy(alpha = if (dark) 1f else 0.55f)
-                hovered -> MaterialTheme.colorScheme.surfaceContainerLow
+                selected -> Candy.soft(DomainKind.NOTE, dark).copy(alpha = if (dark) 1f else 0.6f)
+                hovered -> Pal.hoverSurfaceBg(dark)
                 else -> MaterialTheme.colorScheme.surface
             },
             border = when {
-                selected -> BorderStroke(1.5.dp, Candy.main(DomainKind.NOTE).copy(alpha = 0.55f))
-                hovered -> BorderStroke(1.dp, Candy.main(DomainKind.NOTE).copy(alpha = 0.3f))
-                isPinned -> BorderStroke(1.dp, Candy.main(DomainKind.NOTE).copy(alpha = 0.28f))
-                else -> Pal.softCardBorder(MaterialTheme.colorScheme)
+                selected -> BorderStroke(1.2.dp, Candy.main(DomainKind.NOTE).copy(alpha = 0.5f))
+                else -> Pal.subtleCardBorder(MaterialTheme.colorScheme)
             },
         ) {
             Column(

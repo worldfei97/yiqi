@@ -35,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -150,47 +151,25 @@ fun CalendarPane(
     }
 
     Column(Modifier.fillMaxSize().padding(20.dp)) {
-        // 顶部控制栏：窄宽下将拖拽提示折叠到模式按钮 tooltip，主操作按钮永不裁切
+        // 顶部控制栏：移除常驻教学长文字，统一收纳至问号 Tooltip
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val compactHeader = maxWidth < 680.dp
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text("日历", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-                Spacer(Modifier.width(if (compactHeader) 8.dp else 16.dp))
-                if (compactHeader && mode != 0) {
-                    DesktopTooltip("拖拽卡片移动时间 · 拖拽底边调时长（15分钟对齐）") {
-                        SingleChoiceSegmentedButtonRow(Modifier.width(132.dp)) {
-                            listOf("月", "周", "日").forEachIndexed { idx, label ->
-                                SegmentedButton(
-                                    selected = mode == idx,
-                                    onClick = { mode = idx },
-                                    icon = {},
-                                    shape = SegmentedButtonDefaults.itemShape(idx, 3),
-                                ) { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
-                            }
-                        }
-                    }
-                } else {
-                    SingleChoiceSegmentedButtonRow(Modifier.width(if (compactHeader) 132.dp else 168.dp)) {
-                        listOf("月", "周", "日").forEachIndexed { idx, label ->
-                            SegmentedButton(
-                                selected = mode == idx,
-                                onClick = { mode = idx },
-                                icon = {},
-                                shape = SegmentedButtonDefaults.itemShape(idx, 3),
-                            ) { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
-                        }
+                Text("日历", fontSize = DesignTokens.pageTitle, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                Spacer(Modifier.width(if (compactHeader) 8.dp else 14.dp))
+                SingleChoiceSegmentedButtonRow(Modifier.width(if (compactHeader) 124.dp else 156.dp).height(34.dp)) {
+                    listOf("月", "周", "日").forEachIndexed { idx, label ->
+                        SegmentedButton(
+                            selected = mode == idx,
+                            onClick = { mode = idx },
+                            icon = {},
+                            shape = SegmentedButtonDefaults.itemShape(idx, 3),
+                        ) { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
                     }
                 }
-                if (mode != 0 && !compactHeader) {
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        "拖拽卡片移动时间 · 拖拽底边调时长（15分钟对齐）",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.outline,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
+                if (mode != 0) {
+                    Spacer(Modifier.width(4.dp))
+                    DesktopHelpTooltipIcon("拖拽卡片移动时间 · 拖拽底边调整时长（15 分钟对齐）", dark)
                 }
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = {
@@ -223,12 +202,21 @@ fun CalendarPane(
                     }
                 }) { Text("›", fontSize = 15.sp, maxLines = 1, softWrap = false) }
                 TextButton(onClick = { selected = today }) { Text("今天", maxLines = 1, softWrap = false) }
-                TextButton(onClick = {
-                    onEdit(-1L, TaskTime.defaultDateDueMillis(selected, desktopZone))
-                }) {
+                Spacer(Modifier.width(4.dp))
+                Button(
+                    onClick = { onEdit(-1L, TaskTime.defaultDateDueMillis(selected, desktopZone)) },
+                    shape = RoundedCornerShape(DesignTokens.button),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                        horizontal = if (compactHeader) 10.dp else 14.dp,
+                        vertical = 6.dp,
+                    ),
+                    modifier = Modifier.height(36.dp),
+                ) {
                     Icon(Icons.Filled.Add, null, Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("新建待办", maxLines = 1, softWrap = false)
+                    if (!compactHeader) {
+                        Spacer(Modifier.width(4.dp))
+                        Text("新建待办", fontSize = 13.sp, maxLines = 1, softWrap = false)
+                    }
                 }
             }
         }

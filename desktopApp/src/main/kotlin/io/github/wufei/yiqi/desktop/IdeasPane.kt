@@ -570,37 +570,7 @@ fun IdeasPane(
                     }
                 }
             }
-            Spacer(Modifier.height(12.dp))
-            if (ideas.isNotEmpty() && searchQuery.isBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(Pal.radiusCard),
-                    color = Candy.soft(DomainKind.IDEA, dark).copy(alpha = if (dark) 0.7f else 0.55f),
-                    border = BorderStroke(1.dp, Candy.main(DomainKind.IDEA).copy(alpha = 0.22f)),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                "灵感暂存池",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = Candy.ink(DomainKind.IDEA, dark),
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                "零负担捕获，随时一键转为待办 / 习惯，或归入记事长期保存",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Candy.ink(DomainKind.IDEA, dark).copy(alpha = 0.78f),
-                            )
-                        }
-                        YiqiMascot(mood = MascotMood.HAPPY, size = 42.dp)
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-            }
+            Spacer(Modifier.height(10.dp))
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 LazyVerticalStaggeredGrid(
                     columns = StaggeredGridCells.Fixed(gridColumns),
@@ -632,10 +602,19 @@ fun IdeasPane(
                     }
                     if (filtered.isEmpty()) {
                         item(span = StaggeredGridItemSpan.FullLine) {
-                            EmptyMascotState(
-                                text = if (searchQuery.isNotBlank()) "没有匹配的想法" else "意有所栖，行有所归，灵光一闪先记在这里",
-                                kind = DomainKind.IDEA,
-                            )
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                            ) {
+                                EmptyMascotState(
+                                    text = if (searchQuery.isNotBlank()) "没有匹配「${searchQuery.trim()}」的想法" else "灵光一闪，先记在这里",
+                                    kind = DomainKind.IDEA,
+                                    hint = if (searchQuery.isNotBlank()) null else "支持文字、语音和贴图，随时转为待办、习惯或归入记事",
+                                )
+                                if (searchQuery.isNotBlank()) {
+                                    TextButton(onClick = { onSearchChange("") }) { Text("清空搜索") }
+                                }
+                            }
                         }
                     }
                 }
@@ -953,11 +932,11 @@ private fun IdeaCard(
                     }
                 },
             shape = shape,
-            color = if (hovered) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surface,
+            color = if (hovered) Pal.hoverSurfaceBg(dark) else MaterialTheme.colorScheme.surface,
             border = if (hovered || focused) {
-                BorderStroke(1.5.dp, Candy.main(DomainKind.IDEA).copy(alpha = 0.5f))
+                BorderStroke(1.2.dp, Candy.main(DomainKind.IDEA).copy(alpha = 0.45f))
             } else {
-                Pal.softCardBorder(MaterialTheme.colorScheme)
+                Pal.subtleCardBorder(MaterialTheme.colorScheme)
             },
         ) {
             Column(
@@ -1126,13 +1105,8 @@ private fun IdeaActionChip(
     val hovered by interaction.collectIsHoveredAsState()
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(Pal.radiusCapsule))
+            .clip(RoundedCornerShape(DesignTokens.chip))
             .background(Candy.soft(kind, dark).copy(alpha = if (hovered) 1f else 0.72f))
-            .border(
-                1.dp,
-                Candy.main(kind).copy(alpha = if (hovered) 0.55f else 0.28f),
-                RoundedCornerShape(Pal.radiusCapsule),
-            )
             .hoverable(interaction)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 4.dp),

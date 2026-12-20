@@ -169,6 +169,8 @@ fun ProjectsPane(
     },
     onCreateProjectTaskDetailed: ((projectId: Long, prefillDue: Long?, prefillPriority: Long?, prefillTitle: String?, prefillEnd: Long?, onSaved: () -> Unit, onCancel: () -> Unit) -> Unit)? = null,
     onOpenNote: (Long) -> Unit = {},
+    linkedNotesDrawerOpen: Boolean = false,
+    onToggleLinkedNotesDrawer: (Long) -> Unit = {},
 ) {
     val db = DesktopApp.db
     val snapshot = remember(version) { DesktopDataCache.getOrLoad(db, version) }
@@ -416,10 +418,10 @@ fun ProjectsPane(
                             }
                             Spacer(Modifier.width(4.dp))
                         }
-                        Button(onClick = { showNewProject = true }, shape = RoundedCornerShape(Pal.radiusCapsule)) {
-                            Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
+                        Button(onClick = { showNewProject = true }, shape = RoundedCornerShape(DesignTokens.button), modifier = Modifier.height(36.dp)) {
+                            Icon(Icons.Filled.Add, null, Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("新建项目", maxLines = 1, softWrap = false)
+                            Text("新建项目", fontSize = 13.sp, maxLines = 1, softWrap = false)
                         }
                     }
                     Spacer(Modifier.height(10.dp))
@@ -454,10 +456,6 @@ fun ProjectsPane(
                         }
                     }
                     Spacer(Modifier.height(10.dp))
-                    undoBanner?.let { b ->
-                        UndoNoticeBanner(banner = b, dark = dark, onDismiss = { undoBanner = null })
-                        Spacer(Modifier.height(8.dp))
-                    }
                     if (visibleProjects.isEmpty()) {
                         EmptyMascotState(
                             text = when {
@@ -510,37 +508,59 @@ fun ProjectsPane(
             val linkedNotes = remember(version, proj._id, selectedSummary) {
                 ProjectActions.selectLinkedNotesForProject(db, proj._id)
             }
-            var linkedNotesExpanded by remember(proj._id) { mutableStateOf(false) }
+            var overviewExpanded by remember(proj._id) { mutableStateOf(false) }
             BoxWithConstraints(
                 Modifier.widthIn(max = if (viewMode == ProjectViewMode.LIST) 1180.dp else 1560.dp)
-                    .fillMaxSize().padding(horizontal = 24.dp, vertical = 18.dp),
+                    .fillMaxSize().padding(horizontal = DesignTokens.pagePaddingH, vertical = 14.dp),
             ) {
-                val compactDetail = maxWidth < 760.dp
-                val detailLayout = ProjectDetailLayoutPolicy.forHeight(maxHeight.value)
+                val viewportPolicy = ProjectDetailLayoutPolicy.forViewport(
+                    heightDp = maxHeight.value,
+                    widthDp = maxWidth.value,
+                    viewMode = viewMode,
+                    overviewExpanded = overviewExpanded,
+                    notesDrawerOpen = linkedNotesDrawerOpen,
+                )
+                val compactDetail = viewportPolicy.compactHeader
+                val summary = selectedSummary.summary
+                val progressText = projectProgressText(summary.totalTasks, summary.progress)
+                val subtaskText = if (summary.totalSubs == 0) "" else "${summary.doneSubs}/${summary.totalSubs}"
+                val todayDate = remember(nowMs / 60_000L) { local(nowMs).date }
+                val summaryBits = buildList {
+                    add(if (summary.totalTasks > 0) "主任务 ${summary.doneTasks}/${summary.totalTasks} ($progressText)" else "暂无任务")
+                    if (summary.totalSubs > 0) add("子任务 $subtaskText")
+                    if (summary.unscheduledCount > 0) add("待规划 ${summary.unscheduledCount}")
+                    if (proj.target_date != null) add("目标 ${projectTargetText(proj.target_date)}")
+                }
                 Column(Modifier.fillMaxSize()) {
+                    // 第 1 行：返回 + 单一项目标识 + 标题 + 状态 + 更多菜单
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        TextButton(onClick = { onSelectProject(null); onFocusTaskChange(null) }) {
-                            Text("‹ 全部项目", fontSize = 13.sp, maxLines = 1, softWrap = false)
-                        }
-                        Spacer(Modifier.width(4.dp))
-                        Box(Modifier.size(26.dp).clip(RoundedCornerShape(8.dp)).background(tint.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
-                            Icon(listIcon(proj.icon), null, Modifier.size(16.dp), tint = tint)
-                        }
-                        Spacer(Modifier.width(7.dp))
-                        Box(Modifier.size(8.dp).clip(CircleShape).background(tint))
+                        DesktopSubtleButton(
+                            label = if (compactDetail) "返回" else "全部项目",
+                            dark = dark,
+                            onClick = { onSelectProject(null); onFocusTaskChange(null) },
+                        )
                         Spacer(Modifier.width(6.dp))
-                        Text(proj.title, fontSize = if (compactDetail) 17.sp else 20.sp, fontWeight = FontWeight.SemiBold, color = Pal.projectTextTint(Color(proj.color.toInt()), dark), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        Box(Modifier.size(9.dp).clip(CircleShape).background(tint))
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            proj.title,
+                            fontSize = if (compactDetail) 17.sp else 20.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Pal.projectTextTint(Color(proj.color.toInt()), dark),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
                         if (proj.pin != 0L) {
-                            Spacer(Modifier.width(3.dp))
-                            Icon(IcPushPin, "置顶", Modifier.size(14.dp), tint = tint)
+                            Spacer(Modifier.width(4.dp))
+                            Icon(IcPushPin, "置顶", Modifier.size(13.dp), tint = tint)
                         }
                         if (proj.status != ProjectMath.ProjectStatus.ACTIVE) {
                             Spacer(Modifier.width(8.dp))
                             val statusLabel = if (proj.status == ProjectMath.ProjectStatus.ARCHIVED) "已归档" else "已完成"
-                            Box(Modifier.clip(RoundedCornerShape(Pal.radiusCapsule)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(horizontal = 8.dp, vertical = 2.dp)) {
+                            Box(Modifier.clip(RoundedCornerShape(DesignTokens.chip)).background(Pal.subtleSurfaceBg(dark)).padding(horizontal = 7.dp, vertical = 2.dp)) {
                                 Text(statusLabel, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Spacer(Modifier.width(4.dp))
                             TextButton(onClick = { ProjectActions.setProjectStatus(db, proj._id, ProjectMath.ProjectStatus.ACTIVE, System.currentTimeMillis()); bump() }) {
                                 Text("恢复进行中", fontSize = 12.sp, maxLines = 1, softWrap = false)
                             }
@@ -548,11 +568,12 @@ fun ProjectsPane(
                         Spacer(Modifier.weight(1f))
                         var detailMenuOpen by remember(proj._id) { mutableStateOf(false) }
                         Box {
-                            DesktopTooltip("项目更多操作") {
-                                IconButton(onClick = { detailMenuOpen = true }, modifier = Modifier.size(32.dp)) {
-                                    Icon(Icons.Filled.MoreVert, "项目更多操作", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.outline)
-                                }
-                            }
+                            DesktopToolbarIconButton(
+                                tooltip = "项目更多操作",
+                                icon = Icons.Filled.MoreVert,
+                                dark = dark,
+                                onClick = { detailMenuOpen = true },
+                            )
                             DesktopContextMenu(expanded = detailMenuOpen, offset = DpOffset((-140).dp, 4.dp), onDismissRequest = { detailMenuOpen = false }) {
                                 DesktopMenuItem("编辑项目", Icons.Filled.Edit) { detailMenuOpen = false; editingProjectId = proj._id }
                                 DesktopMenuItem("保存为模板", Icons.Filled.Share) { detailMenuOpen = false; saveTemplateProject = proj }
@@ -577,304 +598,202 @@ fun ProjectsPane(
                             }
                         }
                     }
-                    Spacer(Modifier.height(6.dp))
-                    BoxWithConstraints(Modifier.fillMaxWidth()) {
-                        val tight = maxWidth < 720.dp
-                        val summary = selectedSummary.summary
-                        val progressText = projectProgressText(summary.totalTasks, summary.progress)
-                        val subtaskText = if (summary.totalSubs == 0) "暂无子任务" else {
-                            "${summary.doneSubs}/${summary.totalSubs} (${(summary.subtaskProgress.coerceIn(0f, 1f) * 100).toInt()}%)"
+
+                    // 第 2 行：单行紧凑摘要 + 按需展开概览
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                    ) {
+                        Text(
+                            summaryBits.joinToString("  ·  "),
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (summary.overdueCount > 0) {
+                            Text(
+                                "逾期 ${summary.overdueCount}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Pal.dangerColor(dark),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
-                        val todayDate = remember(nowMs / 60_000L) { local(nowMs).date }
-                        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                if (proj.target_date != null) {
-                                    Text("目标 ${projectTargetText(proj.target_date)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                                }
-                                if (proj.description.isNotBlank()) {
-                                    Text(
-                                        proj.description,
-                                        fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = if (tight) 2 else 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                } else {
-                                    Spacer(Modifier.weight(1f))
-                                }
+                        Spacer(Modifier.weight(1f))
+                        if (viewportPolicy.allowOverviewExpanded) {
+                            Text(
+                                if (overviewExpanded) "收起概览 ▴" else "概览 ▾",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(DesignTokens.chip))
+                                    .clickable { overviewExpanded = !overviewExpanded }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+
+                    // 按需展开的项目概览（描述、双进度条、统计、下一项待办）
+                    if (overviewExpanded && viewportPolicy.allowOverviewExpanded) {
+                        Spacer(Modifier.height(6.dp))
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = viewportPolicy.overviewMaxHeightDp.dp)
+                                .clip(RoundedCornerShape(DesignTokens.card))
+                                .background(Pal.subtleSurfaceBg(dark))
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            if (proj.description.isNotBlank()) {
+                                Text(
+                                    proj.description,
+                                    fontSize = 12.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
-                            if (detailLayout.showProgressBars) {
                             Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxWidth()) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text("主任务进度", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                                         Spacer(Modifier.weight(1f))
-                                        Text(progressText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = tint, maxLines = 1)
+                                        Text(progressText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = tint)
                                     }
-                                    Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(Pal.radiusCapsule)).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+                                    Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(Pal.radiusCapsule)).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
                                         if (summary.totalTasks > 0) {
-                                            Box(Modifier.fillMaxWidth(summary.progress.coerceIn(0f, 1f)).height(6.dp).clip(RoundedCornerShape(Pal.radiusCapsule)).background(tint))
+                                            Box(Modifier.fillMaxWidth(summary.progress.coerceIn(0f, 1f)).height(5.dp).clip(RoundedCornerShape(Pal.radiusCapsule)).background(tint))
                                         }
                                     }
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text("已完成 ${summary.doneTasks}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                                        Text("未完成 ${summary.openTasks}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                                        if (summary.overdueCount > 0) {
-                                            Box(
-                                                Modifier.clip(RoundedCornerShape(Pal.radiusCapsule))
-                                                    .background(Pal.dangerColor(dark).copy(alpha = if (dark) 0.22f else 0.12f))
-                                                    .padding(horizontal = 6.dp, vertical = 1.dp),
-                                            ) {
-                                                Text("逾期 ${summary.overdueCount}", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Pal.dangerColor(dark), maxLines = 1)
-                                            }
+                                    Text("已完成 ${summary.doneTasks} · 未完成 ${summary.openTasks} · 已排期 ${summary.scheduledCount} · 待规划 ${summary.unscheduledCount}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                                }
+                                if (summary.totalSubs > 0) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text("子任务进度", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                                            Spacer(Modifier.weight(1f))
+                                            Text("${summary.doneSubs}/${summary.totalSubs}", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(Pal.radiusCapsule)).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+                                            Box(Modifier.fillMaxWidth(summary.subtaskProgress.coerceIn(0f, 1f)).height(5.dp).clip(RoundedCornerShape(Pal.radiusCapsule)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)))
                                         }
                                     }
                                 }
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text("子任务进度", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
-                                        Spacer(Modifier.weight(1f))
-                                        Text(subtaskText, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                                    }
-                                    Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(Pal.radiusCapsule)).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
-                                        if (summary.totalSubs > 0) {
-                                            Box(Modifier.fillMaxWidth(summary.subtaskProgress.coerceIn(0f, 1f)).height(6.dp).clip(RoundedCornerShape(Pal.radiusCapsule)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)))
-                                        }
-                                    }
-                                    Text("待规划 ${summary.unscheduledCount} · 已排期 ${summary.scheduledCount}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1)
-                                }
                             }
-                            } else {
-                                // 低高度：压缩为单行摘要，把可用高度留给看板/任务列表
-                                Text(
-                                    "主任务 $progressText · 已完成 ${summary.doneTasks} · 未完成 ${summary.openTasks} · 待规划 ${summary.unscheduledCount} · 已排期 ${summary.scheduledCount}",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (detailLayout.showNextTask) summary.nextTask?.let { next ->
+                            summary.nextTask?.let { next ->
                                 val nt = next.task
                                 val nextBadge = formatTaskTimeBadge(
                                     TaskTime.classify(nt.done != 0L, nt.due, nt.end, desktopZone, nowMs),
                                     nt.due, nt.end, todayDate, desktopZone,
                                 )
-                                Surface(
-                                    shape = RoundedCornerShape(DesignTokens.card),
-                                    color = tint.copy(alpha = if (dark) 0.16f else 0.09f),
-                                    border = BorderStroke(1.dp, tint.copy(alpha = 0.45f)),
-                                    modifier = Modifier.fillMaxWidth().clickable { onEditTask(nt._id, null, null, false) },
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
-                                        Box(
-                                            Modifier.clip(RoundedCornerShape(Pal.radiusCapsule)).background(tint.copy(alpha = 0.2f)).padding(horizontal = 6.dp, vertical = 1.dp),
-                                        ) { Text("下一项待办", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = tint, maxLines = 1) }
-                                        Spacer(Modifier.width(8.dp))
-                                        Box(
-                                            Modifier.size(16.dp).clip(CircleShape).border(2.dp, tint, CircleShape).clickable { toggleDone(nt) },
-                                        )
-                                        Spacer(Modifier.width(7.dp))
-                                        Text(
-                                            nt.title,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        if (nt.due == null) {
-                                            Text("待规划", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1)
-                                        } else if (nextBadge.text.isNotEmpty()) {
-                                            Text(
-                                                nextBadge.text,
-                                                fontSize = 12.sp,
-                                                color = when (nextBadge.tone) {
-                                                    TaskTimeBadgeTone.DANGER -> Pal.dangerColor(dark)
-                                                    TaskTimeBadgeTone.WARNING -> Pal.priorityColor(2L, dark)
-                                                    TaskTimeBadgeTone.ACCENT -> Candy.ink(DomainKind.TASK, dark)
-                                                    TaskTimeBadgeTone.NORMAL, TaskTimeBadgeTone.MUTED -> MaterialTheme.colorScheme.outline
-                                                },
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                                    modifier = Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(DesignTokens.listRowRadius))
+                                        .background(MaterialTheme.colorScheme.surface)
+                                        .clickable { onEditTask(nt._id, null, null, false) }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
                                 ) {
-                                    ProjectViewMode.entries.forEach { mode ->
-                                        FilterPill(
-                                            label = mode.label,
-                                            selected = viewMode == mode,
-                                            dark = dark,
-                                            onClick = { setProjectView(proj._id, mode) },
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.width(8.dp))
-                                Button(
-                                    onClick = { onCreateProjectTask(proj._id, null, null, false) },
-                                    shape = RoundedCornerShape(Pal.radiusCapsule),
-                                ) {
-                                    Icon(Icons.Filled.Add, null, Modifier.size(17.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("新建待办", maxLines = 1, softWrap = false)
+                                    Text("下一项", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = tint)
+                                    Spacer(Modifier.width(8.dp))
+                                    Box(Modifier.size(15.dp).clip(CircleShape).border(1.8.dp, tint, CircleShape).clickable { toggleDone(nt) })
+                                    Spacer(Modifier.width(7.dp))
+                                    Text(nt.title, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        if (nt.due == null) "待规划" else nextBadge.text,
+                                        fontSize = 12.sp,
+                                        color = if (nextBadge.tone == TaskTimeBadgeTone.DANGER) Pal.dangerColor(dark) else MaterialTheme.colorScheme.outline,
+                                        maxLines = 1,
+                                    )
                                 }
                             }
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    undoBanner?.let { b ->
-                        UndoNoticeBanner(banner = b, dark = dark, onDismiss = { undoBanner = null })
-                        Spacer(Modifier.height(8.dp))
+
+                    Spacer(Modifier.height(6.dp))
+                    // 第 3 行：轻量视图切换 Tab + 关联记事抽屉入口 + 新建待办
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                        ) {
+                            ProjectViewMode.entries.forEach { mode ->
+                                val selected = viewMode == mode
+                                DesktopSubtleButton(
+                                    label = mode.label,
+                                    active = selected,
+                                    dark = dark,
+                                    onClick = { setProjectView(proj._id, mode) },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        DesktopSubtleButton(
+                            label = if (compactDetail) "资料" else "关联记事",
+                            active = linkedNotesDrawerOpen,
+                            badgeCount = linkedNotes.size,
+                            dark = dark,
+                            onClick = { onToggleLinkedNotesDrawer(proj._id) },
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Button(
+                            onClick = { onCreateProjectTask(proj._id, null, null, false) },
+                            shape = RoundedCornerShape(DesignTokens.button),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                                horizontal = if (compactDetail) 10.dp else 12.dp,
+                                vertical = 5.dp,
+                            ),
+                            modifier = Modifier.height(34.dp),
+                        ) {
+                            Icon(Icons.Filled.Add, null, Modifier.size(16.dp))
+                            if (!compactDetail) {
+                                Spacer(Modifier.width(4.dp))
+                                Text("新建待办", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+                            }
+                        }
                     }
                     // 5.3 全部主任务完成提示：仅提示用户确认，绝不强制或自动归档
                     if (proj.status == ProjectMath.ProjectStatus.ACTIVE &&
                         selectedSummary.summary.allMainTasksDone &&
                         proj._id !in allDonePromptDismissedIds
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(DesignTokens.card),
-                            color = Candy.soft(DomainKind.TASK, dark),
-                            border = BorderStroke(1.dp, Candy.main(DomainKind.TASK).copy(alpha = 0.45f)),
-                            modifier = Modifier.fillMaxWidth(),
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(DesignTokens.button))
+                                .background(Candy.soft(DomainKind.TASK, dark))
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
-                            ) {
-                                Text(
-                                    "所有主任务已完成，是否标记项目为已完成？",
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = Candy.ink(DomainKind.TASK, dark),
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(
-                                    onClick = {
-                                        ProjectActions.setProjectStatus(db, proj._id, ProjectMath.ProjectStatus.COMPLETED, System.currentTimeMillis())
-                                        bump()
-                                    },
-                                ) { Text("标记项目完成", fontSize = 12.sp, maxLines = 1, softWrap = false) }
-                                TextButton(
-                                    onClick = { allDonePromptDismissedIds = allDonePromptDismissedIds + proj._id },
-                                ) { Text("暂不", fontSize = 12.sp, maxLines = 1, softWrap = false) }
-                            }
-                        }
-                        Spacer(Modifier.height(7.dp))
-                    }
-                    // 5.5 项目关联记事（可折叠资料区）
-                    Surface(
-                        shape = RoundedCornerShape(DesignTokens.card),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = Pal.softCardBorder(MaterialTheme.colorScheme),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    modifier = Modifier.weight(1f).clickable { linkedNotesExpanded = !linkedNotesExpanded },
-                                ) {
-                                    Text(if (linkedNotesExpanded) "▾" else "▸", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
-                                    Text("关联记事 (${linkedNotes.size})", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, softWrap = false)
-                                    if (!linkedNotesExpanded && linkedNotes.isNotEmpty()) {
-                                        linkedNotes.take(2).forEach { note ->
-                                            Box(
-                                                Modifier.clip(RoundedCornerShape(Pal.radiusCapsule))
-                                                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), RoundedCornerShape(Pal.radiusCapsule))
-                                                    .clickable { onOpenNote(note._id) }
-                                                    .padding(horizontal = 7.dp, vertical = 2.dp),
-                                            ) {
-                                                Text(
-                                                    note.title.ifBlank { "无标题记事" },
-                                                    fontSize = 12.sp,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.widthIn(max = 120.dp),
-                                                )
-                                            }
-                                        }
-                                        if (linkedNotes.size > 2) {
-                                            Text("+${linkedNotes.size - 2}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1, softWrap = false)
-                                        }
-                                    }
-                                }
-                                TextButton(
-                                    onClick = { linkNoteDialogProjectId = proj._id },
-                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                                ) { Text("+ 关联已有记事", fontSize = 12.sp, maxLines = 1, softWrap = false) }
-                                TextButton(
-                                    onClick = {
-                                        val newId = ProjectActions.createNoteForProject(
-                                            db = db,
-                                            projectId = proj._id,
-                                            title = "未命名记事",
-                                            body = "",
-                                            nowMillis = System.currentTimeMillis(),
-                                        )
-                                        if (newId != null) {
-                                            bump()
-                                            onOpenNote(newId)
-                                        }
-                                    },
-                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                                ) { Text("+ 新建记事", fontSize = 12.sp, maxLines = 1, softWrap = false) }
-                            }
-                            if (linkedNotesExpanded) {
-                                if (linkedNotes.isEmpty()) {
-                                    Text("暂无关联记事，可将已有记事关联到此项目，或在项目下新建记事。", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 16.dp, top = 2.dp, bottom = 4.dp))
-                                } else {
-                                    Column(
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                        modifier = Modifier.fillMaxWidth().heightIn(max = detailLayout.linkedNotesExpandedMaxHeightDp.dp).padding(start = 16.dp, top = 2.dp, bottom = 4.dp).verticalScroll(rememberScrollState()),
-                                    ) {
-                                        linkedNotes.forEach { note ->
-                                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                                Column(
-                                                    Modifier.weight(1f).clickable { onOpenNote(note._id) }.padding(vertical = 3.dp),
-                                                ) {
-                                                    Text(note.title.ifBlank { "无标题记事" }, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                    Text("更新于 ${dateHead(note.updated)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1)
-                                                }
-                                                TextButton(
-                                                    onClick = {
-                                                        val now = System.currentTimeMillis()
-                                                        ProjectActions.unlinkNoteFromProject(db, proj._id, note._id, now)
-                                                        undoBanner = DesktopUndoBanner(
-                                                            message = "已解除与「${note.title.ifBlank { "无标题记事" }}」的关联；原记事与附件完好保留",
-                                                            undoLabel = "重新关联",
-                                                            onUndo = {
-                                                                ProjectActions.linkNoteToProject(db, proj._id, note._id, System.currentTimeMillis())
-                                                                bump()
-                                                            },
-                                                        )
-                                                        bump()
-                                                    },
-                                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                                                ) { Text("解除关联", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1, softWrap = false) }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                            Text(
+                                "所有主任务已完成，是否标记项目为已完成？",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Candy.ink(DomainKind.TASK, dark),
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = {
+                                    ProjectActions.setProjectStatus(db, proj._id, ProjectMath.ProjectStatus.COMPLETED, System.currentTimeMillis())
+                                    bump()
+                                },
+                            ) { Text("标记完成", fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                            TextButton(
+                                onClick = { allDonePromptDismissedIds = allDonePromptDismissedIds + proj._id },
+                            ) { Text("暂不", fontSize = 12.sp, maxLines = 1, softWrap = false) }
                         }
                     }
-                    Spacer(Modifier.height(7.dp))
+                    Spacer(Modifier.height(6.dp))
                     if (viewMode == ProjectViewMode.LIST) {
-                        // Phase 4.4 项目内快速添加：接入 QuickAdd.parseRich 实时预览与 #项目 补全；
-                        // 未输入明确 #其他项目 时默认继承当前项目 proj._id。
+                        // Phase 4.4 项目内快速添加：默认进入待规划（due = null），未排期不触发提醒
                         var quickText by remember(proj._id) { mutableStateOf(TextFieldValue("")) }
                         var quickMode by remember(proj._id) { mutableIntStateOf(0) } // 0 待规划 1 今天 2 明天 3 选日期
                         var quickExplicitProjectId by remember(proj._id) { mutableStateOf<Long?>(null) }
@@ -882,6 +801,7 @@ fun ProjectsPane(
                         var quickSuppressed by remember(proj._id) { mutableStateOf(false) }
                         var quickAutocompleteIndex by remember(proj._id) { mutableIntStateOf(0) }
                         var quickNotice by remember(proj._id) { mutableStateOf("") }
+                        var quickPresetMenuOpen by remember(proj._id) { mutableStateOf(false) }
                         val quickThrottle = remember(proj._id) { SubmitThrottle() }
                         val projectOptions = remember(aliveProjects) {
                             aliveProjects.map { QuickAdd.ProjectOption(it._id, it.title) }
@@ -897,6 +817,13 @@ fun ProjectsPane(
                         val quickAutoCtx = if (quickFocused && !quickSuppressed && quickText.text.isNotBlank()) {
                             QuickAdd.findProjectAutocomplete(quickText.text, quickText.selection.end, projectOptions)
                         } else null
+                        val quickExpanded = shouldExpandQuickAddControls(
+                            focused = quickFocused,
+                            hasText = quickText.text.isNotBlank(),
+                            hasNonDefaultPreset = quickMode != 0,
+                            menuOpen = quickPresetMenuOpen,
+                            autocompleteVisible = quickAutoCtx != null && quickAutoCtx.suggestions.isNotEmpty(),
+                        )
                         fun openQuickEditor() {
                             val raw = quickText.text.trim()
                             val rich = QuickAdd.parseRich(raw, System.currentTimeMillis(), desktopZone, projectOptions, quickExplicitProjectId)
@@ -977,12 +904,16 @@ fun ProjectsPane(
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.fillMaxWidth()
-                                        .clip(RoundedCornerShape(Pal.radiusCapsule))
-                                        .background(Pal.cardColor(dark))
-                                        .border(1.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.9f), RoundedCornerShape(Pal.radiusCapsule))
-                                        .padding(start = 12.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
+                                        .height(38.dp)
+                                        .clip(RoundedCornerShape(DesignTokens.button))
+                                        .background(if (quickFocused) MaterialTheme.colorScheme.surface else Pal.subtleSurfaceBg(dark))
+                                        .then(
+                                            if (quickFocused) Modifier.border(1.5.dp, tint, RoundedCornerShape(DesignTokens.button))
+                                            else Modifier,
+                                        )
+                                        .padding(start = 12.dp, end = 6.dp),
                                 ) {
-                                    Icon(Icons.Filled.Add, null, Modifier.size(16.dp), tint = tint)
+                                    Icon(Icons.Filled.Add, null, Modifier.size(16.dp), tint = if (quickFocused) tint else MaterialTheme.colorScheme.outline)
                                     Spacer(Modifier.width(8.dp))
                                     BasicTextField(
                                         value = quickText,
@@ -995,7 +926,7 @@ fun ProjectsPane(
                                         singleLine = true,
                                         textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface),
                                         cursorBrush = SolidColor(tint),
-                                        modifier = Modifier.weight(1f).widthIn(min = 140.dp).height(34.dp)
+                                        modifier = Modifier.weight(1f).widthIn(min = 120.dp).height(34.dp)
                                             .onFocusChanged { quickFocused = it.isFocused }
                                             .onPreviewKeyEvent { ev ->
                                                 if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -1031,33 +962,35 @@ fun ProjectsPane(
                                         decorationBox = { inner ->
                                             Box(contentAlignment = Alignment.CenterStart) {
                                                 if (quickText.text.isEmpty()) {
-                                                    Text("快速添加待办（默认进入待规划，可输入明天 15:00 #项目 !高）", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text(
+                                                        if (viewportPolicy.showQuickAddPlaceholderShort) "快速添加待办（默认待规划）"
+                                                        else "快速添加待办（默认待规划，可输入明天 15:00 #项目 !高）",
+                                                        fontSize = 12.5.sp,
+                                                        color = MaterialTheme.colorScheme.outline,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
                                                 }
                                                 inner()
                                             }
                                         },
                                     )
-                                    if (compactDetail) {
-                                        var quickPresetMenuOpen by remember(proj._id) { mutableStateOf(false) }
+                                    val presetLabel = when (quickMode) {
+                                        1 -> "今天"
+                                        2 -> "明天"
+                                        3 -> "选日期…"
+                                        else -> "待规划"
+                                    }
+                                    if (quickExpanded) {
                                         Box {
                                             ProjectQuickPill(
-                                                label = when (quickMode) {
-                                                    1 -> "今天"
-                                                    2 -> "明天"
-                                                    3 -> "选日期…"
-                                                    else -> "待规划"
-                                                },
-                                                selected = true,
+                                                label = "$presetLabel ▾",
+                                                selected = quickMode != 0,
                                                 dark = dark,
                                                 onClick = { quickPresetMenuOpen = true },
                                             )
                                             DropdownMenu(expanded = quickPresetMenuOpen, onDismissRequest = { quickPresetMenuOpen = false }) {
-                                                listOf(
-                                                    0 to "待规划",
-                                                    1 to "今天",
-                                                    2 to "明天",
-                                                    3 to "选日期…",
-                                                ).forEach { (mode, label) ->
+                                                listOf(0 to "待规划", 1 to "今天", 2 to "明天", 3 to "选日期…").forEach { (mode, label) ->
                                                     DropdownMenuItem(
                                                         text = { Text(label, maxLines = 1, softWrap = false) },
                                                         onClick = {
@@ -1074,22 +1007,18 @@ fun ProjectsPane(
                                             }
                                         }
                                         Spacer(Modifier.width(4.dp))
+                                        Box(
+                                            Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(tint).clickable { submitQuick() },
+                                            contentAlignment = Alignment.Center,
+                                        ) { Icon(Icons.Filled.Check, "添加待办", Modifier.size(16.dp), tint = Pal.onAccent(tint)) }
                                     } else {
-                                        listOf(
-                                            0 to "待规划",
-                                            1 to "今天",
-                                            2 to "明天",
-                                        ).forEach { (mode, label) ->
-                                            ProjectQuickPill(label = label, selected = quickMode == mode, dark = dark, onClick = { quickMode = mode })
-                                            Spacer(Modifier.width(4.dp))
-                                        }
-                                        ProjectQuickPill(label = "选日期…", selected = quickMode == 3, dark = dark, onClick = { quickMode = 3; openQuickEditor() })
-                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            presetLabel,
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.outline,
+                                            modifier = Modifier.padding(end = 8.dp),
+                                        )
                                     }
-                                    Box(
-                                        Modifier.size(30.dp).clip(CircleShape).background(tint).clickable { submitQuick() },
-                                        contentAlignment = Alignment.Center,
-                                    ) { Icon(Icons.Filled.Check, "添加待办", Modifier.size(16.dp), tint = Pal.onAccent(tint)) }
                                 }
                                 if (quickAutoCtx != null && quickAutoCtx.suggestions.isNotEmpty()) {
                                     Surface(
@@ -1493,6 +1422,13 @@ fun ProjectsPane(
                 }
             }
         }
+        DesktopFloatingFeedbackHost(
+            undoBanner = undoBanner,
+            statusNotice = "",
+            dark = dark,
+            onDismissUndo = { undoBanner = null },
+            modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 20.dp, vertical = 14.dp),
+        )
     }
 
     if (showNewProject) {
@@ -1641,18 +1577,15 @@ private fun ProjectListCard(
                     }
                 }
                 .clickable { onOpen() },
-            shape = RoundedCornerShape(Pal.radiusCardSmall),
-            color = if (hovered) MaterialTheme.colorScheme.surfaceContainerLow else Pal.cardColor(dark),
-            border = if (hovered) BorderStroke(1.2.dp, tint.copy(alpha = 0.55f)) else Pal.softCardBorder(MaterialTheme.colorScheme),
+            shape = RoundedCornerShape(DesignTokens.card),
+            color = if (hovered) Pal.hoverSurfaceBg(dark) else Pal.cardColor(dark),
+            border = if (hovered) BorderStroke(1.dp, tint.copy(alpha = 0.45f)) else Pal.subtleCardBorder(MaterialTheme.colorScheme),
         ) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(tint.copy(alpha = if (dark) 0.24f else 0.14f)), contentAlignment = Alignment.Center) {
-                    Icon(listIcon(p.icon), null, Modifier.size(18.dp), tint = tint)
-                }
+                Box(Modifier.size(9.dp).clip(CircleShape).background(tint))
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Box(Modifier.size(8.dp).clip(CircleShape).background(tint))
                         Text(p.title, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = Pal.projectTextTint(Color(p.color.toInt()), dark), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                         if (p.pin != 0L) Icon(IcPushPin, "置顶", Modifier.size(13.dp), tint = tint)
                         if (p.status != ProjectMath.ProjectStatus.ACTIVE) {
@@ -1699,8 +1632,12 @@ private fun ProjectListCard(
                         Text("逾期 ${item.summary.overdueCount}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Pal.dangerColor(dark), maxLines = 1)
                     }
                 }
-                IconButton(onClick = { menuOffset = DpOffset((-210).dp, 0.dp); menuOpen = true }, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Filled.MoreVert, "项目操作", Modifier.size(17.dp), tint = MaterialTheme.colorScheme.outline)
+                if (hovered || menuOpen) {
+                    IconButton(onClick = { menuOffset = DpOffset((-210).dp, 0.dp); menuOpen = true }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Filled.MoreVert, "项目操作", Modifier.size(17.dp), tint = MaterialTheme.colorScheme.outline)
+                    }
+                } else {
+                    Spacer(Modifier.size(28.dp))
                 }
             }
         }
@@ -2214,18 +2151,19 @@ private fun FilterPill(
     kind: DomainKind = DomainKind.TASK,
     onClick: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(Pal.radiusCapsule))
+            .clip(RoundedCornerShape(DesignTokens.chip))
             .background(
-                if (selected) Candy.soft(kind, dark)
-                else MaterialTheme.colorScheme.surfaceContainerLow,
+                when {
+                    selected -> Candy.soft(kind, dark)
+                    hovered -> Pal.hoverSurfaceBg(dark)
+                    else -> Pal.subtleSurfaceBg(dark)
+                },
             )
-            .border(
-                1.dp,
-                if (selected) Candy.iconTint(kind, dark) else MaterialTheme.colorScheme.outline,
-                RoundedCornerShape(Pal.radiusCapsule),
-            )
+            .hoverable(interaction)
             .clickable(onClick = onClick)
             .padding(horizontal = 11.dp, vertical = 4.dp),
     ) {
@@ -2236,6 +2174,162 @@ private fun FilterPill(
             color = if (selected) Candy.ink(kind, dark) else MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             softWrap = false,
+        )
+    }
+}
+
+/** 项目关联记事右侧资料抽屉（支持停靠/覆盖自适应，与待办编辑抽屉互斥）。 */
+@Composable
+fun ProjectLinkedNotesDrawer(
+    projectId: Long,
+    version: Long,
+    dark: Boolean,
+    drawerWidth: androidx.compose.ui.unit.Dp,
+    drawerOverlay: Boolean,
+    onOpenNote: (Long) -> Unit,
+    onUnlinked: (noteTitle: String, onUndo: () -> Unit) -> Unit,
+    onClose: () -> Unit,
+) {
+    val db = DesktopApp.db
+    val proj = remember(version, projectId) {
+        db.yiqi.projectsQueries.selectProjectById(projectId).executeAsOneOrNull()
+    }
+    val linkedNotes = remember(version, projectId) {
+        ProjectActions.selectLinkedNotesForProject(db, projectId)
+    }
+    var showLinkDialog by remember(projectId) { mutableStateOf(false) }
+
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
+        Surface(
+            modifier = Modifier.fillMaxHeight().width(drawerWidth).padding(vertical = 10.dp),
+            shape = RoundedCornerShape(DesignTokens.panel),
+            color = MaterialTheme.colorScheme.surface,
+            border = Pal.subtleCardBorder(MaterialTheme.colorScheme),
+            shadowElevation = if (drawerOverlay) 14.dp else 4.dp,
+        ) {
+            Column(Modifier.fillMaxSize().padding(18.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Text("关联记事", fontSize = DesignTokens.sectionTitle, fontWeight = FontWeight.SemiBold)
+                        if (proj != null) {
+                            Text(
+                                "${proj.title} · ${linkedNotes.size} 条",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.outline,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    DesktopToolbarIconButton(
+                        tooltip = "关闭资料抽屉",
+                        shortcut = "Esc",
+                        icon = Icons.Filled.Close,
+                        dark = dark,
+                        onClick = onClose,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    DesktopSubtleButton(
+                        label = "+ 关联已有",
+                        dark = dark,
+                        modifier = Modifier.weight(1f),
+                        onClick = { showLinkDialog = true },
+                    )
+                    Button(
+                        onClick = {
+                            val newId = ProjectActions.createNoteForProject(
+                                db = db,
+                                projectId = projectId,
+                                title = "未命名记事",
+                                body = "",
+                                nowMillis = System.currentTimeMillis(),
+                            )
+                            if (newId != null) {
+                                DesktopApp.bump()
+                                onOpenNote(newId)
+                            }
+                        },
+                        shape = RoundedCornerShape(DesignTokens.button),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.height(34.dp),
+                    ) {
+                        Text("新建记事", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(color = Pal.hairlineDivider(MaterialTheme.colorScheme))
+                Spacer(Modifier.height(8.dp))
+                if (linkedNotes.isEmpty()) {
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("暂无关联记事", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("可将已有记事关联到此项目，或直接新建记事。", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                        }
+                    }
+                } else {
+                    val drawerScroll = rememberScrollState()
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.fillMaxSize().verticalScroll(drawerScroll).padding(end = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            linkedNotes.forEach { note ->
+                                val titleText = note.title.ifBlank { "无标题记事" }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(DesignTokens.listRowRadius))
+                                        .clickable { onOpenNote(note._id) }
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                                ) {
+                                    Box(Modifier.size(7.dp).clip(CircleShape).background(Candy.iconTint(DomainKind.NOTE, dark)))
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            titleText,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            "更新于 ${dateHead(note.updated)}",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.outline,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            ProjectActions.unlinkNoteFromProject(db, projectId, note._id, System.currentTimeMillis())
+                                            DesktopApp.bump()
+                                            onUnlinked(titleText) {
+                                                ProjectActions.linkNoteToProject(db, projectId, note._id, System.currentTimeMillis())
+                                                DesktopApp.bump()
+                                            }
+                                        },
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                    ) { Text("解除", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline) }
+                                }
+                                HorizontalDivider(color = Pal.hairlineDivider(MaterialTheme.colorScheme))
+                            }
+                        }
+                        DesktopVerticalScrollbar(drawerScroll)
+                    }
+                }
+            }
+        }
+    }
+
+    if (showLinkDialog) {
+        LinkNoteToProjectDialog(
+            projectId = projectId,
+            dark = dark,
+            onLinked = { DesktopApp.bump() },
+            onClose = { showLinkDialog = false },
         )
     }
 }
