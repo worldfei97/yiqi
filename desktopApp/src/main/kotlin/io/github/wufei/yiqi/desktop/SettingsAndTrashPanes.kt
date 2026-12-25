@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,6 +25,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -115,12 +118,19 @@ fun SettingsPane(
     var message by remember { mutableStateOf("") }
     var showExportPassword by remember { mutableStateOf(false) }
     var exportPassword by remember { mutableStateOf("") }
+    var exportPasswordConfirm by remember { mutableStateOf("") }
+    var exportPasswordVisible by remember { mutableStateOf(false) }
+    var exportPasswordError by remember { mutableStateOf<String?>(null) }
+    var backupBusy by remember { mutableStateOf(false) }
     var pendingImportBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var pendingPlainImportBytes by remember { mutableStateOf<ByteArray?>(null) }
     var importPassword by remember { mutableStateOf("") }
     var importPasswordError by remember { mutableStateOf<String?>(null) }
     var autostart by remember { mutableStateOf(DesktopApp.autostartEnabled()) }
     var autostartMsg by remember { mutableStateOf("") }
     var capturingHotkey by remember { mutableStateOf(false) }
+    var hotkeyCaptureHint by remember { mutableStateOf("") }
+    var syncModalOpen by remember { mutableStateOf(false) }
     var layoutResetNotice by remember { mutableStateOf(false) }
     val syncFormState = rememberSyncSettingsFormState()
     val hotkeyFocus = remember { FocusRequester() }
@@ -129,7 +139,17 @@ fun SettingsPane(
     val canAutostart = remember { DesktopApp.launcherPath() != null }
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
-    val dark = MaterialTheme.colorScheme.background.red < 0.3f
+    val dark = Pal.isDark(MaterialTheme.colorScheme)
+
+    LaunchedEffect(capturingHotkey, showExportPassword, pendingImportBytes, pendingPlainImportBytes, syncModalOpen) {
+        onModalStateChange(capturingHotkey || showExportPassword || pendingImportBytes != null || pendingPlainImportBytes != null || syncModalOpen)
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (capturingHotkey) DesktopApp.resumeHotkeyAfterCapture()
+            onModalStateChange(false)
+        }
+    }
 
     fun performImport(bytes: ByteArray, password: String?) {
         scope.launch(Dispatchers.Swing) {
@@ -172,7 +192,11 @@ fun SettingsPane(
 
     LaunchedEffect(capturingHotkey) {
         if (capturingHotkey) {
+            hotkeyCaptureHint = ""
+            DesktopApp.pauseHotkeyForCapture()
             runCatching { hotkeyFocus.requestFocus() }
+        } else {
+            hotkeyCaptureHint = ""
         }
     }
 
@@ -209,7 +233,7 @@ fun SettingsPane(
                         HorizontalDivider(color = divColor)
                         AdaptiveSettingRow(
                             title = "待办列表密度",
-                            description = "舒适：52–60dp 行高，展示完整辅助信息；紧凑：38–44dp 行高，适合大量待办",
+                            description = "舒适模式显示更多任务信息，紧凑模式可在一屏内查看更多待办。",
                         ) { stacked ->
                             SingleChoiceSegmentedButtonRow(
                                 if (stacked) Modifier.widthIn(max = 260.dp).fillMaxWidth() else Modifier.width(190.dp),
@@ -227,7 +251,7 @@ fun SettingsPane(
                         HorizontalDivider(color = divColor)
                         AdaptiveSettingRow(
                             title = "桌面布局",
-                            description = "左/右栏拖动宽度会记忆；点击可恢复系统默认比例",
+                            description = "拖动左右栏调整宽度后会自动记住，也可以恢复默认布局。",
                         ) { stacked ->
                             Column(
                                 horizontalAlignment = if (stacked) Alignment.Start else Alignment.End,
@@ -246,7 +270,8 @@ fun SettingsPane(
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("强调色（实时联动品牌图标与柔彩底色）", fontSize = 14.sp, fontWeight = FontWeight.Medium)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Pal.accentPresets.forEachIndexed { idx, c ->
+                                val palette = if (dark) Pal.accentPresetsDark else Pal.accentPresets
+                                palette.forEachIndexed { idx, c ->
                                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                         Box(
                                             Modifier.size(30.dp).clip(CircleShape).background(c)
@@ -383,7 +408,11 @@ fun SettingsPane(
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 OutlinedButton(
-                                    onClick = { capturingHotkey = !capturingHotkey },
+                                    onClick = {
+                                        val next = !capturingHotkey
+                                        capturingHotkey = next
+                                        if (!next) DesktopApp.resumeHotkeyAfterCapture()
+                                    },
                                     modifier = Modifier
                                         .focusRequester(hotkeyFocus)
                                         .focusable()
@@ -391,6 +420,7 @@ fun SettingsPane(
                                             if (!capturingHotkey || ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                                             if (ev.key == Key.Escape) {
                                                 capturingHotkey = false
+                                                DesktopApp.resumeHotkeyAfterCapture()
                                                 return@onPreviewKeyEvent true
                                             }
                                             val awt = ev.nativeKeyEvent as? AwtKeyEvent ?: return@onPreviewKeyEvent true
@@ -407,8 +437,11 @@ fun SettingsPane(
                                             if (ev.isShiftPressed) mods = mods or WinUser.MOD_SHIFT
                                             if (ev.isMetaPressed) mods = mods or WinUser.MOD_WIN
                                             if (mods != 0) {
+                                                hotkeyCaptureHint = ""
                                                 DesktopApp.updateHotkey(HotkeySpec(mods, HotkeySpec.fromAwtKeyCode(vk)))
                                                 capturingHotkey = false
+                                            } else {
+                                                hotkeyCaptureHint = "请至少按住 Ctrl / Alt / Shift / Win 中的一个修饰键"
                                             }
                                             true
                                         },
@@ -423,6 +456,9 @@ fun SettingsPane(
                                 }
                             }
                         }
+                        if (hotkeyCaptureHint.isNotBlank()) {
+                            Text(hotkeyCaptureHint, fontSize = 12.sp, color = Pal.dangerColor(dark))
+                        }
                         HorizontalDivider(color = divColor)
                         val shortcuts = listOf(
                             "快速记想法浮条（全局可用）" to hotkeyStatus.spec.label(),
@@ -431,6 +467,9 @@ fun SettingsPane(
                             "记事专注写作模式" to "Ctrl + Shift + F",
                             "收起 / 展开侧边栏" to "Ctrl + \\",
                             "快速切换 想法 / 待办 / 习惯 / 记事" to "Ctrl + 1 / 2 / 3 / 4",
+                            "快速切换 项目 / 日历 / 设置" to "Ctrl + 5 / 6 / ,",
+                            "待办/编辑器 撤销与重做" to "Ctrl + Z / Ctrl + Y (Ctrl + Shift + Z)",
+                            "待办新建 / 复制 / 全选" to "Ctrl + N / Ctrl + D / Ctrl + A",
                             "记事/想法粘贴截图或文件" to "Ctrl + V",
                             "记事原地保存（不关窗）" to "Ctrl + S",
                             "记事切换 编辑 / 分栏 / 阅读" to "Ctrl + Shift + P",
@@ -563,7 +602,7 @@ fun SettingsPane(
                 SyncSettingsSection(
                     formState = syncFormState,
                     scope = scope,
-                    onModalStateChange = onModalStateChange,
+                    onModalStateChange = { syncModalOpen = it },
                 )
             }
             SettingsCategory.BACKUP -> {
@@ -571,11 +610,14 @@ fun SettingsPane(
                 SettingsGroupCard {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Button(onClick = {
+                            Button(enabled = !backupBusy, onClick = {
                                 exportPassword = ""
+                                exportPasswordConfirm = ""
+                                exportPasswordVisible = false
+                                exportPasswordError = null
                                 showExportPassword = true
                             }) { Text("导出完整备份 (.zip)") }
-                            OutlinedButton(onClick = {
+                            OutlinedButton(enabled = !backupBusy, onClick = {
                                 scope.launch(Dispatchers.Swing) {
                                     val selected = WindowsMedia.pickOpenFiles(
                                         title = "选择意栖备份文件 (.zip)",
@@ -583,6 +625,7 @@ fun SettingsPane(
                                         multiSelect = false,
                                     ).firstOrNull()
                                     if (selected != null) {
+                                        backupBusy = true
                                         message = "正在读取备份…"
                                         runCatching {
                                             withContext(Dispatchers.IO) { selected.readBytes() }
@@ -592,11 +635,12 @@ fun SettingsPane(
                                                 importPassword = ""
                                                 importPasswordError = null
                                             } else {
-                                                performImport(bytes, password = null)
+                                                pendingPlainImportBytes = bytes
                                             }
                                         }.onFailure {
                                             message = "导入失败：${it.message}"
                                         }
+                                        backupBusy = false
                                     }
                                 }
                             }) { Text("导入备份 (.zip)") }
@@ -636,8 +680,9 @@ fun SettingsPane(
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedButton(onClick = {
+                            OutlinedButton(enabled = !backupBusy, onClick = {
                                 scope.launch(Dispatchers.Swing) {
+                                    backupBusy = true
                                     val res = withContext(Dispatchers.IO) { DesktopApp.runAutoBackupNow() }
                                     res.onSuccess { file ->
                                         backupCount = DesktopApp.listAutoBackups().size
@@ -645,10 +690,58 @@ fun SettingsPane(
                                     }.onFailure {
                                         message = "自动备份失败：${it.message}"
                                     }
+                                    backupBusy = false
                                 }
                             }) { Text("立即备份", fontSize = 12.5.sp) }
                             TextButton(onClick = { WindowsMedia.openFolder(DesktopApp.backupsDir) }) {
                                 Text("打开备份目录", fontSize = 12.5.sp)
+                            }
+                        }
+                        val autoBackupFiles = remember(backupCount, message) { DesktopApp.listAutoBackups().take(5) }
+                        if (autoBackupFiles.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("最近自动备份（点击可恢复）", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                                autoBackupFiles.forEach { bf ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth()
+                                            .clip(RoundedCornerShape(DesignTokens.button))
+                                            .background(Pal.subtleSurfaceBg(dark))
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    ) {
+                                        Text(
+                                            bf.name,
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        TextButton(
+                                            enabled = !backupBusy,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            onClick = {
+                                                scope.launch(Dispatchers.Swing) {
+                                                    backupBusy = true
+                                                    runCatching {
+                                                        withContext(Dispatchers.IO) { bf.readBytes() }
+                                                    }.onSuccess { bytes ->
+                                                        if (Backup.isEncrypted(bytes)) {
+                                                            pendingImportBytes = bytes
+                                                            importPassword = ""
+                                                            importPasswordError = null
+                                                        } else {
+                                                            pendingPlainImportBytes = bytes
+                                                        }
+                                                    }.onFailure {
+                                                        message = "读取备份失败：${it.message}"
+                                                    }
+                                                    backupBusy = false
+                                                }
+                                            },
+                                        ) { Text("恢复", fontSize = 12.sp) }
+                                    }
+                                }
                             }
                         }
                         HorizontalDivider(color = divColor)
@@ -754,28 +847,57 @@ fun SettingsPane(
             Column(Modifier.fillMaxSize().padding(horizontal = DesignTokens.pagePaddingH, vertical = DesignTokens.pagePaddingV)) {
                 Text("设置", fontSize = DesignTokens.pageTitle, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(10.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                ) {
-                    SettingsCategory.entries.forEach { cat ->
-                        val selected = activeCategory == cat
-                        Box(
-                            Modifier.clip(RoundedCornerShape(DesignTokens.chip))
-                                .background(if (selected) Pal.selectedBgColor(dark) else Pal.subtleSurfaceBg(dark))
-                                .clickable { selectCat(cat) }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                cat.title,
-                                fontSize = 12.5.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (selected) Pal.selectedTextColor(dark) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
+                val tabs = rememberScrollState()
+                val tabGap = 6.dp
+                val available = this@BoxWithConstraints.maxWidth - DesignTokens.pagePaddingH * 2
+                val overflow = available < (86.dp + tabGap) * SettingsCategory.entries.size - tabGap
+                val viewport = if (overflow) available - 60.dp else available
+                val visibleCount = ((viewport + tabGap) / (86.dp + tabGap)).toInt().coerceIn(1, SettingsCategory.entries.size)
+                val tabWidth = (viewport + tabGap) / visibleCount - tabGap
+                @Composable
+                fun ScrollButton(forward: Boolean) {
+                    val enabled = if (forward) tabs.canScrollForward else tabs.canScrollBackward
+                    TextButton(
+                        enabled = enabled,
+                        modifier = Modifier.width(30.dp).height(36.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                        onClick = {
+                            val delta = tabs.viewportSize * if (forward) 1 else -1
+                            scope.launch { tabs.animateScrollTo(tabs.value + delta) }
+                        },
+                    ) { Text(if (forward) "›" else "‹", fontSize = 18.sp) }
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    if (overflow) ScrollButton(false)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(tabGap),
+                        modifier = Modifier.weight(1f).horizontalScroll(tabs),
+                    ) {
+                        SettingsCategory.entries.forEach { cat ->
+                            val selected = activeCategory == cat
+                            val requester = remember { BringIntoViewRequester() }
+                            LaunchedEffect(selected, tabs.viewportSize) {
+                                if (selected && tabs.viewportSize > 0) requester.bringIntoView()
+                            }
+                            Box(
+                                Modifier.width(tabWidth).bringIntoViewRequester(requester).clip(RoundedCornerShape(DesignTokens.chip))
+                                    .background(if (selected) Pal.selectedBgColor(dark) else Pal.subtleSurfaceBg(dark))
+                                    .clickable { selectCat(cat) }
+                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    cat.title,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) Pal.selectedTextColor(dark) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                     }
+                    if (overflow) ScrollButton(true)
                 }
                 Spacer(Modifier.height(12.dp))
                 Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -801,19 +923,47 @@ fun SettingsPane(
                     Text("可设置密码加密整个备份（含图片、视频、录音）。留空则导出明文 ZIP，与旧版本互通。", fontSize = 13.sp)
                     OutlinedTextField(
                         value = exportPassword,
-                        onValueChange = { exportPassword = it },
+                        onValueChange = {
+                            exportPassword = it
+                            exportPasswordError = null
+                        },
                         singleLine = true,
                         label = { Text("密码（可选）") },
-                        visualTransformation = PasswordVisualTransformation(),
+                        visualTransformation = if (exportPasswordVisible) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            TextButton(onClick = { exportPasswordVisible = !exportPasswordVisible }) {
+                                Text(if (exportPasswordVisible) "隐藏" else "显示", fontSize = 11.5.sp)
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (exportPassword.isNotEmpty()) {
+                        OutlinedTextField(
+                            value = exportPasswordConfirm,
+                            onValueChange = {
+                                exportPasswordConfirm = it
+                                exportPasswordError = null
+                            },
+                            singleLine = true,
+                            label = { Text("确认密码") },
+                            isError = exportPasswordError != null,
+                            supportingText = exportPasswordError?.let { err -> { Text(err) } },
+                            visualTransformation = if (exportPasswordVisible) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(enabled = !backupBusy, onClick = {
+                    if (exportPassword.isNotEmpty() && exportPassword != exportPasswordConfirm) {
+                        exportPasswordError = "两次输入的密码不一致"
+                        return@TextButton
+                    }
                     val password = exportPassword
                     showExportPassword = false
                     scope.launch(Dispatchers.Swing) {
+                        backupBusy = true
                         val target = WindowsMedia.pickSaveFile(
                             title = "导出完整备份 (.zip)",
                             defaultFileName = Backup.fileName(System.currentTimeMillis()),
@@ -836,10 +986,25 @@ fun SettingsPane(
                                 }
                             }.onFailure { message = "导出失败：${it.message}" }
                         }
+                        backupBusy = false
                     }
                 }) { Text("选择保存位置") }
             },
             dismissButton = { TextButton(onClick = { showExportPassword = false }) { Text("取消") } },
+        )
+    }
+    pendingPlainImportBytes?.let { plainBytes ->
+        AlertDialog(
+            onDismissRequest = { pendingPlainImportBytes = null },
+            title = { Text("确认覆盖导入") },
+            text = { Text("将使用该未加密备份覆盖当前本地全部数据（系统会先自动保存一份安全副本）。是否继续？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingPlainImportBytes = null
+                    performImport(plainBytes, password = null)
+                }) { Text("确认导入", color = Pal.dangerColor(dark)) }
+            },
+            dismissButton = { TextButton(onClick = { pendingPlainImportBytes = null }) { Text("取消") } },
         )
     }
     if (pendingImportBytes != null) {
@@ -944,32 +1109,55 @@ private fun AboutInfoRow(label: String, value: String) {
 fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
     val db = DesktopApp.db
     val dissolve = LocalDissolveController.current
-    val deletedIdeas = remember(version) {
-        db.yiqi.ideasQueries.selectAllIdeas().executeAsList().filter { it.deleted != 0L }.sortedByDescending { it.deleted }
+    var deletedIdeas by remember { mutableStateOf<List<io.github.wufei.yiqi.db.Ideas>>(emptyList()) }
+    var deletedTasks by remember { mutableStateOf<List<io.github.wufei.yiqi.db.Tasks>>(emptyList()) }
+    var recoveryReport by remember { mutableStateOf(ProjectRecoveryReport(0, emptyList(), emptyList())) }
+    var deletedHabits by remember { mutableStateOf<List<io.github.wufei.yiqi.db.Habits>>(emptyList()) }
+    var deletedNotes by remember { mutableStateOf<List<io.github.wufei.yiqi.db.Notes>>(emptyList()) }
+    LaunchedEffect(version) {
+        val loaded = withContext(Dispatchers.IO) {
+            val ideas = db.yiqi.ideasQueries.selectAllIdeas().executeAsList().filter { it.deleted != 0L }.sortedByDescending { it.deleted }
+            val tasks = db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted != 0L }.sortedByDescending { it.deleted }
+            val recovery = inspectProjectRecovery(db)
+            val habits = db.yiqi.habitsQueries.selectAllHabits().executeAsList().filter { it.deleted != 0L }.sortedByDescending { it.deleted }
+            val notes = db.yiqi.notesQueries.selectAllNotes().executeAsList().filter { it.deleted != 0L }.sortedByDescending { it.deleted }
+            listOf(ideas, tasks, recovery, habits, notes)
+        }
+        @Suppress("UNCHECKED_CAST")
+        deletedIdeas = loaded[0] as List<io.github.wufei.yiqi.db.Ideas>
+        @Suppress("UNCHECKED_CAST")
+        deletedTasks = loaded[1] as List<io.github.wufei.yiqi.db.Tasks>
+        recoveryReport = loaded[2] as ProjectRecoveryReport
+        @Suppress("UNCHECKED_CAST")
+        deletedHabits = loaded[3] as List<io.github.wufei.yiqi.db.Habits>
+        @Suppress("UNCHECKED_CAST")
+        deletedNotes = loaded[4] as List<io.github.wufei.yiqi.db.Notes>
     }
-    val deletedTasks = remember(version) {
-        db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted != 0L }.sortedByDescending { it.deleted }
-    }
-    val recoveryReport = remember(version) { inspectProjectRecovery(db) }
     val deletedProjects = recoveryReport.deletedProjects
-    val deletedHabits = remember(version) {
-        db.yiqi.habitsQueries.selectAllHabits().executeAsList().filter { it.deleted != 0L }.sortedByDescending { it.deleted }
-    }
-    val deletedNotes = remember(version) {
-        db.yiqi.notesQueries.selectAllNotes().executeAsList().filter { it.deleted != 0L }.sortedByDescending { it.deleted }
-    }
     var tab by remember { mutableIntStateOf(1) }
+    var autoTabSelected by remember { mutableStateOf(false) }
+    var trashSearch by remember { mutableStateOf("") }
     var confirmEmpty by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
+    var pendingPurge by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     var pendingProjectRestore by remember { mutableStateOf<DeletedProjectCandidate?>(null) }
-    LaunchedEffect(confirmEmpty, pendingProjectRestore) {
-        onModalStateChange(confirmEmpty || pendingProjectRestore != null)
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(confirmEmpty, pendingProjectRestore, pendingPurge) {
+        onModalStateChange(confirmEmpty || pendingProjectRestore != null || pendingPurge != null)
     }
     DisposableEffect(Unit) { onDispose { onModalStateChange(false) } }
     val listState = rememberLazyListState()
     val totalCount = deletedIdeas.size + deletedTasks.size + deletedProjects.size + deletedHabits.size + deletedNotes.size
+    LaunchedEffect(deletedIdeas.size, deletedTasks.size, deletedProjects.size, deletedHabits.size, deletedNotes.size) {
+        if (!autoTabSelected && totalCount > 0) {
+            autoTabSelected = true
+            val counts = listOf(deletedIdeas.size, deletedTasks.size, deletedProjects.size, deletedHabits.size, deletedNotes.size)
+            val firstNonEmpty = counts.indexOfFirst { it > 0 }
+            if (firstNonEmpty >= 0) tab = firstNonEmpty
+        }
+    }
     val trashBusy = clearing || dissolve?.hasBusy() == true
-    val dark = MaterialTheme.colorScheme.background.red < 0.3f
+    val dark = Pal.isDark(MaterialTheme.colorScheme)
     val tabScroll = rememberScrollState()
     val trashTabs = listOf(
         "想法 (${deletedIdeas.size})",
@@ -1031,7 +1219,40 @@ fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
                 Spacer(Modifier.height(6.dp))
                 Text("已开启 30 天自动清理：删除满 30 天的项目将自动永久移除", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
+            val trashSearchFocus = remember { FocusRequester() }
+            DesktopSearchBox(
+                value = trashSearch,
+                onValueChange = { trashSearch = it },
+                placeholder = "搜索回收站中的项目…",
+                focusRequester = trashSearchFocus,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(12.dp))
+            val trashQ = trashSearch.trim()
+            val shownIdeas = remember(deletedIdeas, trashQ) {
+                if (trashQ.isEmpty()) deletedIdeas else deletedIdeas.filter { it.content.contains(trashQ, ignoreCase = true) }
+            }
+            val shownTasks = remember(deletedTasks, trashQ) {
+                if (trashQ.isEmpty()) deletedTasks else deletedTasks.filter { it.title.contains(trashQ, ignoreCase = true) }
+            }
+            val shownProjects = remember(deletedProjects, trashQ) {
+                if (trashQ.isEmpty()) deletedProjects else deletedProjects.filter { it.project.title.contains(trashQ, ignoreCase = true) || it.project.description.contains(trashQ, ignoreCase = true) }
+            }
+            val shownHabits = remember(deletedHabits, trashQ) {
+                if (trashQ.isEmpty()) deletedHabits else deletedHabits.filter { it.title.contains(trashQ, ignoreCase = true) }
+            }
+            val shownNotes = remember(deletedNotes, trashQ) {
+                if (trashQ.isEmpty()) deletedNotes else deletedNotes.filter {
+                    val cleanBody = if (it.body_format == Markdown.FORMAT) Markdown.plainText(it.body) else it.body
+                    it.title.contains(trashQ, ignoreCase = true) || cleanBody.contains(trashQ, ignoreCase = true)
+                }
+            }
+            fun purgeCountdown(deletedAt: Long): String {
+                if (!DesktopApp.prefTrashAutoPurge()) return ""
+                val daysLeft = (30L - ((System.currentTimeMillis() - deletedAt) / 86_400_000L)).coerceAtLeast(0L)
+                return if (daysLeft <= 0L) " · 即将自动清理" else " · ${daysLeft} 天后自动清理"
+            }
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 LazyColumn(
@@ -1041,11 +1262,11 @@ fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
                 ) {
                     when (tab) {
                         0 -> {
-                            items(deletedIdeas.size, key = { "trash-i-${deletedIdeas[it]._id}" }) { i ->
-                                val idea = deletedIdeas[i]
+                            items(shownIdeas.size, key = { "trash-i-${shownIdeas[it]._id}" }) { i ->
+                                val idea = shownIdeas[i]
                                 val dKey = "trash-i-${idea._id}"
                                 val preview = idea.content.lineSequence().firstOrNull { it.isNotBlank() }?.take(60) ?: "（附件想法）"
-                                TrashRow(dKey, preview, "删除于 ${dateHead(idea.deleted)} ${timeOf(idea.deleted)}",
+                                TrashRow(dKey, preview, "删除于 ${dateHead(idea.deleted)} ${timeOf(idea.deleted)}${purgeCountdown(idea.deleted)}",
                                     onRestore = {
                                         db.yiqi.transaction {
                                             IdeaActions.restoreIdea(db, idea._id, System.currentTimeMillis())
@@ -1054,52 +1275,60 @@ fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
                                         DesktopApp.bump()
                                     },
                                     onPurge = {
-                                        val commit = {
-                                            val candidatePaths = db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
-                                                .filter { it.idea == idea._id }.map { it.path }
-                                            db.yiqi.transaction {
-                                                db.yiqi.attachmentsQueries.deleteForIdea(idea._id)
-                                                db.yiqi.ideasQueries.deleteIdeaHard(idea._id)
+                                        pendingPurge = preview to {
+                                            val commit = {
+                                                val candidatePaths = db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
+                                                    .filter { it.idea == idea._id }.map { it.path }
+                                                db.yiqi.transaction {
+                                                    db.yiqi.attachmentsQueries.deleteForIdea(idea._id)
+                                                    db.yiqi.ideasQueries.deleteIdeaHard(idea._id)
+                                                }
+                                                WindowsMedia.deleteUnusedMediaFiles(db, candidatePaths)
+                                                DesktopApp.bump()
                                             }
-                                            WindowsMedia.deleteUnusedMediaFiles(db, candidatePaths)
-                                            DesktopApp.bump()
+                                            if (dissolve != null) dissolve.trigger(dKey, DissolvePreset.DUST, commit) else commit()
                                         }
-                                        if (dissolve != null) dissolve.trigger(dKey, DissolvePreset.DUST, commit) else commit()
                                     },
                                 )
                             }
-                            if (deletedIdeas.isEmpty()) item { EmptyMascotState("回收站里没有想法", kind = DomainKind.IDEA) }
+                            if (shownIdeas.isEmpty()) item { EmptyMascotState(if (trashQ.isNotEmpty()) "没有匹配的想法" else "回收站里没有想法", kind = DomainKind.IDEA) }
                         }
                         1 -> {
-                            items(deletedTasks.size, key = { "trash-t-${deletedTasks[it]._id}" }) { i ->
-                                val t = deletedTasks[i]
+                            items(shownTasks.size, key = { "trash-t-${shownTasks[it]._id}" }) { i ->
+                                val t = shownTasks[i]
                                 val dKey = "trash-t-${t._id}"
-                                TrashRow(dKey, t.title.ifBlank { "（无标题）" }, "删除于 ${dateHead(t.deleted)} ${timeOf(t.deleted)}",
+                                TrashRow(dKey, t.title.ifBlank { "（无标题）" }, "删除于 ${dateHead(t.deleted)} ${timeOf(t.deleted)}${purgeCountdown(t.deleted)}",
                                     onRestore = {
                                         ProjectActions.restoreMainTask(db, t._id, System.currentTimeMillis())
                                         DesktopApp.bump()
                                     },
                                     onPurge = {
-                                        val commit = {
-                                            db.yiqi.remindersQueries.deleteForTask(t._id)
-                                            db.yiqi.subsQueries.deleteForTask(t._id)
-                                            db.yiqi.tagsQueries.deleteForTask(t._id)
-                                            db.yiqi.tasksQueries.deleteTaskHard(t._id)
-                                            DesktopApp.bump()
+                                        val label = t.title.ifBlank { "（无标题）" }
+                                        pendingPurge = label to {
+                                            val commit = {
+                                                db.yiqi.transaction {
+                                                    db.yiqi.remindersQueries.deleteForTask(t._id)
+                                                    db.yiqi.subsQueries.deleteForTask(t._id)
+                                                    db.yiqi.tagsQueries.deleteForTask(t._id)
+                                                    db.yiqi.tasksQueries.deleteTaskHard(t._id)
+                                                }
+                                                DesktopApp.bump()
+                                            }
+                                            if (dissolve != null) dissolve.trigger(dKey, DissolvePreset.SHATTER, commit) else commit()
                                         }
-                                        if (dissolve != null) dissolve.trigger(dKey, DissolvePreset.SHATTER, commit) else commit()
                                     },
                                 )
                             }
-                            if (deletedTasks.isEmpty()) item { EmptyMascotState("回收站里没有待办", kind = DomainKind.TASK) }
+                            if (shownTasks.isEmpty()) item { EmptyMascotState(if (trashQ.isNotEmpty()) "没有匹配的待办" else "回收站里没有待办", kind = DomainKind.TASK) }
                         }
                         2 -> {
-                            items(deletedProjects.size, key = { "trash-p-${deletedProjects[it].project._id}" }) { i ->
-                                val candidate = deletedProjects[i]
+                            items(shownProjects.size, key = { "trash-p-${shownProjects[it].project._id}" }) { i ->
+                                val candidate = shownProjects[i]
                                 val project = candidate.project
                                 val dKey = "trash-p-${project._id}"
                                 val subtitle = buildString {
                                     append("项目 · 删除于 ${dateHead(project.deleted)} ${timeOf(project.deleted)}")
+                                    append(purgeCountdown(project.deleted))
                                     if (candidate.coDeletedTaskCount > 0) {
                                         append(" · 同批任务 ${candidate.coDeletedTaskCount} 条")
                                     }
@@ -1110,67 +1339,78 @@ fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
                                     subtitle,
                                     onRestore = { pendingProjectRestore = candidate },
                                     onPurge = {
-                                        val commit = {
-                                            // 永久删除项目时绝不静默删除其任务：同批任务留在待办回收站，存活任务保持原样
-                                            db.yiqi.projectsQueries.deleteProjectHard(project._id)
-                                            DesktopApp.bump()
+                                        val label = project.title.ifBlank { "（无标题项目）" }
+                                        pendingPurge = label to {
+                                            val commit = {
+                                                // 永久删除项目时绝不静默删除其任务：同批任务留在待办回收站，存活任务保持原样
+                                                db.yiqi.transaction {
+                                                    db.yiqi.project_notesQueries.deleteForProjectHard(project._id)
+                                                    db.yiqi.projectsQueries.deleteProjectHard(project._id)
+                                                }
+                                                DesktopApp.bump()
+                                            }
+                                            if (dissolve != null) dissolve.trigger(dKey, DissolvePreset.SHATTER, commit) else commit()
                                         }
-                                        if (dissolve != null) dissolve.trigger(dKey, DissolvePreset.SHATTER, commit) else commit()
                                     },
                                 )
                             }
-                            if (deletedProjects.isEmpty()) item { EmptyMascotState("回收站里没有项目", kind = DomainKind.TASK) }
+                            if (shownProjects.isEmpty()) item { EmptyMascotState(if (trashQ.isNotEmpty()) "没有匹配的项目" else "回收站里没有项目", kind = DomainKind.TASK) }
                         }
                         3 -> {
-                            items(deletedHabits.size, key = { "trash-h-${deletedHabits[it]._id}" }) { i ->
-                                val h = deletedHabits[i]
+                            items(shownHabits.size, key = { "trash-h-${shownHabits[it]._id}" }) { i ->
+                                val h = shownHabits[i]
                                 val dKey = "trash-h-${h._id}"
-                                TrashRow(dKey, h.title, "习惯 · 删除于 ${dateHead(h.deleted)} ${timeOf(h.deleted)}",
+                                TrashRow(dKey, h.title, "习惯 · 删除于 ${dateHead(h.deleted)} ${timeOf(h.deleted)}${purgeCountdown(h.deleted)}",
                                     onRestore = {
                                         db.yiqi.habitsQueries.restoreHabit(System.currentTimeMillis(), h._id)
                                         DesktopApp.bump()
                                     },
                                     onPurge = {
-                                        val commit = {
-                                            db.yiqi.transaction {
-                                                db.yiqi.habit_logsQueries.deleteForHabit(h._id)
-                                                db.yiqi.habitsQueries.deleteHabitHard(h._id)
+                                        pendingPurge = h.title to {
+                                            val commit = {
+                                                db.yiqi.transaction {
+                                                    db.yiqi.habit_logsQueries.deleteForHabit(h._id)
+                                                    db.yiqi.habitsQueries.deleteHabitHard(h._id)
+                                                }
+                                                DesktopApp.bump()
                                             }
-                                            DesktopApp.bump()
+                                            if (dissolve != null) dissolve.trigger(dKey, DissolvePreset.SHATTER, commit) else commit()
                                         }
-                                        if (dissolve != null) dissolve.trigger(dKey, DissolvePreset.SHATTER, commit) else commit()
                                     },
                                 )
                             }
-                            if (deletedHabits.isEmpty()) item { EmptyMascotState("回收站里没有习惯", kind = DomainKind.HABIT) }
+                            if (shownHabits.isEmpty()) item { EmptyMascotState(if (trashQ.isNotEmpty()) "没有匹配的习惯" else "回收站里没有习惯", kind = DomainKind.HABIT) }
                         }
                         else -> {
-                            items(deletedNotes.size, key = { "trash-n-${deletedNotes[it]._id}" }) { i ->
-                                val n = deletedNotes[i]
+                            items(shownNotes.size, key = { "trash-n-${shownNotes[it]._id}" }) { i ->
+                                val n = shownNotes[i]
                                 val dKey = "trash-n-${n._id}"
                                 val cleanBody = if (n.body_format == Markdown.FORMAT) Markdown.plainText(n.body) else n.body
                                 val preview = n.title.ifBlank { cleanBody.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty() }.ifBlank { "（空记事）" }
-                                TrashRow(dKey, preview, "删除于 ${dateHead(n.deleted)} ${timeOf(n.deleted)}",
+                                TrashRow(dKey, preview, "删除于 ${dateHead(n.deleted)} ${timeOf(n.deleted)}${purgeCountdown(n.deleted)}",
                                     onRestore = {
                                         db.yiqi.notesQueries.restoreNote(System.currentTimeMillis(), n._id)
                                         DesktopApp.bump()
                                     },
                                     onPurge = {
-                                        val commit = {
-                                            val candidatePaths = db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
-                                                .filter { it.note == n._id }.map { it.path }
-                                            db.yiqi.transaction {
-                                                db.yiqi.attachmentsQueries.deleteForNote(n._id)
-                                                db.yiqi.notesQueries.deleteNoteHard(n._id)
+                                        pendingPurge = preview to {
+                                            val commit = {
+                                                val candidatePaths = db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
+                                                    .filter { it.note == n._id }.map { it.path }
+                                                db.yiqi.transaction {
+                                                    db.yiqi.project_notesQueries.deleteForNoteHard(n._id)
+                                                    db.yiqi.attachmentsQueries.deleteForNote(n._id)
+                                                    db.yiqi.notesQueries.deleteNoteHard(n._id)
+                                                }
+                                                WindowsMedia.deleteUnusedMediaFiles(db, candidatePaths)
+                                                DesktopApp.bump()
                                             }
-                                            WindowsMedia.deleteUnusedMediaFiles(db, candidatePaths)
-                                            DesktopApp.bump()
+                                            if (dissolve != null) dissolve.trigger(dKey, DissolvePreset.SHATTER, commit) else commit()
                                         }
-                                        if (dissolve != null) dissolve.trigger(dKey, DissolvePreset.SHATTER, commit) else commit()
                                     },
                                 )
                             }
-                            if (deletedNotes.isEmpty()) item { EmptyMascotState("回收站里没有记事", kind = DomainKind.NOTE) }
+                            if (shownNotes.isEmpty()) item { EmptyMascotState(if (trashQ.isNotEmpty()) "没有匹配的记事" else "回收站里没有记事", kind = DomainKind.NOTE) }
                         }
                     }
                 }
@@ -1220,9 +1460,24 @@ fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
         )
     }
 
+    pendingPurge?.let { (label, runPurge) ->
+        AlertDialog(
+            onDismissRequest = { pendingPurge = null },
+            title = { Text("彻底删除") },
+            text = { Text("确定要永久删除「$label」吗？删除后将无法恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingPurge = null
+                    runPurge()
+                }) { Text("彻底删除", color = Pal.dangerColor(dark)) }
+            },
+            dismissButton = { TextButton(onClick = { pendingPurge = null }) { Text("取消") } },
+        )
+    }
+
     if (confirmEmpty) {
         AlertDialog(
-            onDismissRequest = { confirmEmpty = false },
+            onDismissRequest = { if (!clearing) confirmEmpty = false },
             title = { Text("清空回收站") },
             text = { Text("将永久删除回收站内全部 ${deletedIdeas.size} 条想法、${deletedTasks.size} 条待办、${deletedProjects.size} 个项目、${deletedHabits.size} 个习惯与 ${deletedNotes.size} 条记事（及不再被引用的附件文件），无法恢复。") },
             confirmButton = {
@@ -1231,37 +1486,41 @@ fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
                     onClick = {
                         if (trashBusy || dissolve?.hasBusy() == true) return@TextButton
                         clearing = true
-                        try {
-                            val deletedNoteIds = deletedNotes.mapTo(HashSet()) { it._id }
-                            val deletedIdeaIds = deletedIdeas.mapTo(HashSet()) { it._id }
-                            val allAttachments = db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
-                            val deletedAttachmentIds = allAttachments.filter { it.deleted != 0L }.map { it._id }
-                            val candidatePaths = allAttachments
-                                .filter { (it.note in deletedNoteIds) || (it.idea in deletedIdeaIds) || it.deleted != 0L }
-                                .map { it.path }
-                            val now = System.currentTimeMillis()
-                            db.yiqi.transaction {
-                                db.yiqi.tasksQueries.deleteOrphanReminders()
-                                db.yiqi.tasksQueries.deleteOrphanSubs()
-                                db.yiqi.tasksQueries.deleteOrphanTags()
-                                db.yiqi.tasksQueries.purgeDeletedTasks()
-                                db.yiqi.projectsQueries.purgeDeletedProjects()
-                                db.yiqi.notesQueries.deleteOrphanAttachments()
-                                db.yiqi.notesQueries.purgeDeletedNotes()
-                                db.yiqi.ideasQueries.deleteOrphanIdeaAttachments()
-                                db.yiqi.ideasQueries.purgeDeletedIdeas()
-                                db.yiqi.habit_logsQueries.deleteOrphanHabitLogs()
-                                db.yiqi.habitsQueries.purgeDeletedHabits()
-                                deletedAttachmentIds.forEach { attId ->
-                                    db.yiqi.attachmentsQueries.deleteAttachment(attId)
+                        val noteIdsSnapshot = deletedNotes.mapTo(HashSet()) { it._id }
+                        val ideaIdsSnapshot = deletedIdeas.mapTo(HashSet()) { it._id }
+                        scope.launch(Dispatchers.Swing) {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    val allAttachments = db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
+                                    val deletedAttachmentIds = allAttachments.filter { it.deleted != 0L }.map { it._id }
+                                    val candidatePaths = allAttachments
+                                        .filter { (it.note in noteIdsSnapshot) || (it.idea in ideaIdsSnapshot) || it.deleted != 0L }
+                                        .map { it.path }
+                                    db.yiqi.transaction {
+                                        db.yiqi.tasksQueries.deleteOrphanReminders()
+                                        db.yiqi.tasksQueries.deleteOrphanSubs()
+                                        db.yiqi.tasksQueries.deleteOrphanTags()
+                                        db.yiqi.tasksQueries.purgeDeletedTasks()
+                                        db.yiqi.project_notesQueries.purgeDeletedProjectNotes()
+                                        db.yiqi.projectsQueries.purgeDeletedProjects()
+                                        db.yiqi.notesQueries.deleteOrphanAttachments()
+                                        db.yiqi.notesQueries.purgeDeletedNotes()
+                                        db.yiqi.ideasQueries.deleteOrphanIdeaAttachments()
+                                        db.yiqi.ideasQueries.purgeDeletedIdeas()
+                                        db.yiqi.habit_logsQueries.deleteOrphanHabitLogs()
+                                        db.yiqi.habitsQueries.purgeDeletedHabits()
+                                        deletedAttachmentIds.forEach { attId ->
+                                            db.yiqi.attachmentsQueries.deleteAttachment(attId)
+                                        }
+                                    }
+                                    WindowsMedia.deleteUnusedMediaFiles(db, candidatePaths)
+                                    WindowsMedia.clearThumbCache()
                                 }
+                                DesktopApp.bump()
+                            } finally {
+                                clearing = false
+                                confirmEmpty = false
                             }
-                            WindowsMedia.deleteUnusedMediaFiles(db, candidatePaths)
-                            WindowsMedia.clearThumbCache()
-                            DesktopApp.bump()
-                        } finally {
-                            clearing = false
-                            confirmEmpty = false
                         }
                     },
                 ) { Text(if (clearing) "正在清空…" else "清空", color = if (trashBusy) MaterialTheme.colorScheme.outline else Pal.dangerColor(dark)) }
@@ -1280,7 +1539,7 @@ private fun TrashRow(
     onPurge: () -> Unit,
 ) {
     val busy = LocalDissolveController.current?.isBusy(dissolveKey) == true
-    val dark = MaterialTheme.colorScheme.background.red < 0.3f
+    val dark = Pal.isDark(MaterialTheme.colorScheme)
     Surface(
         modifier = Modifier.fillMaxWidth().dissolveTarget(dissolveKey),
         shape = RoundedCornerShape(16.dp),

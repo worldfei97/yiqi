@@ -158,10 +158,18 @@ object DesktopPetController {
         onEdt { if (pointerOverPet.value != over) pointerOverPet.value = over }
     }
 
+    private var lastClickCursor: Pair<Int, Int>? = null
+    private var lastClickStateKey: String? = null
+
     private fun refreshClickThrough() {
         val hwnd = petHwnd
         if (hwnd == 0L) return
-        val through = computeClickThrough()
+        val cursor = DesktopPetWin32.cursorScreenPoint()
+        val stateKey = "${enabled.value}:${fullscreenHidden.value}:${dragging.value}:${pointerOverPet.value}:${bubbleText.value != null}:${activeAlert.value != null}:${pomodoro.value.status}:${windowX.value}:${windowY.value}:${facingLeft.value}:${petScale.value}"
+        if (cursor == lastClickCursor && stateKey == lastClickStateKey) return
+        lastClickCursor = cursor
+        lastClickStateKey = stateKey
+        val through = computeClickThrough(cursor)
         if (through == clickThrough) return
         clickThrough = through
         DesktopPetWin32.setClickThrough(hwnd, through)
@@ -173,15 +181,15 @@ object DesktopPetController {
      * 2. 气泡显示时顶部留白区可点（否则气泡上的按钮点不到）；
      * 3. 其余交给立绘 alpha 掩码，压在角色身上才算命中。
      */
-    private fun computeClickThrough(): Boolean {
+    private fun computeClickThrough(cursor: Pair<Int, Int>? = DesktopPetWin32.cursorScreenPoint()): Boolean {
         if (!isPetWindowVisible()) return true
         if (dragging.value) return false
 
-        val cursor = DesktopPetWin32.cursorScreenPoint() ?: return true
+        val cur = cursor ?: return true
         val winW = windowWidthPx()
         val winH = windowHeightPx()
-        val localX = cursor.first - windowX.value
-        val localY = cursor.second - windowY.value
+        val localX = cur.first - windowX.value
+        val localY = cur.second - windowY.value
         val inside = localX in 0 until winW && localY in 0 until winH
 
         if (pointerOverPet.value && inside) return false
@@ -210,7 +218,9 @@ object DesktopPetController {
             spriteSize = PET_SPRITE_SIZE_DP * scale,
             bottomPadding = PET_SPRITE_BOTTOM_PADDING_DP * scale,
         ) ?: return true
-        return PetHitMask.isOpaque(uv.first, uv.second) != true
+        val sampleU = if (facingLeft.value) 1f - uv.first else uv.first
+        // null（掩码未就绪）时按可点处理，与 PetHitMask 文档一致
+        return PetHitMask.isOpaque(sampleU, uv.second) == false
     }
 
     fun init(configFile: File = File(DesktopApp.dataDir, "pet.json")) {
@@ -292,9 +302,9 @@ object DesktopPetController {
         executor = exec
         exec.scheduleAtFixedRate({ runCatching { tickOneSecond() } }, 1, 1, TimeUnit.SECONDS)
         exec.scheduleAtFixedRate({ runCatching { pollFullscreen() } }, 1500, 1500, TimeUnit.MILLISECONDS)
-        exec.scheduleAtFixedRate({ runCatching { triggerAutonomousRoam() } }, 4, 6, TimeUnit.SECONDS)
-        // 40ms 一次命中测试：透明像素放行，角色身上收回点击
-        exec.scheduleAtFixedRate({ runCatching { refreshClickThrough() } }, 120, 40, TimeUnit.MILLISECONDS)
+        exec.scheduleAtFixedRate({ runCatching { triggerAutonomousRoam() } }, 14, 14, TimeUnit.SECONDS)
+        // 低开销命中测试：仅在指针坐标或桌宠状态变化时重新评估 Win32 穿透位
+        exec.scheduleAtFixedRate({ runCatching { refreshClickThrough() } }, 150, 80, TimeUnit.MILLISECONDS)
     }
 
     fun shutdown() {
@@ -424,7 +434,7 @@ object DesktopPetController {
                         bubbleText.value = "专注完成！休息 ${nextPom.breakMinutes} 分钟吧~"
                         scheduleSave()
                         if (playSoundForCustomReminders.value) {
-                            runCatching { WindowsAudio.playAlertTone() }
+                            executor?.execute { runCatching { WindowsAudio.playAlertTone() } }
                         }
                     }
                     PomodoroEvent.BREAK_COMPLETED -> {
@@ -435,7 +445,7 @@ object DesktopPetController {
                         )
                         bubbleText.value = "休息结束，准备好了就继续专注吧~"
                         if (playSoundForCustomReminders.value) {
-                            runCatching { WindowsAudio.playAlertTone() }
+                            executor?.execute { runCatching { WindowsAudio.playAlertTone() } }
                         }
                     }
                     null -> Unit
@@ -457,7 +467,12 @@ object DesktopPetController {
             onEdt {
                 reminders.value = eval.updated
                 if (eval.fired.isNotEmpty() && !fullscreenHidden.value) {
-                    val first = eval.fired.first()
+                    val combinedTitle = if (eval.fired.size == 1) {
+                        eval.fired.first().title
+                    } else {
+                        eval.fired.joinToString(" · ") { it.title }
+                    }
+                    val first = eval.fired.first().copy(title = combinedTitle)
                     presentCustomReminderOnEdt(first)
                 }
             }
@@ -1004,17 +1019,21 @@ object DesktopPetController {
 
             val dir = File(DesktopApp.dataDir, "pets3d").apply { mkdirs() }
             val dst = File(dir, "imported.vrm")
-            runCatching { src.copyTo(dst, overwrite = true) }
-                .onFailure {
-                    showBubble("复制模型失败：${it.message?.take(30)}", 3200L)
-                    return@onEdt
+            showBubble("正在导入 ${name.take(20)}…", 2400L)
+            executor?.execute {
+                val err = runCatching { src.copyTo(dst, overwrite = true) }.exceptionOrNull()
+                onEdt {
+                    if (err != null) {
+                        showBubble("复制模型失败：${err.message?.take(30)}", 3200L)
+                    } else {
+                        Pet3dRenderer.start(dst.absolutePath)
+                        vrmPath.value = dst.absolutePath
+                        render3d.value = true
+                        scheduleSave()
+                        showBubble("已导入 ${name.take(20)}，3D 模式启动~", 2800L)
+                    }
                 }
-
-            Pet3dRenderer.start(dst.absolutePath)
-            vrmPath.value = dst.absolutePath
-            render3d.value = true
-            scheduleSave()
-            showBubble("已导入 ${name.take(20)}，3D 模式启动~", 2800L)
+            }
         }
     }
 

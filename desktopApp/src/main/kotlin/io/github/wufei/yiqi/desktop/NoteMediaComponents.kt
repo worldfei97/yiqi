@@ -5,6 +5,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,6 +49,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -542,12 +546,20 @@ private fun AudioPlaybackRow(
                     color = MaterialTheme.colorScheme.outline.copy(alpha = 0.42f),
                     playedColor = MaterialTheme.colorScheme.primary,
                     progress = progress,
-                    modifier = Modifier.fillMaxWidth().height(24.dp).pointerInput(att.path, totalMs) {
-                        detectTapGestures { pos ->
-                            val frac = (pos.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            DesktopAudioPlayer.seek(file, frac)
+                    modifier = Modifier.fillMaxWidth().height(24.dp)
+                        .pointerInput(att.path, totalMs) {
+                            detectTapGestures { pos ->
+                                val frac = (pos.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                DesktopAudioPlayer.seek(file, frac)
+                            }
                         }
-                    },
+                        .pointerInput(att.path, totalMs) {
+                            detectHorizontalDragGestures { change, _ ->
+                                change.consume()
+                                val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                DesktopAudioPlayer.seek(file, frac)
+                            }
+                        },
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -697,6 +709,11 @@ fun MultiImageLightbox(
         WindowsMedia.formatFileSize(bytes)
     }
 
+    val dark = Pal.isDark(MaterialTheme.colorScheme)
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
     Dialog(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -715,6 +732,8 @@ fun MultiImageLightbox(
                 .widthIn(max = 780.dp)
                 .fillMaxWidth()
                 .heightIn(max = maxHeight)
+                .focusRequester(focusRequester)
+                .focusable()
                 .onPreviewKeyEvent { ev ->
                 if (ev.type == KeyEventType.KeyDown) {
                     when (ev.key) {
@@ -777,7 +796,7 @@ fun MultiImageLightbox(
                 Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     if (onDelete != null) {
-                        TextButton(onClick = { onDelete(currentAtt) }) { Text("删除图片", color = Pal.danger, maxLines = 1, softWrap = false) }
+                        TextButton(onClick = { onDelete(currentAtt) }) { Text("删除图片", color = Pal.dangerColor(dark), maxLines = 1, softWrap = false) }
                     }
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = { WindowsMedia.revealInExplorer(currentAtt.path) }) { Text("定位文件", maxLines = 1, softWrap = false) }

@@ -295,28 +295,36 @@ fun DesktopFloatingFeedbackHost(
     onDismissUndo: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (undoBanner != null) {
-        UndoNoticeBanner(
-            banner = undoBanner,
-            dark = dark,
-            onDismiss = onDismissUndo,
-            modifier = modifier.widthIn(max = 560.dp),
-        )
-    } else if (statusNotice.isNotBlank()) {
-        Surface(
-            modifier = modifier.widthIn(max = 520.dp),
-            shape = RoundedCornerShape(DesignTokens.card),
-            color = MaterialTheme.colorScheme.inverseSurface,
-            contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-            shadowElevation = 6.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
-        ) {
-            Text(
-                statusNotice,
-                fontSize = 12.5.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+    if (undoBanner == null && statusNotice.isBlank()) return
+    androidx.compose.foundation.layout.Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (statusNotice.isNotBlank()) {
+            Surface(
+                modifier = Modifier.widthIn(max = 520.dp),
+                shape = RoundedCornerShape(DesignTokens.card),
+                color = MaterialTheme.colorScheme.inverseSurface,
+                contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                shadowElevation = 6.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
+            ) {
+                Text(
+                    statusNotice,
+                    fontSize = 12.5.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                )
+            }
+        }
+        if (undoBanner != null) {
+            UndoNoticeBanner(
+                banner = undoBanner,
+                dark = dark,
+                onDismiss = onDismissUndo,
+                modifier = Modifier.widthIn(max = 560.dp),
             )
         }
     }
@@ -333,12 +341,14 @@ fun DesktopPropertyTrigger(
     leadingDotColor: Color? = null,
     valueColor: Color? = null,
     highlighted: Boolean = false,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val pressed by interaction.collectIsPressedAsState()
     val bg = when {
+        !enabled -> Pal.subtleSurfaceBg(dark).copy(alpha = 0.5f)
         pressed -> Pal.pressedSurfaceBg(dark)
         hovered -> Pal.hoverSurfaceBg(dark)
         else -> Pal.subtleSurfaceBg(dark)
@@ -354,8 +364,8 @@ fun DesktopPropertyTrigger(
                 if (highlighted) Modifier.border(1.5.dp, Pal.priorityColor(3L, dark), RoundedCornerShape(DesignTokens.button))
                 else Modifier,
             )
-            .hoverable(interaction)
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .hoverable(interaction, enabled = enabled)
+            .clickable(enabled = enabled, interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 10.dp),
     ) {
         Text(

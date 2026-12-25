@@ -290,6 +290,7 @@ fun formatTaskTimeBadge(
 private data class TaskRowActionHandlers(
     val done: Boolean,
     val isTodayFocus: Boolean,
+    val canToggleFocus: Boolean = true,
     val showConvertLegacy: Boolean,
     val onEdit: () -> Unit,
     val onToggleDone: () -> Unit,
@@ -328,6 +329,7 @@ fun TasksPane(
     onOpenProject: (Long) -> Unit = {},
     onModalStateChange: (Boolean) -> Unit = {},
     selectedTaskId: Long? = null,
+    onReturnEditingTask: (() -> Unit)? = null,
     onAddSubtask: (Long) -> Unit = {},
     hasDetailDrawerOpen: Boolean = false,
     onCloseDetailDrawer: () -> Unit = {},
@@ -361,8 +363,17 @@ fun TasksPane(
     var selectionAnchorId by remember { mutableStateOf<Long?>(null) }
     var focusedRowTaskId by remember { mutableStateOf<Long?>(null) }
     var collapsedGroups by remember { mutableStateOf(mapOf<String, Boolean>()) }
-    var planBoardMode by remember { mutableStateOf(true) }
-    var todayGroupMode by remember { mutableStateOf(TodayGroupMode.TIME) }
+    var planBoardMode by remember { mutableStateOf(DesktopApp.prefPlanBoardMode()) }
+    var todayGroupMode by remember {
+        mutableStateOf(
+            when (DesktopApp.prefTodayGroupMode()) {
+                "project" -> TodayGroupMode.PROJECT
+                "priority" -> TodayGroupMode.PRIORITY
+                else -> TodayGroupMode.TIME
+            },
+        )
+    }
+    var taskSortMode by remember { mutableStateOf(DesktopApp.prefTaskSortMode()) }
     var filterProjectId by remember { mutableStateOf<Long?>(null) }
     var filterOnlyNoProject by remember { mutableStateOf(false) }
     var filterPriority by remember { mutableStateOf<Long?>(null) }
@@ -378,7 +389,7 @@ fun TasksPane(
     var confirmBatchDelete by remember { mutableStateOf(false) }
     var statusNotice by remember { mutableStateOf("") }
     var quickText by remember { mutableStateOf(TextFieldValue("")) }
-    var quickDayMode by remember { mutableIntStateOf(0) } // 0 今天 1 明天 2 选日期
+    var quickDayMode by remember(listKey) { mutableIntStateOf(if (listKey == "plan") 1 else 0) } // 0 今天 1 明天 2 选日期
     var quickProjectId by remember { mutableStateOf<Long?>(null) }
     var quickDateMenuOpen by remember { mutableStateOf(false) }
     var quickProjectMenuOpen by remember { mutableStateOf(false) }
@@ -386,7 +397,7 @@ fun TasksPane(
     var quickSuppressed by remember { mutableStateOf(false) }
     var quickAutocompleteIndex by remember { mutableIntStateOf(0) }
     var searchFocused by remember { mutableStateOf(false) }
-    var boardQuickFocused by remember { mutableStateOf(false) }
+    var boardQuickFocusedKeys by remember { mutableStateOf(emptySet<String>()) }
     var showNewQuickProject by remember { mutableStateOf(false) }
     var moveTaskIds by remember { mutableStateOf<List<Long>?>(null) }
     var legacyConvertInitial by remember { mutableStateOf<Long?>(null) }
@@ -445,11 +456,17 @@ fun TasksPane(
     val searching = searchQuery.isNotBlank()
 
     val sections: List<TaskSection> = remember(
-        filteredTasks, listKey, version, searchQuery, isPlanBoard, todayGroupMode, focusIds,
+        filteredTasks, listKey, version, searchQuery, isPlanBoard, todayGroupMode, taskSortMode, focusIds,
         projectsById, timeAnchorMs,
     ) {
         val nowForSections = System.currentTimeMillis()
-        if (searching) {
+        val sortComparator: Comparator<Tasks>? = when (taskSortMode) {
+            "time" -> compareBy<Tasks> { it.due ?: Long.MAX_VALUE }.thenByDescending { it.priority }.thenBy { it._id }
+            "priority" -> compareByDescending<Tasks> { Pal.normalizePriority(it.priority) }.thenBy { it.due ?: Long.MAX_VALUE }.thenBy { it._id }
+            "title" -> compareBy<Tasks> { it.title.lowercase() }.thenBy { it._id }
+            else -> null
+        }
+        val baseSections = if (searching) {
             val active = filteredTasks.filter { it.done == 0L }
             val done = filteredTasks.filter { it.done != 0L }
             buildList {
@@ -494,6 +511,11 @@ fun TasksPane(
                     }
             }
         }
+        if (sortComparator == null) baseSections
+        else baseSections.map { sec ->
+            if (sec.key == "focus" || sec.tasks.size <= 1) sec
+            else sec.copy(tasks = sec.tasks.sortedWith(sortComparator))
+        }
     }
 
     val planBuckets = remember(filteredTasks, version, searchQuery, isPlanBoard, timeAnchorMs) {
@@ -502,9 +524,11 @@ fun TasksPane(
         } else emptyList()
     }
 
-    val visibleTaskIds: List<Long> = remember(sections, planBuckets, isPlanBoard) {
+    val visibleTaskIds: List<Long> = remember(sections, planBuckets, isPlanBoard, collapsedGroups.toMap()) {
         if (isPlanBoard) planBuckets.flatMap { it.tasks }.map { it._id }.distinct()
-        else sections.flatMap { it.tasks }.map { it._id }.distinct()
+        else sections.filterNot { section ->
+            collapsedGroups[section.key] ?: section.defaultCollapsed
+        }.flatMap { it.tasks }.map { it._id }.distinct()
     }
     // 筛选/搜索变化保护：隐藏条目立刻从选中集合与焦点中移除，绝不误操作
     LaunchedEffect(visibleTaskIds) {
@@ -539,7 +563,8 @@ fun TasksPane(
         dayHeaderTopY.clear()
         overdueBottomY = null
     }
-    val rolloverDate = remember(version) { local(System.currentTimeMillis()).date }
+    val minuteTick = DesktopApp.minuteTick.value
+    val rolloverDate = remember(version, minuteTick) { local(System.currentTimeMillis()).date }
     LaunchedEffect(rolloverDate) {
         dayHeaderTopY.clear()
         overdueBottomY = null
@@ -694,6 +719,12 @@ fun TasksPane(
             statusNotice = ""
         }
     }
+    LaunchedEffect(undoBanner) {
+        if (undoBanner != null) {
+            delay(6000)
+            undoBanner = null
+        }
+    }
 
     val activeListName = lists.firstOrNull { it._id == listKey.removePrefix("list:").toLongOrNull() }?.name
     val title = taskListPageTitle(listKey, activeListName)
@@ -799,6 +830,10 @@ fun TasksPane(
     }
 
     fun returnToIdeaAction(task: Tasks) {
+        if (task._id == selectedTaskId && onReturnEditingTask != null) {
+            onReturnEditingTask()
+            return
+        }
         val result = IdeaActions.returnTaskToIdea(db, task._id, System.currentTimeMillis())
         if (result != null) {
             statusNotice = "已退回「想法」"
@@ -891,9 +926,12 @@ fun TasksPane(
 
     fun rowActionsFor(task: Tasks): TaskRowActionHandlers {
         val done = task.done != 0L
+        val isTodayTask = task.due != null && local(task.due!!).date <= rolloverDate
+        val isFocus = task._id in focusIds
         return TaskRowActionHandlers(
             done = done,
-            isTodayFocus = task._id in focusIds,
+            isTodayFocus = isFocus,
+            canToggleFocus = isFocus || (!done && isTodayTask),
             showConvertLegacy = task.project_id == null && subCountsByTask[task._id]?.second?.let { it > 0 } == true,
             onEdit = { onEdit(task._id, null, null) },
             onToggleDone = { toggleTaskDone(task) },
@@ -919,14 +957,15 @@ fun TasksPane(
 
     // ---- 快捷键解析与执行（由 Main 窗口级 onPreviewKeyEvent 调用） ----
     val shortcutContext = TaskShortcutContext(
-        textInputFocused = searchFocused || quickFocused || boardQuickFocused,
-        imeComposing = quickFocused && quickText.composition != null,
+        textInputFocused = searchFocused || quickFocused || boardQuickFocusedKeys.isNotEmpty(),
+        imeComposing = (quickFocused && quickText.composition != null) || searchFocused || boardQuickFocusedKeys.isNotEmpty(),
         hasAutocompleteOpen = quickAutocompleteVisible,
         hasSelectingMode = selectingMode,
         hasDrawerOpen = hasDetailDrawerOpen,
         focusedTaskId = focusedRowTaskId?.takeIf { it in visibleTaskIds } ?: selectedTaskId?.takeIf { it in visibleTaskIds },
         selectedIds = selectedIds,
         canUndo = undoStack.canUndo,
+        canRedo = undoStack.canRedo,
     )
 
     fun closeAutocomplete() {
@@ -959,16 +998,30 @@ fun TasksPane(
             TaskListShortcut.UNDO -> {
                 val ok = undoStack.popAndUndo(db, now)
                 if (ok) {
+                    undoBanner = null
                     undoStackTick++
                     statusNotice = "已撤销最近操作"
                     DesktopApp.bump()
                 }
                 return ok
             }
+            TaskListShortcut.REDO -> {
+                val ok = undoStack.popAndRedo()
+                if (ok) {
+                    undoStackTick++
+                    statusNotice = "已重做操作"
+                    DesktopApp.bump()
+                }
+                return ok
+            }
             TaskListShortcut.DUPLICATE -> {
-                val id = focusedRowTaskId ?: selectedIds.firstOrNull() ?: selectedTaskId
-                val t = id?.let { all.firstOrNull { task -> task._id == it } } ?: return false
-                duplicateTaskAction(t)
+                val targetIds = if (selectedIds.size > 1) selectedIds.toList()
+                else listOfNotNull(focusedRowTaskId ?: selectedIds.firstOrNull() ?: selectedTaskId)
+                if (targetIds.isEmpty()) return false
+                val targets = targetIds.mapNotNull { tid -> all.firstOrNull { task -> task._id == tid } }
+                if (targets.isEmpty()) return false
+                targets.forEach { duplicateTaskAction(it) }
+                if (targets.size > 1) statusNotice = "已复制 ${targets.size} 项待办"
                 return true
             }
             TaskListShortcut.SELECT_ALL -> {
@@ -1148,7 +1201,7 @@ fun TasksPane(
                 ) {
                     if (!searchingInCompactBar) {
                         Text(
-                            title,
+                            if (compactActions && listKey == "plan") "计划" else title,
                             fontSize = DesignTokens.pageTitle,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -1171,7 +1224,10 @@ fun TasksPane(
                             listOf(true to "优先级", false to "列表").forEachIndexed { idx, (board, label) ->
                                 SegmentedButton(
                                     selected = planBoardMode == board,
-                                    onClick = { planBoardMode = board },
+                                    onClick = {
+                                        planBoardMode = board
+                                        DesktopApp.setPlanBoardMode(board)
+                                    },
                                     icon = {},
                                     shape = SegmentedButtonDefaults.itemShape(idx, 2),
                                 ) { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
@@ -1254,6 +1310,7 @@ fun TasksPane(
                                 onToggleSubtasks = { filterOnlyWithSubtasks = !filterOnlyWithSubtasks },
                                 subtaskMatchCount = subtaskMatchCount,
                                 completionFilter = completionFilter,
+                                hideCompletedOption = listKey == "week",
                                 onCompletionFilterChange = { completionFilter = it },
                                 isDefault = filterSummary.isDefault,
                                 onReset = { paletteReset(); filterPopoverOpen = false },
@@ -1309,12 +1366,37 @@ fun TasksPane(
                                         color = if (todayGroupMode == mode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                         onClick = {
                                             todayGroupMode = mode
+                                            DesktopApp.setTodayGroupMode(mode.name.lowercase())
                                             viewMenuOpen = false
                                         },
                                     )
                                 }
                                 DesktopMenuDivider()
                             }
+                            Text(
+                                "排序方式",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.outline,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                            listOf(
+                                "default" to "默认",
+                                "time" to "按时间",
+                                "priority" to "按优先级",
+                                "title" to "按标题",
+                            ).forEach { (smKey, smLabel) ->
+                                DesktopMenuItem(
+                                    label = smLabel,
+                                    icon = if (taskSortMode == smKey) Icons.Filled.Check else null,
+                                    color = if (taskSortMode == smKey) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    onClick = {
+                                        taskSortMode = smKey
+                                        DesktopApp.setTaskSortMode(smKey)
+                                        viewMenuOpen = false
+                                    },
+                                )
+                            }
+                            DesktopMenuDivider()
                             Text(
                                 "显示密度",
                                 fontSize = 12.sp,
@@ -1364,8 +1446,8 @@ fun TasksPane(
                     }
                 }
 
-                // 单行轻量快速添加条：未聚焦极简 / 聚焦或有草稿时同行展开日期与项目选项（零高度跳动）
-                if (!isPlanBoard) {
+                // 单行轻量快速添加条：未聚焦极简 / 聚焦或有草稿时同行展开日期与项目选项（零高度跳动）；已完成视图隐藏
+                if (!isPlanBoard && listKey != "done") {
                     Spacer(Modifier.height(10.dp))
                     Box(Modifier.fillMaxWidth()) {
                         Column(Modifier.fillMaxWidth()) {
@@ -1712,124 +1794,141 @@ fun TasksPane(
                     Spacer(Modifier.height(8.dp))
                     FlowRow(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
                             .clip(RoundedCornerShape(DesignTokens.button))
                             .background(MaterialTheme.colorScheme.secondaryContainer)
                             .padding(horizontal = 10.dp, vertical = 4.dp),
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.height(32.dp)) {
-                            Text("已选 ${selectedIds.size} 项", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
-                            Spacer(Modifier.width(6.dp))
-                            TextButton(onClick = {
-                                selectedIds = selectAllVisible(visibleTaskIds)
-                                selectionAnchorId = visibleTaskIds.firstOrNull()
-                            }) { Text("全选", fontSize = 12.5.sp) }
+                        Text("已选 ${selectedIds.size} 项", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+                        TextButton(onClick = {
+                            selectedIds = selectAllVisible(visibleTaskIds)
+                            selectionAnchorId = visibleTaskIds.firstOrNull()
+                        }) { Text("全选", fontSize = 12.5.sp, maxLines = 1, softWrap = false) }
+                        TextButton(enabled = selectedIds.isNotEmpty(), onClick = {
+                            val now = System.currentTimeMillis()
+                            val (updated, undo) = TaskActions.setTasksDone(db, selectedIds, true, now)
+                            if (updated > 0) {
+                                all.filter { it._id in selectedIds && it.done == 0L }.forEach {
+                                    DesktopPetController.onYiqiGoalCompleted(it.title)
+                                }
+                                pushUndo(undo, "已批量完成 $updated 项待办")
+                            }
+                            selectedIds = emptySet()
+                            selectionAnchorId = null
+                            selectingMode = false
+                        }) { Text("完成", fontSize = 12.5.sp, maxLines = 1, softWrap = false) }
+                        if (all.any { it._id in selectedIds && it.done != 0L }) {
                             TextButton(enabled = selectedIds.isNotEmpty(), onClick = {
                                 val now = System.currentTimeMillis()
-                                val (updated, undo) = TaskActions.setTasksDone(db, selectedIds, true, now)
+                                val (updated, undo) = TaskActions.setTasksDone(db, selectedIds, false, now)
                                 if (updated > 0) {
-                                    all.filter { it._id in selectedIds && it.done == 0L }.forEach {
-                                        DesktopPetController.onYiqiGoalCompleted(it.title)
-                                    }
-                                    pushUndo(undo, "已批量完成 $updated 项待办")
+                                    pushUndo(undo, "已批量重新打开 $updated 项待办")
                                 }
                                 selectedIds = emptySet()
                                 selectionAnchorId = null
                                 selectingMode = false
-                            }) { Text("完成", fontSize = 12.5.sp) }
-                            Box {
-                                TextButton(enabled = selectedIds.isNotEmpty(), onClick = { showBatchPriority = true }) { Text("优先级", fontSize = 12.5.sp) }
-                                DropdownMenu(expanded = showBatchPriority, onDismissRequest = { showBatchPriority = false }) {
-                                    listOf(
-                                        TaskGrouper.PlanQuadrant.HIGH,
-                                        TaskGrouper.PlanQuadrant.MEDIUM,
-                                        TaskGrouper.PlanQuadrant.LOW,
-                                    ).forEach { q ->
-                                        DropdownMenuItem(
-                                            text = { Text("设为${Pal.priorityFullLabel(q.priorityValue)}") },
-                                            onClick = {
-                                                showBatchPriority = false
-                                                val ids = selectedIds.toList()
-                                                selectedIds = emptySet()
-                                                selectionAnchorId = null
-                                                selectingMode = false
-                                                setPriority(ids, q.priorityValue)
-                                            },
-                                        )
-                                    }
+                            }) { Text("取消完成", fontSize = 12.5.sp, maxLines = 1, softWrap = false) }
+                        }
+                        Box {
+                            TextButton(enabled = selectedIds.isNotEmpty(), onClick = { showBatchPriority = true }) { Text("优先级", fontSize = 12.5.sp, maxLines = 1, softWrap = false) }
+                            DropdownMenu(expanded = showBatchPriority, onDismissRequest = { showBatchPriority = false }) {
+                                listOf(
+                                    TaskGrouper.PlanQuadrant.HIGH,
+                                    TaskGrouper.PlanQuadrant.MEDIUM,
+                                    TaskGrouper.PlanQuadrant.LOW,
+                                ).forEach { q ->
+                                    DropdownMenuItem(
+                                        text = { Text("设为${Pal.priorityFullLabel(q.priorityValue)}") },
+                                        onClick = {
+                                            showBatchPriority = false
+                                            val ids = selectedIds.toList()
+                                            selectedIds = emptySet()
+                                            selectionAnchorId = null
+                                            selectingMode = false
+                                            setPriority(ids, q.priorityValue)
+                                        },
+                                    )
                                 }
                             }
-                            Box {
-                                TextButton(enabled = selectedIds.isNotEmpty(), onClick = { showReschedule = true }) { Text("改期", fontSize = 12.5.sp) }
-                                DropdownMenu(expanded = showReschedule, onDismissRequest = { showReschedule = false }) {
-                                    val ids = selectedIds.toList()
-                                    val clearSel = {
-                                        selectedIds = emptySet()
-                                        selectionAnchorId = null
-                                        selectingMode = false
-                                    }
-                                    DropdownMenuItem(text = { Text("今天") }, onClick = {
-                                        showReschedule = false
-                                        val target = local(System.currentTimeMillis()).date
-                                        clearSel()
-                                        rescheduleTasks(ids, target)
-                                    })
-                                    DropdownMenuItem(text = { Text("明天") }, onClick = {
-                                        showReschedule = false
-                                        val target = local(System.currentTimeMillis()).date.plus(DatePeriod(days = 1))
-                                        clearSel()
-                                        rescheduleTasks(ids, target)
-                                    })
-                                    DropdownMenuItem(text = { Text("下周") }, onClick = {
-                                        showReschedule = false
-                                        clearSel()
-                                        rescheduleNextWeek(ids)
-                                    })
-                                    DropdownMenuItem(text = { Text("选择日期…") }, onClick = {
-                                        showReschedule = false
-                                        showBatchPriority = false
-                                        datePickerTargets = ids
-                                    })
-                                }
-                            }
-                            TextButton(enabled = selectedIds.isNotEmpty(), onClick = { moveTaskIds = selectedIds.toList() }) {
-                                Text("移至项目", fontSize = 12.5.sp)
-                            }
-                            TextButton(enabled = selectedIds.isNotEmpty(), onClick = { confirmBatchDelete = true }) {
-                                Text("删除", color = Pal.dangerColor(dark), fontSize = 12.5.sp)
-                            }
-                            Box {
-                                var batchMoreOpen by remember { mutableStateOf(false) }
-                                TextButton(enabled = selectedIds.isNotEmpty(), onClick = { batchMoreOpen = true }) { Text("更多", fontSize = 12.5.sp) }
-                                DropdownMenu(expanded = batchMoreOpen, onDismissRequest = { batchMoreOpen = false }) {
-                                    DropdownMenuItem(text = { Text("退回想法") }, onClick = {
-                                        batchMoreOpen = false
-                                        val now = System.currentTimeMillis()
-                                        var count = 0
-                                        selectedIds.forEach {
-                                            if (IdeaActions.returnTaskToIdea(db, it, now) != null) count++
-                                        }
-                                        selectedIds = emptySet()
-                                        selectionAnchorId = null
-                                        selectingMode = false
-                                        statusNotice = "已退回「想法」($count 条)"
-                                        DesktopApp.bump()
-                                    })
-                                }
-                            }
-                            Spacer(Modifier.width(4.dp))
-                            DesktopToolbarIconButton(
-                                tooltip = "退出多选",
-                                icon = Icons.Filled.Close,
-                                dark = dark,
-                                onClick = {
-                                    selectingMode = false
+                        }
+                        Box {
+                            TextButton(enabled = selectedIds.isNotEmpty(), onClick = { showReschedule = true }) { Text("改期", fontSize = 12.5.sp, maxLines = 1, softWrap = false) }
+                            DropdownMenu(expanded = showReschedule, onDismissRequest = { showReschedule = false }) {
+                                val ids = selectedIds.toList()
+                                val clearSel = {
                                     selectedIds = emptySet()
                                     selectionAnchorId = null
-                                },
-                            )
+                                    selectingMode = false
+                                }
+                                DropdownMenuItem(text = { Text("今天") }, onClick = {
+                                    showReschedule = false
+                                    val target = local(System.currentTimeMillis()).date
+                                    clearSel()
+                                    rescheduleTasks(ids, target)
+                                })
+                                DropdownMenuItem(text = { Text("明天") }, onClick = {
+                                    showReschedule = false
+                                    val target = local(System.currentTimeMillis()).date.plus(DatePeriod(days = 1))
+                                    clearSel()
+                                    rescheduleTasks(ids, target)
+                                })
+                                DropdownMenuItem(text = { Text("下周") }, onClick = {
+                                    showReschedule = false
+                                    clearSel()
+                                    rescheduleNextWeek(ids)
+                                })
+                                DropdownMenuItem(text = { Text("选择日期…") }, onClick = {
+                                    showReschedule = false
+                                    showBatchPriority = false
+                                    datePickerTargets = ids
+                                })
+                            }
                         }
+                        TextButton(enabled = selectedIds.isNotEmpty(), onClick = { moveTaskIds = selectedIds.toList() }) {
+                            Text("移至项目", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+                        }
+                        TextButton(enabled = selectedIds.isNotEmpty(), onClick = { confirmBatchDelete = true }) {
+                            Text("删除", color = Pal.dangerColor(dark), fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+                        }
+                        Box {
+                            var batchMoreOpen by remember { mutableStateOf(false) }
+                            TextButton(enabled = selectedIds.isNotEmpty(), onClick = { batchMoreOpen = true }) { Text("更多", fontSize = 12.5.sp, maxLines = 1, softWrap = false) }
+                            DropdownMenu(expanded = batchMoreOpen, onDismissRequest = { batchMoreOpen = false }) {
+                                DropdownMenuItem(text = { Text("退回想法") }, onClick = {
+                                    batchMoreOpen = false
+                                    if (selectedTaskId != null && selectedTaskId in selectedIds) {
+                                        if (selectedIds.size == 1 && onReturnEditingTask != null) {
+                                            onReturnEditingTask()
+                                        } else {
+                                            statusNotice = "请先关闭正在编辑的待办，再批量退回想法"
+                                        }
+                                        return@DropdownMenuItem
+                                    }
+                                    val now = System.currentTimeMillis()
+                                    var count = 0
+                                    selectedIds.forEach {
+                                        if (IdeaActions.returnTaskToIdea(db, it, now) != null) count++
+                                    }
+                                    selectedIds = emptySet()
+                                    selectionAnchorId = null
+                                    selectingMode = false
+                                    statusNotice = "已退回「想法」($count 条)"
+                                    DesktopApp.bump()
+                                })
+                            }
+                        }
+                        DesktopToolbarIconButton(
+                            tooltip = "退出多选",
+                            icon = Icons.Filled.Close,
+                            dark = dark,
+                            onClick = {
+                                selectingMode = false
+                                selectedIds = emptySet()
+                                selectionAnchorId = null
+                            },
+                        )
                     }
                 }
 
@@ -1874,7 +1973,9 @@ fun TasksPane(
                         onConvertLegacyTask = { task -> legacyConvertInitial = task._id },
                         onAddSubtask = { task -> onAddSubtask(task._id) },
                         onDuplicate = { task -> duplicateTaskAction(task) },
-                        onQuickInputFocusChange = { boardQuickFocused = it },
+                        onQuickInputFocusChange = { key, focused ->
+                            boardQuickFocusedKeys = if (focused) boardQuickFocusedKeys + key else boardQuickFocusedKeys - key
+                        },
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
                 } else {
@@ -1884,6 +1985,7 @@ fun TasksPane(
                     ) {
                         LazyColumn(
                             state = listState,
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 84.dp),
                             modifier = Modifier.fillMaxSize().padding(end = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(taskListItemGap(listDensity)),
                         ) {
@@ -2069,7 +2171,12 @@ fun TasksPane(
                                             TaskEmptyKind.NO_FILTER_MATCH ->
                                                 TaskNoMatches(emptyKind, searchQuery, { onSearchChange("") }, paletteReset)
                                             TaskEmptyKind.ALL_COMPLETED -> {
-                                                EmptyMascotState(text = "今天的待办都完成啦", mood = MascotMood.HAPPY, kind = DomainKind.TASK)
+                                                val doneCopy = when (listKey) {
+                                                    "today" -> "今天的待办都完成啦"
+                                                    "week" -> "未来 7 天的待办都完成啦"
+                                                    else -> "当前列表的待办都完成啦"
+                                                }
+                                                EmptyMascotState(text = doneCopy, mood = MascotMood.HAPPY, kind = DomainKind.TASK)
                                             }
                                             TaskEmptyKind.NO_TASKS -> {
                                                 EmptyMascotState(
@@ -2090,7 +2197,12 @@ fun TasksPane(
                             val localPointer = dragPointer - listOriginInRoot
                             Surface(
                                 modifier = Modifier.offset {
-                                    IntOffset((localPointer.x + 14f).roundToInt(), (localPointer.y + 12f).roundToInt())
+                                    val maxX = (listState.layoutInfo.viewportSize.width - 220).coerceAtLeast(0)
+                                    val maxY = (listState.layoutInfo.viewportSize.height - 44).coerceAtLeast(0)
+                                    IntOffset(
+                                        (localPointer.x + 14f).roundToInt().coerceIn(0, maxX),
+                                        (localPointer.y + 12f).roundToInt().coerceIn(0, maxY),
+                                    )
                                 },
                                 shape = RoundedCornerShape(DesignTokens.card),
                                 color = MaterialTheme.colorScheme.surface,
@@ -2304,6 +2416,7 @@ private fun TaskFilterPopover(
     onToggleSubtasks: () -> Unit,
     subtaskMatchCount: Int,
     completionFilter: CompletionFilter,
+    hideCompletedOption: Boolean = false,
     onCompletionFilterChange: (CompletionFilter) -> Unit,
     isDefault: Boolean,
     onReset: () -> Unit,
@@ -2398,11 +2511,12 @@ private fun TaskFilterPopover(
             // 完成状态
             Text("状态", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                listOf(
-                    CompletionFilter.ALL to "全部",
-                    CompletionFilter.INCOMPLETE to "未完成",
-                    CompletionFilter.COMPLETED to "已完成",
-                ).forEach { (f, label) ->
+                val statusOptions = buildList {
+                    add(CompletionFilter.ALL to "全部")
+                    add(CompletionFilter.INCOMPLETE to "未完成")
+                    if (!hideCompletedOption) add(CompletionFilter.COMPLETED to "已完成")
+                }
+                statusOptions.forEach { (f, label) ->
                     QuickDatePill(
                         label = label,
                         selected = completionFilter == f,
@@ -2538,7 +2652,9 @@ private fun TaskRowMenuContent(
     // 2. 标记为已完成 / 重新打开
     DesktopMenuItem(if (actions.done) "重新打开" else "标记为已完成", Icons.Filled.Check) { onDismiss(); actions.onToggleDone() }
     // 3. 设为今日重点 / 取消今日重点
-    DesktopMenuItem(if (actions.isTodayFocus) "取消今日重点" else "设为今日重点") { onDismiss(); actions.onToggleFocus() }
+    if (actions.canToggleFocus) {
+        DesktopMenuItem(if (actions.isTodayFocus) "取消今日重点" else "设为今日重点") { onDismiss(); actions.onToggleFocus() }
+    }
     DesktopMenuDivider()
     // 4. 改期分组（紧凑横向快捷操作，避免长列表且无二级浮层误关风险）
     Text("改期", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp))
@@ -2803,7 +2919,7 @@ private fun TaskRow(
                     ) {
                         RowCheckCircle(dark, t, done, selectingMode, selected, onToggleSelect, actions.onToggleDone)
                         Spacer(Modifier.width(8.dp))
-                        Box(Modifier.weight(1f)) {
+                        Box(Modifier.weight(1f).widthIn(min = 110.dp)) {
                             DesktopTooltip(t.title) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     starPrefix()
@@ -2869,13 +2985,17 @@ private fun TaskRow(
                                         Icon(Icons.Filled.MoreVert, "更多操作", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
-                                DesktopContextMenu(
-                                    expanded = iconMenuOpen,
-                                    offset = DpOffset((-190).dp, 4.dp),
-                                    onDismissRequest = { iconMenuOpen = false },
-                                ) {
-                                    TaskRowMenuContent(dark = dark, actions = actions, onDismiss = { iconMenuOpen = false })
-                                }
+                                    DesktopContextMenu(
+                                        expanded = iconMenuOpen,
+                                        offset = DpOffset((-190).dp, 4.dp),
+                                        onDismissRequest = { iconMenuOpen = false },
+                                    ) {
+                                        Box(Modifier.heightIn(max = 430.dp).verticalScroll(rememberScrollState())) {
+                                            Column {
+                                                TaskRowMenuContent(dark = dark, actions = actions, onDismiss = { iconMenuOpen = false })
+                                            }
+                                        }
+                                    }
                             }
                         }
                     }
@@ -2889,7 +3009,7 @@ private fun TaskRow(
                     ) {
                         RowCheckCircle(dark, t, done, selectingMode, selected, onToggleSelect, actions.onToggleDone)
                         Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
+                        Column(Modifier.weight(1f).widthIn(min = 110.dp)) {
                             DesktopTooltip(t.title) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     starPrefix()
@@ -2984,7 +3104,11 @@ private fun TaskRow(
                                         offset = DpOffset((-190).dp, 4.dp),
                                         onDismissRequest = { iconMenuOpen = false },
                                     ) {
-                                        TaskRowMenuContent(dark = dark, actions = actions, onDismiss = { iconMenuOpen = false })
+                                        Box(Modifier.heightIn(max = 430.dp).verticalScroll(rememberScrollState())) {
+                                            Column {
+                                                TaskRowMenuContent(dark = dark, actions = actions, onDismiss = { iconMenuOpen = false })
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -3013,7 +3137,7 @@ private fun TaskRow(
 }
 
 @Composable
-private fun QuickDatePill(label: String, selected: Boolean, dark: Boolean, onClick: () -> Unit) {
+internal fun QuickDatePill(label: String, selected: Boolean, dark: Boolean, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     Box(

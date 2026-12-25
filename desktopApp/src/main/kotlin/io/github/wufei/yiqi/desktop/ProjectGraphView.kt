@@ -72,7 +72,9 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
@@ -871,7 +873,7 @@ fun ProjectGraphCanvas(
                 panY = fit.panY
             }
 
-            LaunchedEffect(focusedTaskId, items.isEmpty(), viewW, viewH) {
+            LaunchedEffect(focusedTaskId, items.isEmpty()) {
                 fitReadable()
             }
 
@@ -906,7 +908,7 @@ fun ProjectGraphCanvas(
                     },
             ) {
                 Canvas(Modifier.fillMaxSize()) {
-                    val step = (24.dp.toPx() * scale).coerceAtLeast(10f)
+                    val step = (24.dp.toPx() * scale).coerceAtLeast(18f)
                     val startX = ((panX % step) + step) % step
                     val startY = ((panY % step) + step) % step
                     var x = startX
@@ -1111,9 +1113,32 @@ fun ProjectGraphCanvas(
                                 }
                             },
                         ) { Text("聚焦选中", fontSize = 12.sp, maxLines = 1, softWrap = false) }
-                        TextButton(onClick = { scale = (scale - 0.12f).coerceIn(0.25f, 1.45f) }) { Text("−", fontSize = 14.sp) }
-                        TextButton(onClick = { scale = 1f }) { Text("${(scale * 100).roundToInt()}%", fontSize = 12.sp) }
-                        TextButton(onClick = { scale = (scale + 0.12f).coerceIn(0.25f, 1.45f) }) { Text("+", fontSize = 14.sp) }
+                        TextButton(onClick = {
+                            val nextScale = (scale - 0.12f).coerceIn(0.25f, 1.45f)
+                            val ratio = nextScale / scale
+                            val cx = viewW / 2f
+                            val cy = viewH / 2f
+                            panX = cx - (cx - panX) * ratio
+                            panY = cy - (cy - panY) * ratio
+                            scale = nextScale
+                        }) { Text("−", fontSize = 14.sp) }
+                        TextButton(onClick = {
+                            val ratio = 1f / scale
+                            val cx = viewW / 2f
+                            val cy = viewH / 2f
+                            panX = cx - (cx - panX) * ratio
+                            panY = cy - (cy - panY) * ratio
+                            scale = 1f
+                        }) { Text("${(scale * 100).roundToInt()}%", fontSize = 12.sp) }
+                        TextButton(onClick = {
+                            val nextScale = (scale + 0.12f).coerceIn(0.25f, 1.45f)
+                            val ratio = nextScale / scale
+                            val cx = viewW / 2f
+                            val cy = viewH / 2f
+                            panX = cx - (cx - panX) * ratio
+                            panY = cy - (cy - panY) * ratio
+                            scale = nextScale
+                        }) { Text("+", fontSize = 14.sp) }
                         TextButton(onClick = { fitEntireGraph() }) { Text("适应全图", fontSize = 12.sp) }
                         TextButton(onClick = onExpandAll) { Text("全部展开", fontSize = 12.sp) }
                         TextButton(onClick = onCollapseAll) { Text("全部折叠", fontSize = 12.sp) }
@@ -1454,6 +1479,11 @@ private fun GraphAddSubtaskCard(
     modifier: Modifier = Modifier,
 ) {
     val focus = remember { FocusRequester() }
+    val submitThrottle = remember { SubmitThrottle(260L) }
+    var tfv by remember(editing) { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
+    LaunchedEffect(text) {
+        if (tfv.text != text) tfv = TextFieldValue(text, TextRange(text.length))
+    }
     LaunchedEffect(editing) {
         if (editing) runCatching { focus.requestFocus() }
     }
@@ -1470,21 +1500,25 @@ private fun GraphAddSubtaskCard(
                 modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
             ) {
                 BasicTextField(
-                    value = text,
-                    onValueChange = onTextChange,
+                    value = tfv,
+                    onValueChange = {
+                        tfv = it
+                        onTextChange(it.text)
+                    },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     modifier = Modifier.weight(1f).focusRequester(focus).onPreviewKeyEvent { ev ->
-                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
-                            onSubmit(); true
-                        } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
+                        if (ev.type == KeyEventType.KeyDown && ev.shouldCommitOnEnter(tfv.composition)) {
+                            if (submitThrottle.tryAcquire(tfv.text, System.currentTimeMillis())) onSubmit()
+                            true
+                        } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape && !ev.imeComposing(tfv.composition)) {
                             onCancel(); true
                         } else false
                     },
                     decorationBox = { inner ->
                         Box(contentAlignment = Alignment.CenterStart) {
-                            if (text.isEmpty()) Text("子任务名称，回车确认", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                            if (tfv.text.isEmpty()) Text("子任务名称，回车确认", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                             inner()
                         }
                     },
@@ -1630,7 +1664,7 @@ fun ProjectHierarchyGraphCanvas(
                     },
             ) {
                 Canvas(Modifier.fillMaxSize()) {
-                    val step = (24.dp.toPx() * scale).coerceAtLeast(10f)
+                    val step = (24.dp.toPx() * scale).coerceAtLeast(18f)
                     val startX = ((panX % step) + step) % step
                     val startY = ((panY % step) + step) % step
                     var x = startX
@@ -1654,6 +1688,7 @@ fun ProjectHierarchyGraphCanvas(
                             translationY = panY
                         },
                 ) {
+                    val reusableEdgePath = remember { Path() }
                     Canvas(Modifier.fillMaxSize()) {
                         layout.edges.forEach { edge ->
                             if (!isEdgeVisibleInViewport(edge, viewW, viewH, panX, panY, scale, density.density)) return@forEach
@@ -1673,17 +1708,16 @@ fun ProjectHierarchyGraphCanvas(
                                     },
                                 )
                             }
-                            val path = Path().apply {
-                                moveTo(edge.x1.dp.toPx(), edge.y1.dp.toPx())
-                                cubicTo(
-                                    edge.cx1.dp.toPx(), edge.cy1.dp.toPx(),
-                                    edge.cx2.dp.toPx(), edge.cy2.dp.toPx(),
-                                    edge.x2.dp.toPx(), edge.y2.dp.toPx(),
-                                )
-                            }
+                            reusableEdgePath.reset()
+                            reusableEdgePath.moveTo(edge.x1.dp.toPx(), edge.y1.dp.toPx())
+                            reusableEdgePath.cubicTo(
+                                edge.cx1.dp.toPx(), edge.cy1.dp.toPx(),
+                                edge.cx2.dp.toPx(), edge.cy2.dp.toPx(),
+                                edge.x2.dp.toPx(), edge.y2.dp.toPx(),
+                            )
                             val dashed = edge.toId.startsWith("add-")
                             drawPath(
-                                path = path,
+                                path = reusableEdgePath,
                                 color = strokeColor,
                                 style = Stroke(
                                     width = (if (highlighted) 2.8f else 2f).dp.toPx(),
@@ -1696,6 +1730,7 @@ fun ProjectHierarchyGraphCanvas(
 
                     layout.nodes.forEach { node ->
                         if (!isRectVisibleInViewport(node.x, node.y, node.width, node.height, viewW, viewH, panX, panY, scale, density.density)) return@forEach
+                        androidx.compose.runtime.key(node.id) {
                         val offsetModifier = Modifier
                             .offset { IntOffset(node.x.dp.roundToPx(), node.y.dp.roundToPx()) }
                             .size(node.width.dp, node.height.dp)
@@ -1808,6 +1843,7 @@ fun ProjectHierarchyGraphCanvas(
                             }
                             else -> Unit
                         }
+                        }
                     }
                 }
 
@@ -1857,9 +1893,32 @@ fun ProjectHierarchyGraphCanvas(
                                 onFocusTask(focusTargetId)
                             },
                         ) { Text("聚焦选中", fontSize = 12.sp, maxLines = 1, softWrap = false) }
-                        TextButton(onClick = { scale = (scale - 0.12f).coerceIn(0.25f, 1.45f) }) { Text("−", fontSize = 14.sp) }
-                        TextButton(onClick = { scale = 1f }) { Text("${(scale * 100).roundToInt()}%", fontSize = 12.sp) }
-                        TextButton(onClick = { scale = (scale + 0.12f).coerceIn(0.25f, 1.45f) }) { Text("+", fontSize = 14.sp) }
+                        TextButton(onClick = {
+                            val nextScale = (scale - 0.12f).coerceIn(0.25f, 1.45f)
+                            val ratio = nextScale / scale
+                            val cx = viewW / 2f
+                            val cy = viewH / 2f
+                            panX = cx - (cx - panX) * ratio
+                            panY = cy - (cy - panY) * ratio
+                            scale = nextScale
+                        }) { Text("−", fontSize = 14.sp) }
+                        TextButton(onClick = {
+                            val ratio = 1f / scale
+                            val cx = viewW / 2f
+                            val cy = viewH / 2f
+                            panX = cx - (cx - panX) * ratio
+                            panY = cy - (cy - panY) * ratio
+                            scale = 1f
+                        }) { Text("${(scale * 100).roundToInt()}%", fontSize = 12.sp) }
+                        TextButton(onClick = {
+                            val nextScale = (scale + 0.12f).coerceIn(0.25f, 1.45f)
+                            val ratio = nextScale / scale
+                            val cx = viewW / 2f
+                            val cy = viewH / 2f
+                            panX = cx - (cx - panX) * ratio
+                            panY = cy - (cy - panY) * ratio
+                            scale = nextScale
+                        }) { Text("+", fontSize = 14.sp) }
                         TextButton(onClick = { fitEntireGraph() }) { Text("适应全图", fontSize = 12.sp) }
                         TextButton(onClick = onExpandAll) { Text("全部展开", fontSize = 12.sp) }
                         TextButton(onClick = onCollapseAll) { Text("全部折叠", fontSize = 12.sp) }
@@ -1884,6 +1943,7 @@ private fun HierarchyProjectCard(
 ) {
     val p = project.summary.project
     val tint = Pal.paint(Color(p.color.toInt()), dark)
+    val textTint = Pal.projectTextTint(Color(p.color.toInt()), dark)
     val interaction = remember(p._id) { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     var menuOpen by remember { mutableStateOf(false) }
@@ -1934,7 +1994,7 @@ private fun HierarchyProjectCard(
                                 Modifier.size(20.dp).clip(CircleShape).background(tint.copy(alpha = if (dark) 0.25f else 0.14f)).clickable { onToggleExpand() },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text(if (expanded) "－" else "＋", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = tint)
+                                Text(if (expanded) "－" else "＋", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = textTint)
                             }
                         }
                     }
@@ -1975,6 +2035,7 @@ private fun HierarchyTaskCard(
     val done = task.done != 0L
     val accent = Pal.priorityRing(task.priority, dark)
     val tint = accentColorLong?.let { Pal.paint(Color(it.toInt()), dark) } ?: accent
+    val taskTextTint = accentColorLong?.let { Pal.projectTextTint(Color(it.toInt()), dark) } ?: accent
     val interaction = remember(task._id) { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     var menuOpen by remember { mutableStateOf(false) }
@@ -2026,7 +2087,7 @@ private fun HierarchyTaskCard(
                         )
                         Spacer(Modifier.width(4.dp))
                         Box(Modifier.size(19.dp).clip(CircleShape).background(tint.copy(alpha = if (dark) 0.25f else 0.14f)).clickable { onToggleExpand() }, contentAlignment = Alignment.Center) {
-                            Text(if (expanded) "－" else "＋", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = tint)
+                            Text(if (expanded) "－" else "＋", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = taskTextTint)
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {

@@ -11,10 +11,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -156,7 +159,7 @@ fun DissolveOverlayHost(
 ) {
     val scope = rememberCoroutineScope()
     val controller = remember(scope) { DissolveController(scope) }
-    var hostOffsetInRoot = remember { Offset.Zero }
+    var hostOffsetInRoot by remember { mutableStateOf(Offset.Zero) }
 
     DisposableEffect(controller) {
         onDispose { controller.clearAll() }
@@ -185,6 +188,7 @@ fun DissolveOverlayHost(
 }
 
 fun Modifier.dissolveTarget(key: Any): Modifier = composed {
+    if (!Pal.dynamicMotion) return@composed this
     val controller = LocalDissolveController.current ?: return@composed this
     val layer = rememberGraphicsLayer()
     val target = remember(key, layer) { DissolveTarget(layer) }

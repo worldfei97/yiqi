@@ -49,6 +49,7 @@ import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -1027,6 +1028,7 @@ fun ProjectTemplatePickerDialog(
     var copyReminders by remember { mutableStateOf(true) }
     var showDatePick by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf("") }
+    var pendingDeleteTemplate by remember { mutableStateOf<ProjectTemplateChoice?>(null) }
 
     Dialog(
         onDismissRequest = onClose,
@@ -1071,13 +1073,7 @@ fun ProjectTemplatePickerDialog(
                                     selected = selected.key == choice.key,
                                     dark = dark,
                                     onClick = { selectedKey = choice.key },
-                                    onDelete = {
-                                        choice.userTemplateId?.let { id ->
-                                            ProjectTemplates.deleteUserTemplate(db, id, System.currentTimeMillis())
-                                            DesktopApp.bump()
-                                            feedback = "已删除模板「${choice.title}」"
-                                        }
-                                    },
+                                    onDelete = { pendingDeleteTemplate = choice },
                                 )
                             }
                         }
@@ -1131,15 +1127,16 @@ fun ProjectTemplatePickerDialog(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         ) {
+                            val iconTint = Pal.projectTextTint(color, dark)
                             listIcons.indices.forEach { idx ->
                                 val sel = icon == idx.toLong()
                                 Box(
                                     Modifier.size(28.dp).clip(RoundedCornerShape(8.dp))
-                                        .background(if (sel) color.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceContainerLow)
-                                        .border(1.dp, if (sel) color else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+                                        .background(if (sel) Pal.paint(color, dark).copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceContainerLow)
+                                        .border(1.dp, if (sel) iconTint else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
                                         .clickable { icon = idx.toLong() },
                                     contentAlignment = Alignment.Center,
-                                ) { Icon(listIcons[idx], null, Modifier.size(15.dp), tint = if (sel) color else MaterialTheme.colorScheme.onSurfaceVariant) }
+                                ) { Icon(listIcons[idx], null, Modifier.size(15.dp), tint = if (sel) iconTint else MaterialTheme.colorScheme.onSurfaceVariant) }
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1192,6 +1189,28 @@ fun ProjectTemplatePickerDialog(
                 }
             }
         }
+    }
+
+    pendingDeleteTemplate?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteTemplate = null },
+            title = { Text("删除我的模板") },
+            text = { Text("确定要删除模板「${target.title}」吗？删除后无法恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDeleteTemplate = null
+                    target.userTemplateId?.let { id ->
+                        ProjectTemplates.deleteUserTemplate(db, id, System.currentTimeMillis())
+                        if (selectedKey == target.key) {
+                            selectedKey = builtIns.first().key
+                        }
+                        DesktopApp.bump()
+                        feedback = "已删除模板「${target.title}」"
+                    }
+                }) { Text("删除", color = Pal.dangerColor(dark)) }
+            },
+            dismissButton = { TextButton(onClick = { pendingDeleteTemplate = null }) { Text("取消") } },
+        )
     }
     if (showDatePick) {
         val state = rememberDatePickerState()
@@ -1338,17 +1357,27 @@ fun LinkNoteToProjectDialog(
     val db = DesktopApp.db
     val version = DesktopApp.dataVersion.value
     var query by remember { mutableStateOf("") }
+    var allUnlinked by remember { mutableStateOf<List<Notes>>(emptyList()) }
+    var loadedUnlinked by remember { mutableStateOf(false) }
     val linkedIds = remember(version, projectId) {
         ProjectActions.selectLinkedNotesForProject(db, projectId).mapTo(HashSet()) { it._id }
     }
-    val candidates = remember(version, projectId, linkedIds, query) {
+    LaunchedEffect(version, projectId, linkedIds) {
+        val rows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            db.yiqi.notesQueries.selectAllNotes().executeAsList()
+                .filter { it.deleted == 0L && it._id !in linkedIds }
+                .sortedByDescending { it.updated }
+        }
+        allUnlinked = rows
+        loadedUnlinked = true
+    }
+    var selectedIds by remember { mutableStateOf(setOf<Long>()) }
+    val candidates = remember(allUnlinked, query) {
         val q = query.trim()
-        db.yiqi.notesQueries.selectAllNotes().executeAsList()
-            .filter { it.deleted == 0L && it._id !in linkedIds }
-            .filter { n ->
-                q.isEmpty() || n.title.contains(q, ignoreCase = true) || n.body.contains(q, ignoreCase = true)
-            }
-            .sortedByDescending { it.updated }
+        if (q.isEmpty()) allUnlinked
+        else allUnlinked.filter { n ->
+            n.title.contains(q, ignoreCase = true) || n.body.contains(q, ignoreCase = true)
+        }
     }
     Dialog(
         onDismissRequest = onClose,
@@ -1376,36 +1405,62 @@ fun LinkNoteToProjectDialog(
                     placeholder = { Text("搜索未关联的记事") },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (candidates.isEmpty()) {
+                if (!loadedUnlinked) {
+                    Text("正在加载记事…", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(vertical = 12.dp))
+                } else if (candidates.isEmpty()) {
                     Text("没有可关联的记事", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(vertical = 12.dp))
                 } else {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        candidates.forEach { note ->
-                            Surface(
-                                shape = RoundedCornerShape(DesignTokens.card),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-                                modifier = Modifier.fillMaxWidth().clickable {
-                                    val linked = ProjectActions.linkNoteToProject(db, projectId, note._id, System.currentTimeMillis())
-                                    if (linked != null) {
-                                        DesktopApp.bump()
-                                        onLinked(note)
-                                        onClose()
+                    val listScroll = rememberScrollState()
+                    Box(Modifier.fillMaxWidth().heightIn(max = 340.dp)) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().verticalScroll(listScroll).padding(end = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            candidates.forEach { note ->
+                                val checked = note._id in selectedIds
+                                Surface(
+                                    shape = RoundedCornerShape(DesignTokens.card),
+                                    color = if (checked) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surfaceContainerLow,
+                                    border = BorderStroke(1.dp, if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        selectedIds = if (checked) selectedIds - note._id else selectedIds + note._id
+                                    },
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
+                                        Checkbox(
+                                            checked = checked,
+                                            onCheckedChange = { on -> selectedIds = if (on) selectedIds + note._id else selectedIds - note._id },
+                                        )
+                                        Column(Modifier.weight(1f)) {
+                                            Text(note.title.ifBlank { "无标题记事" }, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text("更新于 ${dateHead(note.updated)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1)
+                                        }
                                     }
-                                },
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(note.title.ifBlank { "无标题记事" }, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("更新于 ${dateHead(note.updated)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1)
-                                    }
-                                    Text("关联", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
                                 }
                             }
                         }
+                        DesktopVerticalScrollbar(listScroll)
+                    }
+                    Row(horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        TextButton(onClick = onClose) { Text("取消") }
+                        Spacer(Modifier.width(6.dp))
+                        Button(
+                            enabled = selectedIds.isNotEmpty(),
+                            onClick = {
+                                val now = System.currentTimeMillis()
+                                var lastLinked: Notes? = null
+                                candidates.filter { it._id in selectedIds }.forEach { note ->
+                                    if (ProjectActions.linkNoteToProject(db, projectId, note._id, now) != null) {
+                                        lastLinked = note
+                                    }
+                                }
+                                if (lastLinked != null) {
+                                    DesktopApp.bump()
+                                    onLinked(lastLinked!!)
+                                }
+                                onClose()
+                            },
+                        ) { Text(if (selectedIds.isNotEmpty()) "关联 (${selectedIds.size})" else "关联") }
                     }
                 }
             }

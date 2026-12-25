@@ -19,6 +19,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.dp
 
+import java.util.concurrent.ConcurrentHashMap
+
 /**
  * 桌面端语义色表：与 Android v1.0 共用「奶油暖白 + 四域糖果分色」视觉基因。
  *
@@ -160,19 +162,41 @@ object Pal {
 
     fun priorityRing(p: Long, dark: Boolean): Color = priorityColor(p, dark)
 
+    /** 统一的深色模式判定：基于背景相对亮度，消除各页面混用 red/luminance 的不一致。 */
+    fun isDark(colors: ColorScheme): Boolean =
+        WcagContrast.relativeLuminance(colors.background) < 0.18
+
+    private val prioritySoftBgCache = ConcurrentHashMap<Long, Color>()
+    private val safeAccentTextCache = ConcurrentHashMap<String, Color>()
+    private val projectTextTintCache = ConcurrentHashMap<String, Color>()
+    private val paintCache = ConcurrentHashMap<Long, Color>()
+    private val colorSchemeCache = ConcurrentHashMap<String, ColorScheme>()
+
+    fun clearColorCaches() {
+        prioritySoftBgCache.clear()
+        safeAccentTextCache.clear()
+        projectTextTintCache.clear()
+        paintCache.clear()
+        colorSchemeCache.clear()
+        Candy.clearCaches()
+    }
+
     /** 优先级柔和底色：在保持 4.6:1 文字对比度前提下向卡片底色混入少量语义色。 */
     fun prioritySoftBg(p: Long, dark: Boolean): Color {
-        val fg = priorityColor(p, dark)
-        val surface = cardColor(dark)
-        if (WcagContrast.contrastRatio(fg, surface) < 4.62) return surface
-        var low = 0f
-        var high = 0.18f
-        repeat(18) {
-            val mid = (low + high) / 2f
-            val candidate = blend(fg, surface, mid)
-            if (WcagContrast.contrastRatio(fg, candidate) >= 4.62) low = mid else high = mid
+        val key = (p shl 1) or (if (dark) 1L else 0L)
+        return prioritySoftBgCache.getOrPut(key) {
+            val fg = priorityColor(p, dark)
+            val surface = cardColor(dark)
+            if (WcagContrast.contrastRatio(fg, surface) < 4.62) return@getOrPut surface
+            var low = 0f
+            var high = 0.18f
+            repeat(18) {
+                val mid = (low + high) / 2f
+                val candidate = blend(fg, surface, mid)
+                if (WcagContrast.contrastRatio(fg, candidate) >= 4.62) low = mid else high = mid
+            }
+            blend(fg, surface, low)
         }
-        return blend(fg, surface, low)
     }
 
     /**
@@ -181,9 +205,11 @@ object Pal {
      */
     fun safeAccentText(dark: Boolean, surface: Color = if (dark) cardDark else sidebar): Color {
         val seed = accent
-        if (WcagContrast.contrastRatio(seed, surface) >= 4.6) return seed
-        // 预留量化余量，确保 Color 8-bit 打包后仍 >= 4.6:1
-        return WcagContrast.ensureContrast(seed, surface, 4.7, preferDarken = !dark)
+        val key = "$dark:${seed.value}:${surface.value}"
+        return safeAccentTextCache.getOrPut(key) {
+            if (WcagContrast.contrastRatio(seed, surface) >= 4.6) seed
+            else WcagContrast.ensureContrast(seed, surface, 4.7, preferDarken = !dark)
+        }
     }
 
     /** 自动选择白色或深墨色前景，保证与 [bg] 的 WCAG 对比度 >= 4.5:1（针对调色板）。 */
@@ -196,97 +222,117 @@ object Pal {
      * 项目标签文字色：基于项目色深色提亮/浅色压暗，保证在卡片与（可选的）柔彩底上均 >= 4.6:1。
      */
     fun projectTextTint(color: Color, dark: Boolean, softBg: Color? = null): Color {
-        val base = paint(color, dark)
-        val surfaces = buildList {
-            add(cardColor(dark))
-            add(canvasColor(dark))
-            add(sidebarColor(dark))
-            if (softBg != null) add(softBg)
+        val key = "$dark:${color.value}:${softBg?.value}"
+        return projectTextTintCache.getOrPut(key) {
+            val base = paint(color, dark)
+            val surfaces = buildList {
+                add(cardColor(dark))
+                add(canvasColor(dark))
+                add(sidebarColor(dark))
+                if (softBg != null) add(softBg)
+            }
+            val hardest = surfaces.minByOrNull { WcagContrast.contrastRatio(base, it) } ?: return@getOrPut base
+            if (WcagContrast.contrastRatio(base, hardest) >= 4.6) base
+            else WcagContrast.ensureContrast(base, hardest, 4.6, preferDarken = !dark)
         }
-        val hardest = surfaces.minByOrNull { WcagContrast.contrastRatio(base, it) } ?: return base
-        if (WcagContrast.contrastRatio(base, hardest) >= 4.6) return base
-        return WcagContrast.ensureContrast(base, hardest, 4.6, preferDarken = !dark)
     }
 
-    fun colorScheme(dark: Boolean): ColorScheme = if (dark) {
-        val bg = canvasDark
-        val surf = cardDark
-        val seed = accent
-        val primary = if (WcagContrast.contrastRatio(seed, surf) >= 4.6) seed
-        else WcagContrast.ensureContrast(seed, surf, 4.7, preferDarken = false)
-        val onPrimary = WcagContrast.bestOnColor(primary)
-        val container = blend(primary, surf, 0.24f)
-        val onContainer = run {
-            val base = blend(primary, Color.White, 0.84f)
-            if (WcagContrast.contrastRatio(base, container) >= 4.8) base
-            else WcagContrast.ensureContrast(base, container, 4.9, preferDarken = false)
+    fun colorScheme(dark: Boolean): ColorScheme = colorScheme(dark, accent)
+
+    fun colorScheme(dark: Boolean, seedColor: Color): ColorScheme {
+        val key = "$dark:${seedColor.value}"
+        return colorSchemeCache.getOrPut(key) {
+            if (dark) {
+                val bg = canvasDark
+                val surf = cardDark
+                val primary = if (WcagContrast.contrastRatio(seedColor, surf) >= 4.6) seedColor
+                else WcagContrast.ensureContrast(seedColor, surf, 4.7, preferDarken = false)
+                val onPrimary = WcagContrast.bestOnColor(primary)
+                val container = blend(primary, surf, 0.24f)
+                val onContainer = run {
+                    val base = blend(primary, Color.White, 0.84f)
+                    if (WcagContrast.contrastRatio(base, container) >= 4.8) base
+                    else WcagContrast.ensureContrast(base, container, 4.9, preferDarken = false)
+                }
+                val errContainer = Color(0xFF4A1D1B)
+                val onErrContainer = WcagContrast.ensureContrast(Color(0xFFFFB4AB), errContainer, 4.8, preferDarken = false)
+                val onErr = WcagContrast.bestOnColor(dangerDark)
+                darkColorScheme(
+                    primary = primary,
+                    onPrimary = onPrimary,
+                    primaryContainer = container,
+                    onPrimaryContainer = onContainer,
+                    secondary = primary,
+                    onSecondary = onPrimary,
+                    secondaryContainer = container,
+                    onSecondaryContainer = onContainer,
+                    background = bg,
+                    onBackground = textPrimaryDark,
+                    surface = surf,
+                    onSurface = textPrimaryDark,
+                    surfaceVariant = Color(0xFF241F19),
+                    onSurfaceVariant = textSecondaryDark,
+                    surfaceContainer = Color(0xFF201C17),
+                    surfaceContainerLow = Color(0xFF191511),
+                    surfaceContainerHigh = Color(0xFF26211B),
+                    surfaceContainerHighest = Color(0xFF2E2820),
+                    outline = outlineDark,
+                    outlineVariant = lineDark,
+                    error = dangerDark,
+                    onError = onErr,
+                    errorContainer = errContainer,
+                    onErrorContainer = onErrContainer,
+                )
+            } else {
+                val bg = canvas
+                val surf = card
+                val ink = textPrimaryLight
+                var primary = if (WcagContrast.contrastRatio(seedColor, sidebar) >= 4.6) seedColor
+                else WcagContrast.ensureContrast(seedColor, sidebar, 4.7, preferDarken = true)
+                // 优先压暗到白字 onPrimary = White 也满足 >= 4.6，同时保留各档色相
+                if (WcagContrast.contrastRatio(Color.White, primary) < 4.6) {
+                    primary = WcagContrast.ensureContrast(primary, Color.White, 4.7, preferDarken = true)
+                }
+                if (WcagContrast.contrastRatio(primary, sidebar) < 4.6) {
+                    primary = WcagContrast.ensureContrast(primary, sidebar, 4.7, preferDarken = true)
+                }
+                val onPrimary = Color.White
+                val container = blend(primary, surf, 0.14f)
+                val onContainer = run {
+                    val base = primary
+                    if (WcagContrast.contrastRatio(base, container) >= 4.8) base
+                    else WcagContrast.ensureContrast(base, container, 4.9, preferDarken = true)
+                }
+                val errContainer = Color(0xFFFDECEB)
+                val onErrContainer = WcagContrast.ensureContrast(danger, errContainer, 4.8, preferDarken = true)
+                lightColorScheme(
+                    primary = primary,
+                    onPrimary = onPrimary,
+                    primaryContainer = container,
+                    onPrimaryContainer = onContainer,
+                    secondary = primary,
+                    onSecondary = onPrimary,
+                    secondaryContainer = container,
+                    onSecondaryContainer = onContainer,
+                    background = bg,
+                    onBackground = ink,
+                    surface = surf,
+                    onSurface = ink,
+                    surfaceVariant = Color(0xFFF2EEE6),
+                    onSurfaceVariant = textSecondaryLight,
+                    surfaceContainer = Color(0xFFF4F1EA),
+                    surfaceContainerLow = Color(0xFFFFFDF8),
+                    surfaceContainerHigh = Color(0xFFEFEBE3),
+                    surfaceContainerHighest = Color(0xFFE8E3D9),
+                    outline = outlineLight,
+                    outlineVariant = line,
+                    error = danger,
+                    onError = Color.White,
+                    errorContainer = errContainer,
+                    onErrorContainer = onErrContainer,
+                )
+            }
         }
-        darkColorScheme(
-            primary = primary,
-            onPrimary = onPrimary,
-            primaryContainer = container,
-            onPrimaryContainer = onContainer,
-            secondary = primary,
-            onSecondary = onPrimary,
-            secondaryContainer = container,
-            onSecondaryContainer = onContainer,
-            background = bg,
-            onBackground = textPrimaryDark,
-            surface = surf,
-            onSurface = textPrimaryDark,
-            surfaceVariant = Color(0xFF241F19),
-            onSurfaceVariant = textSecondaryDark,
-            surfaceContainer = Color(0xFF201C17),
-            surfaceContainerLow = Color(0xFF191511),
-            surfaceContainerHigh = Color(0xFF26211B),
-            surfaceContainerHighest = Color(0xFF2E2820),
-            outline = outlineDark,
-            outlineVariant = lineDark,
-            error = dangerDark,
-        )
-    } else {
-        val bg = canvas
-        val surf = card
-        val ink = textPrimaryLight
-        var primary = if (WcagContrast.contrastRatio(accent, sidebar) >= 4.6) accent
-        else WcagContrast.ensureContrast(accent, sidebar, 4.7, preferDarken = true)
-        // 优先压暗到白字 onPrimary = White 也满足 >= 4.6，同时保留各档色相
-        if (WcagContrast.contrastRatio(Color.White, primary) < 4.6) {
-            primary = WcagContrast.ensureContrast(primary, Color.White, 4.7, preferDarken = true)
-        }
-        if (WcagContrast.contrastRatio(primary, sidebar) < 4.6) {
-            primary = WcagContrast.ensureContrast(primary, sidebar, 4.7, preferDarken = true)
-        }
-        val onPrimary = Color.White
-        val container = blend(primary, surf, 0.14f)
-        val onContainer = run {
-            val base = primary
-            if (WcagContrast.contrastRatio(base, container) >= 4.8) base
-            else WcagContrast.ensureContrast(base, container, 4.9, preferDarken = true)
-        }
-        lightColorScheme(
-            primary = primary,
-            onPrimary = onPrimary,
-            primaryContainer = container,
-            onPrimaryContainer = onContainer,
-            secondary = primary,
-            onSecondary = onPrimary,
-            secondaryContainer = container,
-            onSecondaryContainer = onContainer,
-            background = bg,
-            onBackground = ink,
-            surface = surf,
-            onSurface = ink,
-            surfaceVariant = Color(0xFFF2EEE6),
-            onSurfaceVariant = textSecondaryLight,
-            surfaceContainer = Color(0xFFF4F1EA),
-            surfaceContainerLow = Color(0xFFFFFDF8),
-            surfaceContainerHigh = Color(0xFFEFEBE3),
-            surfaceContainerHighest = Color(0xFFE8E3D9),
-            outline = outlineLight,
-            outlineVariant = line,
-            error = danger,
-        )
     }
 
     private fun blend(fg: Color, bg: Color, alpha: Float): Color = Color(
@@ -304,9 +350,12 @@ object Pal {
     /** 深色模式按 WCAG 相对亮度/对比度提亮项目色，替代简化 sRGB 线性估算。 */
     fun paint(color: Color, dark: Boolean): Color {
         if (!dark) return color
-        val lum = WcagContrast.relativeLuminance(color)
-        if (lum >= 0.18 && WcagContrast.contrastRatio(color, cardDark) >= 4.5) return color
-        return WcagContrast.ensureContrast(color, cardDark, 4.5, preferDarken = false)
+        val key = color.value.toLong()
+        return paintCache.getOrPut(key) {
+            val lum = WcagContrast.relativeLuminance(color)
+            if (lum >= 0.18 && WcagContrast.contrastRatio(color, cardDark) >= 4.5) color
+            else WcagContrast.ensureContrast(color, cardDark, 4.5, preferDarken = false)
+        }
     }
 }
 
@@ -348,49 +397,63 @@ object Candy {
         } else base
     }
 
+    private val inkCache = ConcurrentHashMap<Int, Color>()
+    private val iconTintCache = ConcurrentHashMap<Int, Color>()
+
+    fun clearCaches() {
+        inkCache.clear()
+        iconTintCache.clear()
+    }
+
     /** 糖果浅底/卡片/画布/侧栏上的文字色，保证 WCAG 2.1 >= 4.5:1。 */
     fun ink(kind: DomainKind, dark: Boolean): Color {
-        val base = if (dark) {
-            Color(
-                red = main(kind).red * 0.55f + Color.White.red * 0.45f,
-                green = main(kind).green * 0.55f + Color.White.green * 0.45f,
-                blue = main(kind).blue * 0.55f + Color.White.blue * 0.45f,
-                alpha = 1f,
+        val key = (kind.ordinal shl 1) or (if (dark) 1 else 0)
+        return inkCache.getOrPut(key) {
+            val base = if (dark) {
+                Color(
+                    red = main(kind).red * 0.55f + Color.White.red * 0.45f,
+                    green = main(kind).green * 0.55f + Color.White.green * 0.45f,
+                    blue = main(kind).blue * 0.55f + Color.White.blue * 0.45f,
+                    alpha = 1f,
+                )
+            } else when (kind) {
+                DomainKind.IDEA -> Color(0xFF92500A)
+                DomainKind.TASK -> Color(0xFF075985)
+                DomainKind.HABIT -> Color(0xFF065F46)
+                DomainKind.NOTE -> Color(0xFF9F1239)
+            }
+            val surfaces = listOf(
+                soft(kind, dark),
+                Pal.cardColor(dark),
+                Pal.canvasColor(dark),
+                Pal.sidebarColor(dark),
             )
-        } else when (kind) {
-            DomainKind.IDEA -> Color(0xFF92500A)
-            DomainKind.TASK -> Color(0xFF075985)
-            DomainKind.HABIT -> Color(0xFF065F46)
-            DomainKind.NOTE -> Color(0xFF9F1239)
+            val hardest = surfaces.minByOrNull { WcagContrast.contrastRatio(base, it) } ?: return@getOrPut base
+            if (WcagContrast.contrastRatio(base, hardest) >= 4.6) base
+            else WcagContrast.ensureContrast(base, hardest, 4.6, preferDarken = !dark)
         }
-        val surfaces = listOf(
-            soft(kind, dark),
-            Pal.cardColor(dark),
-            Pal.canvasColor(dark),
-            Pal.sidebarColor(dark),
-        )
-        val hardest = surfaces.minByOrNull { WcagContrast.contrastRatio(base, it) } ?: return base
-        if (WcagContrast.contrastRatio(base, hardest) >= 4.6) return base
-        return WcagContrast.ensureContrast(base, hardest, 4.6, preferDarken = !dark)
     }
 
     /** 大号图标 / 主圆点用色，对卡片/画布/侧栏 >= 3.15:1（关键非文本控件标准 3:1）。 */
     fun iconTint(kind: DomainKind, dark: Boolean): Color {
-        val base = if (dark) when (kind) {
-            DomainKind.IDEA -> Color(0xFFFBBF24)
-            DomainKind.TASK -> Color(0xFF38BDF8)
-            DomainKind.HABIT -> Color(0xFF34D399)
-            DomainKind.NOTE -> Color(0xFFFB7185)
-        } else when (kind) {
-            DomainKind.IDEA -> Color(0xFFD97706)
-            DomainKind.TASK -> Color(0xFF0284C7)
-            DomainKind.HABIT -> Color(0xFF059669)
-            DomainKind.NOTE -> Color(0xFFE11D48)
+        val key = (kind.ordinal shl 1) or (if (dark) 1 else 0)
+        return iconTintCache.getOrPut(key) {
+            val base = if (dark) when (kind) {
+                DomainKind.IDEA -> Color(0xFFFBBF24)
+                DomainKind.TASK -> Color(0xFF38BDF8)
+                DomainKind.HABIT -> Color(0xFF34D399)
+                DomainKind.NOTE -> Color(0xFFFB7185)
+            } else when (kind) {
+                DomainKind.IDEA -> Color(0xFFD97706)
+                DomainKind.TASK -> Color(0xFF0284C7)
+                DomainKind.HABIT -> Color(0xFF059669)
+                DomainKind.NOTE -> Color(0xFFE11D48)
+            }
+            val surfaces = listOf(Pal.cardColor(dark), Pal.canvasColor(dark), Pal.sidebarColor(dark))
+            val hardest = surfaces.minByOrNull { WcagContrast.contrastRatio(base, it) } ?: return@getOrPut base
+            if (WcagContrast.contrastRatio(base, hardest) >= 3.2) base
+            else WcagContrast.ensureContrast(base, hardest, 3.2, preferDarken = !dark)
         }
-        val surfaces = listOf(Pal.cardColor(dark), Pal.canvasColor(dark), Pal.sidebarColor(dark))
-        val hardest = surfaces.minByOrNull { WcagContrast.contrastRatio(base, it) } ?: return base
-        if (WcagContrast.contrastRatio(base, hardest) >= 3.2) return base
-        return WcagContrast.ensureContrast(base, hardest, 3.2, preferDarken = !dark)
     }
 
     /** 计数徽章底色：浅色用深糖果色、深色用提亮后的图标色。 */

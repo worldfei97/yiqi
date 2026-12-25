@@ -113,10 +113,12 @@ fun SyncSettingsSection(
     var notice by formState.noticeState
     var showDevices by formState.showDevicesState
     var autoSync by formState.autoSyncState
+    var confirmLogout by remember { mutableStateOf(false) }
+    val dark = Pal.isDark(MaterialTheme.colorScheme)
     val divColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
 
-    // 设备管理弹窗打开期间上报全局模态状态，屏蔽 Ctrl+K/Ctrl+1..4 等全局快捷键
-    LaunchedEffect(showDevices) { onModalStateChange(showDevices) }
+    // 设备管理弹窗 / 退出确认打开期间上报全局模态状态，屏蔽 Ctrl+K/Ctrl+1..4 等全局快捷键
+    LaunchedEffect(showDevices, confirmLogout) { onModalStateChange(showDevices || confirmLogout) }
     DisposableEffect(Unit) { onDispose { onModalStateChange(false) } }
 
     fun refreshSession() {
@@ -205,7 +207,7 @@ fun SyncSettingsSection(
                     )
                 }
                 if (serverUrlError != null) {
-                    Text(serverUrlError, fontSize = 12.sp, color = Pal.danger, modifier = Modifier.padding(start = 4.dp))
+                    Text(serverUrlError, fontSize = 12.sp, color = Pal.dangerColor(dark), modifier = Modifier.padding(start = 4.dp))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
@@ -288,12 +290,7 @@ fun SyncSettingsSection(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                     Button(enabled = !busy, onClick = { syncNow() }) { Text(if (busy) "同步中…" else "立即同步") }
                     OutlinedButton(enabled = !busy, onClick = { showDevices = true }) { Text("设备管理") }
-                    TextButton(enabled = !busy, onClick = {
-                        DesktopApp.syncEngine.logout()
-                        refreshSession()
-                        DesktopApp.bump()
-                        notice = "已退出登录，本地数据仍完整保留"
-                    }) { Text("退出登录", color = Pal.danger) }
+                    TextButton(enabled = !busy, onClick = { confirmLogout = true }) { Text("退出登录", color = Pal.dangerColor(dark)) }
                 }
             }
         }
@@ -301,14 +298,35 @@ fun SyncSettingsSection(
             Text(
                 notice,
                 fontSize = 12.sp,
-                color = if (notice.contains("失败")) Pal.danger else MaterialTheme.colorScheme.primary,
+                color = if (notice.contains("失败")) Pal.dangerColor(dark) else MaterialTheme.colorScheme.primary,
                 modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
             )
         }
     }
 
+    if (confirmLogout) {
+        AlertDialog(
+            onDismissRequest = { confirmLogout = false },
+            title = { Text("退出登录") },
+            text = { Text("退出后将停止自动同步并清除同步游标，但本机所有想法、待办、习惯、记事与附件都会完整保留。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmLogout = false
+                    DesktopApp.syncEngine.logout()
+                    DesktopApp.autoSyncError.value = null
+                    refreshSession()
+                    DesktopApp.syncUiTick.value = DesktopApp.syncUiTick.value + 1L
+                    DesktopApp.bump()
+                    notice = "已退出登录，本地数据仍完整保留"
+                }) { Text("退出登录", color = Pal.dangerColor(dark)) }
+            },
+            dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text("取消") } },
+        )
+    }
+
     if (showDevices) {
         DesktopDeviceManagerDialog(
+            dark = dark,
             onClose = { showDevices = false },
             onChanged = { refreshSession(); DesktopApp.bump() },
         )
@@ -329,9 +347,9 @@ private fun SyncSectionLabel(text: String) {
 @Composable
 private fun SyncGroupCard(content: @Composable ColumnScope.() -> Unit) {
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(DesignTokens.card),
         color = MaterialTheme.colorScheme.surface,
-        border = Pal.softCardBorder(MaterialTheme.colorScheme),
+        border = Pal.subtleCardBorder(MaterialTheme.colorScheme),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), content = content)
@@ -347,13 +365,18 @@ private fun SyncInfoRow(label: String, value: String) {
 }
 
 @Composable
-private fun DesktopDeviceManagerDialog(onClose: () -> Unit, onChanged: () -> Unit) {
+private fun DesktopDeviceManagerDialog(dark: Boolean, onClose: () -> Unit, onChanged: () -> Unit) {
     var devices by remember { mutableStateOf<List<SyncDevice>?>(null) }
     var error by remember { mutableStateOf("") }
+    var revokeError by remember { mutableStateOf("") }
+    var pendingRevoke by remember { mutableStateOf<SyncDevice?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var reloadSeq by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(reloadSeq) {
+        error = ""
+        revokeError = ""
         withContext(Dispatchers.IO) { runCatching { DesktopApp.syncEngine.listDevices() } }
             .onSuccess { devices = it }
             .onFailure { error = SyncErrorText.sync(it) }
@@ -365,8 +388,14 @@ private fun DesktopDeviceManagerDialog(onClose: () -> Unit, onChanged: () -> Uni
         text = {
             Column(Modifier.fillMaxWidth().height(320.dp).verticalScroll(rememberScrollState())) {
                 val list = devices
+                if (revokeError.isNotBlank()) {
+                    Text("注销失败：$revokeError", fontSize = 12.sp, color = Pal.dangerColor(dark), modifier = Modifier.padding(bottom = 8.dp))
+                }
                 when {
-                    error.isNotBlank() -> Text("获取设备失败：$error", fontSize = 13.sp, color = Pal.danger)
+                    error.isNotBlank() -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("获取设备失败：$error", fontSize = 13.sp, color = Pal.dangerColor(dark))
+                        OutlinedButton(onClick = { reloadSeq += 1 }) { Text("重试") }
+                    }
                     list == null -> Text("正在获取…", fontSize = 13.sp, color = MaterialTheme.colorScheme.outline)
                     list.isEmpty() -> Text("暂无在线设备", fontSize = 13.sp, color = MaterialTheme.colorScheme.outline)
                     else -> list.forEach { device ->
@@ -392,22 +421,8 @@ private fun DesktopDeviceManagerDialog(onClose: () -> Unit, onChanged: () -> Uni
                             }
                             TextButton(
                                 enabled = !busy && !device.current,
-                                onClick = {
-                                    busy = true
-                                    scope.launch(Dispatchers.Swing) {
-                                        val failure = withContext(Dispatchers.IO) {
-                                            runCatching { DesktopApp.syncEngine.revokeDevice(device.deviceId) }.exceptionOrNull()
-                                        }
-                                        if (failure == null) {
-                                            devices = devices?.filterNot { it.deviceId == device.deviceId }
-                                            onChanged()
-                                        } else {
-                                            error = SyncErrorText.sync(failure)
-                                        }
-                                        busy = false
-                                    }
-                                },
-                            ) { Text("注销", color = if (device.current) MaterialTheme.colorScheme.outline else Pal.danger) }
+                                onClick = { pendingRevoke = device },
+                            ) { Text("注销", color = if (device.current) MaterialTheme.colorScheme.outline else Pal.dangerColor(dark)) }
                         }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                     }
@@ -415,5 +430,34 @@ private fun DesktopDeviceManagerDialog(onClose: () -> Unit, onChanged: () -> Uni
             }
         },
         confirmButton = { TextButton(onClick = onClose) { Text("关闭") } },
+        dismissButton = { TextButton(enabled = !busy, onClick = { reloadSeq += 1 }) { Text("刷新") } },
     )
+
+    pendingRevoke?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingRevoke = null },
+            title = { Text("注销设备") },
+            text = { Text("确定要注销「${target.deviceName.ifBlank { target.deviceId }}」吗？该设备需要重新登录后才能同步。") },
+            confirmButton = {
+                TextButton(enabled = !busy, onClick = {
+                    pendingRevoke = null
+                    busy = true
+                    revokeError = ""
+                    scope.launch(Dispatchers.Swing) {
+                        val failure = withContext(Dispatchers.IO) {
+                            runCatching { DesktopApp.syncEngine.revokeDevice(target.deviceId) }.exceptionOrNull()
+                        }
+                        if (failure == null) {
+                            devices = devices?.filterNot { it.deviceId == target.deviceId }
+                            onChanged()
+                        } else {
+                            revokeError = SyncErrorText.sync(failure)
+                        }
+                        busy = false
+                    }
+                }) { Text("确认注销", color = Pal.dangerColor(dark)) }
+            },
+            dismissButton = { TextButton(onClick = { pendingRevoke = null }) { Text("取消") } },
+        )
+    }
 }

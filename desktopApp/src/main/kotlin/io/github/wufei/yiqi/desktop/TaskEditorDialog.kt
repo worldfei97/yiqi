@@ -81,6 +81,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -119,7 +120,9 @@ import io.github.wufei.yiqi.core.TaskTime
 import io.github.wufei.yiqi.db.Notes
 import io.github.wufei.yiqi.db.Tasks
 import io.github.wufei.yiqi.notes.IdeaActions
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.DayOfWeek
 import kotlinx.datetime.LocalDate
@@ -271,7 +274,8 @@ internal fun outdentDraftSub(subs: List<SubDraft>, key: String): List<SubDraft> 
 internal fun matchRelatedNotes(notes: List<Notes>, taskTitle: String, projectTitle: String?): List<Notes> {
     val delimiters = Regex("[\\s,，。.;；:：!！?？、/\\\\|\\-—()（）\\[\\]【】#]+")
     val cjkRun = Regex("[\\u4e00-\\u9fff]+")
-    val stopChars = "与和的及在对中为了于之把被将从向给按".toSet()
+    val stopChars = "与和的及在对中为了于之把被将从向给按"
+    val stopCharRegex = Regex("[$stopChars]+")
     fun strongTokensOf(text: String?): List<String> {
         val raw = text?.trim().orEmpty()
         if (raw.isEmpty()) return emptyList()
@@ -287,7 +291,7 @@ internal fun matchRelatedNotes(notes: List<Notes>, taskTitle: String, projectTit
         raw.split(delimiters).forEach { part ->
             cjkRun.findAll(part).forEach { match ->
                 // 虚词/连接字作为边界切开，避免跨停用字组成无意义 2-gram
-                val chunks = match.value.split(Regex("[$stopChars]+"))
+                val chunks = match.value.split(stopCharRegex)
                 chunks.forEach { chunk ->
                     if (chunk.length >= 2) {
                         for (i in 0 until chunk.length - 1) out += chunk.substring(i, i + 2)
@@ -319,6 +323,20 @@ internal fun matchRelatedNotes(notes: List<Notes>, taskTitle: String, projectTit
 }
 
 
+/** 主窗口只挂载一个待办编辑器，托盘退出和抽屉切换读取同一份状态。 */
+class TaskDraftController {
+    @Volatile var hasChanges = false
+        internal set
+    internal var commitSave: (() -> Unit)? = null
+    internal var requestReturn: (() -> Unit)? = null
+
+    internal fun clear() {
+        hasChanges = false
+        commitSave = null
+        requestReturn = null
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EditorDialog(
@@ -337,16 +355,28 @@ fun EditorDialog(
     drawerWidth: Dp = 420.dp,
     drawerOverlay: Boolean = false,
     dismissSignal: Int = 0,
-    onDirtyChange: (Boolean) -> Unit = {},
+    draftController: TaskDraftController? = null,
     onSaved: (() -> Unit)? = null,
     onCancel: (() -> Unit)? = null,
     onSubtaskPromoted: (ProjectActions.PromotedSubtaskSnapshot, String) -> Unit = { _, _ -> },
     onClose: () -> Unit,
     onOpenNote: ((Long) -> Unit)? = null,
     onToggleTaskDone: ((Long, Boolean) -> Unit)? = null,
+    onTextInputFocusChange: (Boolean) -> Unit = {},
 ) {
     val db = DesktopApp.db
+    val dataVersion = DesktopApp.dataVersion.value
+    val minuteTick = DesktopApp.minuteTick.value
     val existing = remember(taskId) { taskId?.let { db.yiqi.tasksQueries.selectTaskById(it).executeAsOneOrNull() } }
+    var focusedInputKeys by remember { mutableStateOf(emptySet<String>()) }
+    fun setInputFocused(key: String, focused: Boolean) {
+        val next = if (focused) focusedInputKeys + key else focusedInputKeys - key
+        if (next != focusedInputKeys) {
+            focusedInputKeys = next
+            onTextInputFocusChange(next.isNotEmpty())
+        }
+    }
+    DisposableEffect(Unit) { onDispose { onTextInputFocusChange(false) } }
     val initialSubs = remember(existing) {
         existing?.let {
             val raw = db.yiqi.subsQueries.selectForTask(it._id).executeAsList()
@@ -399,6 +429,7 @@ fun EditorDialog(
     var editingSubValue by remember(existing) { mutableStateOf(TextFieldValue("")) }
     var subMenuOpenKey by remember(existing) { mutableStateOf<String?>(null) }
     var pendingSubDelete by remember(existing) { mutableStateOf<Pair<SubDraft, Int>?>(null) }
+    var confirmReturn by remember(existing) { mutableStateOf(false) }
     var confirmDelete by remember(existing) { mutableStateOf(false) }
     var due by remember(existing, prefillDue, initialProjectId) { mutableStateOf(initialDue) }
     var end by remember(existing, prefillEnd) { mutableStateOf(initialEnd) }
@@ -427,17 +458,34 @@ fun EditorDialog(
     var showReminders by remember { mutableStateOf(false) }
     var confirmExit by remember { mutableStateOf(false) }
     val titleFocus = remember { FocusRequester() }
+    val newSubFocus = remember { FocusRequester() }
+    val editingSubFocus = remember { FocusRequester() }
+    val childSubFocus = remember { FocusRequester() }
     val dialogScroll = rememberScrollState()
     val originalReminders = remember(existing) {
         existing?.let { Reminds.load(db, it._id) } ?: listOf(0)
     }
     var reminders by remember(existing) { mutableStateOf(originalReminders) }
     val currentProject = projectOptions.firstOrNull { it._id == projectId }
-    val aliveNotes = remember(existing) {
-        db.yiqi.notesQueries.selectAllNotes().executeAsList().filter { it.deleted == 0L }
+    var aliveNotes by remember(existing?._id) { mutableStateOf<List<Notes>>(emptyList()) }
+    LaunchedEffect(existing?._id) {
+        aliveNotes = withContext(Dispatchers.IO) {
+            db.yiqi.notesQueries.selectAllNotes().executeAsList().filter { it.deleted == 0L }
+        }
     }
-    val relatedNotes = remember(aliveNotes, title, currentProject?.title) {
-        matchRelatedNotes(aliveNotes, title, currentProject?.title)
+    var relatedNotes by remember(existing?._id) { mutableStateOf<List<Notes>>(emptyList()) }
+    LaunchedEffect(aliveNotes, title, currentProject?.title) {
+        val snapshotNotes = aliveNotes
+        val queryTitle = title
+        val projTitle = currentProject?.title
+        if (snapshotNotes.isEmpty() || (queryTitle.isBlank() && projTitle.isNullOrBlank())) {
+            relatedNotes = emptyList()
+            return@LaunchedEffect
+        }
+        delay(80)
+        relatedNotes = withContext(Dispatchers.Default) {
+            matchRelatedNotes(snapshotNotes, queryTitle, projTitle)
+        }
     }
     val initialDone = isTaskDoneFlag(existing?.done)
     // 用户显式触碰标记：即使重新选回原值/「无项目」，也视为主动意图，优先于并发远端值
@@ -458,20 +506,50 @@ fun EditorDialog(
         projectId != initialProjectId ||
         selectedListId != existing?.list_id ||
         reminders != originalReminders ||
-        newSubText.text.isNotBlank() ||
+        newSubText.text.isNotBlank() || childSubText.text.isNotBlank() ||
         subs.map { listOf(it.key, it.parentKey, it.title, it.done, it.priority) } !=
         baselineSubs.map { listOf(it.key, it.parentKey, it.title, it.done, it.priority) }
 
-    SideEffect { onDirtyChange(hasChanges) }
-    DisposableEffect(Unit) {
-        onDispose { onDirtyChange(false) }
-    }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(focusSubtaskInput) {
         delay(50)
-        runCatching { titleFocus.requestFocus() }
+        if (focusSubtaskInput) {
+            runCatching { dialogScroll.animateScrollTo(dialogScroll.maxValue) }
+            runCatching { newSubFocus.requestFocus() }
+        } else {
+            runCatching { titleFocus.requestFocus() }
+        }
+    }
+    LaunchedEffect(editingSubKey) {
+        if (editingSubKey != null) {
+            delay(30)
+            runCatching { editingSubFocus.requestFocus() }
+        }
+    }
+    LaunchedEffect(addingChildParentKey) {
+        if (addingChildParentKey != null) {
+            delay(30)
+            runCatching { childSubFocus.requestFocus() }
+        }
+    }
+    // 远端同步/外部更新到达时：仅同步未改动（!hasChanges）的字段，避免覆盖用户正在编辑的草稿
+    LaunchedEffect(dataVersion) {
+        val id = existing?._id ?: return@LaunchedEffect
+        val fresh = db.yiqi.tasksQueries.selectTaskById(id).executeAsOneOrNull() ?: return@LaunchedEffect
+        if (!hasChanges) {
+            title = fresh.title
+            note = fresh.note
+            doneDraft = isTaskDoneFlag(fresh.done)
+            execStatusDraft = ProjectMath.TaskExecStatus.normalize(fresh.exec_status, fresh.done)
+            followUpDateDraft = fresh.follow_up_date
+            if (!dueTouchedFlag) due = fresh.due
+            if (!endTouchedFlag) end = fresh.end?.takeIf { it > 0L }
+            if (!priorityTouchedFlag) priority = fresh.priority
+            if (!projectTouchedFlag) projectId = fresh.project_id
+            if (!remindersTouchedFlag) reminders = Reminds.load(db, id)
+        }
     }
 
-    val nowLocal = remember { local(System.currentTimeMillis()) }
+    val nowLocal = remember(minuteTick) { local(System.currentTimeMillis()) }
     val todayDate = nowLocal.date
     val tomorrowDate = remember(todayDate) { todayDate.plus(DatePeriod(days = 1)) }
     val weekendDate = remember(todayDate) {
@@ -550,6 +628,14 @@ fun EditorDialog(
         editingSubValue = TextFieldValue(sub.title, TextRange(sub.title.length))
     }
 
+    fun commitEditingSub() {
+        val key = editingSubKey ?: return
+        val clean = editingSubValue.text
+        subs = subs.map { if (it.key == key) it.copy(title = clean) else it }
+        editingSubKey = null
+        editingSubValue = TextFieldValue("")
+    }
+
     fun stopEditingSub() {
         editingSubKey = null
         editingSubValue = TextFieldValue("")
@@ -558,7 +644,10 @@ fun EditorDialog(
     fun removeDraftSubtree(key: String) {
         val removeKeys = collectDraftSubtreeKeys(subs, key)
         subs = subs.filterNot { it.key in removeKeys }
-        if (addingChildParentKey in removeKeys) addingChildParentKey = null
+        if (addingChildParentKey in removeKeys) {
+            addingChildParentKey = null
+            childSubText = TextFieldValue("")
+        }
         if (editingSubKey in removeKeys) stopEditingSub()
         if (subMenuOpenKey in removeKeys) subMenuOpenKey = null
     }
@@ -572,8 +661,17 @@ fun EditorDialog(
         }
     }
 
-    val doSave = {
+    fun appendPendingChild() {
+        val parent = addingChildParentKey ?: return
+        val clean = childSubText.text.trim()
+        if (clean.isNotEmpty()) subs = subs + SubDraft(parentKey = parent, title = clean)
+        childSubText = TextFieldValue("")
+        addingChildParentKey = null
+    }
+
+    fun saveDraft(returnToIdeas: Boolean = false) {
         if (title.isNotBlank()) {
+            appendPendingChild()
             val finalSubs = buildList {
                 addAll(subs.filter { it.title.isNotBlank() })
                 val pending = newSubText.text.trim()
@@ -606,7 +704,12 @@ fun EditorDialog(
                     reminders = reminders,
                     remindersTouched = remindersTouchedFlag || reminders != originalReminders,
                 )
-                saveTaskMerged(existing, patch, subsBaseline, finalSubs, sourceIdeaId, allowDropAttachments)
+                db.yiqi.transaction {
+                    saveTaskMerged(existing, patch, subsBaseline, finalSubs, sourceIdeaId, allowDropAttachments)
+                    if (returnToIdeas) {
+                        IdeaActions.returnTaskToIdea(db, existing._id, System.currentTimeMillis())
+                    }
+                }
             } else {
                 val effectiveDue = due ?: if (projectId == null) {
                     TaskTime.defaultTodayDueMillis(System.currentTimeMillis(), desktopZone)
@@ -621,7 +724,7 @@ fun EditorDialog(
                     followUpDate = followUpDateDraft,
                 )
             }
-            if (existing != null && doneDraft != wasDone) {
+            if (!returnToIdeas && existing != null && doneDraft != wasDone) {
                 onToggleTaskDone?.invoke(existing._id, doneDraft)
                 if (doneDraft) DesktopPetController.onYiqiGoalCompleted(title.trim())
             }
@@ -629,6 +732,27 @@ fun EditorDialog(
             DesktopApp.bump()
             onClose()
         }
+    }
+
+    val doSave = { saveDraft() }
+    fun returnOriginalToIdeas() {
+        val id = existing?._id ?: return
+        IdeaActions.returnTaskToIdea(db, id, System.currentTimeMillis())
+        DesktopApp.bump()
+        onClose()
+    }
+
+    fun requestReturnToIdeas() {
+        if (hasChanges) confirmReturn = true else returnOriginalToIdeas()
+    }
+
+    SideEffect {
+        draftController?.commitSave = doSave.takeIf { title.isNotBlank() }
+        draftController?.requestReturn = ::requestReturnToIdeas
+        draftController?.hasChanges = hasChanges
+    }
+    DisposableEffect(draftController) {
+        onDispose { draftController?.clear() }
     }
 
     val requestClose = {
@@ -667,8 +791,24 @@ fun EditorDialog(
                             true
                         }
                         ev.key == Key.Escape -> {
-                            requestClose()
-                            true
+                            val activeComp = when {
+                                editingSubKey != null -> editingSubValue.composition
+                                addingChildParentKey != null -> childSubText.composition
+                                else -> null
+                            }
+                            if (ev.imeComposing(activeComp)) {
+                                false
+                            } else if (editingSubKey != null) {
+                                stopEditingSub()
+                                true
+                            } else if (addingChildParentKey != null) {
+                                addingChildParentKey = null
+                                childSubText = TextFieldValue("")
+                                true
+                            } else {
+                                requestClose()
+                                true
+                            }
                         }
                         else -> false
                     }
@@ -700,9 +840,7 @@ fun EditorDialog(
                                 if (existing.done == 0L) {
                                     DesktopMenuItem("退回想法", IcIdea) {
                                         headerMenuOpen = false
-                                        IdeaActions.returnTaskToIdea(db, existing._id, System.currentTimeMillis())
-                                        DesktopApp.bump()
-                                        onClose()
+                                        requestReturnToIdeas()
                                     }
                                 }
                                 DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.dangerColor(dark)) {
@@ -727,7 +865,8 @@ fun EditorDialog(
                         // 1. 完成状态及任务标题
                         Row(
                             verticalAlignment = Alignment.Top,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth()
+                                .onFocusChanged { setInputFocused("note", it.isFocused) },
                         ) {
                             if (existing != null) {
                                 val doneInteraction = remember { MutableInteractionSource() }
@@ -770,7 +909,8 @@ fun EditorDialog(
                                 onValueChange = { title = it },
                                 singleLine = false,
                                 shape = RoundedCornerShape(DesignTokens.card),
-                                modifier = Modifier.weight(1f).focusRequester(titleFocus),
+                                modifier = Modifier.weight(1f).focusRequester(titleFocus)
+                                    .onFocusChanged { setInputFocused("title", it.isFocused) },
                                 placeholder = { Text("待办内容（Enter 换行，Ctrl+Enter 保存）") },
                                 minLines = 1,
                                 maxLines = 4,
@@ -833,6 +973,8 @@ fun EditorDialog(
                                     onClick = {
                                         due = null
                                         end = null
+                                        dueTouchedFlag = true
+                                        endTouchedFlag = true
                                     },
                                 )
                             }
@@ -865,8 +1007,7 @@ fun EditorDialog(
                                     highlighted = highlightDateRow,
                                     onClick = {
                                         if (currentDue == null) {
-                                            due = TaskTime.defaultTodayDueMillis(System.currentTimeMillis(), desktopZone)
-                                            dueTouchedFlag = true
+                                            datePick = true
                                         } else {
                                             showDateDetailMenu = true
                                         }
@@ -890,6 +1031,7 @@ fun EditorDialog(
                                 valueColor = if (currentDue == null) MaterialTheme.colorScheme.outline else null,
                                 dark = dark,
                                 modifier = mod,
+                                enabled = currentDue != null,
                                 onClick = { if (currentDue != null) showReminders = true },
                             )
                         }
@@ -1152,10 +1294,7 @@ fun EditorDialog(
                                             if (editingSubKey == sub.key) {
                                                 OutlinedTextField(
                                                     value = editingSubValue,
-                                                    onValueChange = { value ->
-                                                        editingSubValue = value
-                                                        subs = subs.map { if (it.key == sub.key) it.copy(title = value.text) else it }
-                                                    },
+                                                    onValueChange = { value -> editingSubValue = value },
                                                     singleLine = false,
                                                     minLines = 1,
                                                     maxLines = 3,
@@ -1166,11 +1305,13 @@ fun EditorDialog(
                                                         color = if (sub.done) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
                                                     ),
                                                     modifier = Modifier.weight(1f).padding(horizontal = 4.dp)
+                                                        .focusRequester(editingSubFocus)
+                                                        .onFocusChanged { setInputFocused("editSub", it.isFocused) }
                                                         .onPreviewKeyEvent { ev ->
                                                             if (ev.shouldCommitOnEnter(editingSubValue.composition)) {
-                                                                stopEditingSub()
+                                                                commitEditingSub()
                                                                 true
-                                                            } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
+                                                            } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape && !ev.imeComposing(editingSubValue.composition)) {
                                                                 stopEditingSub()
                                                                 true
                                                             } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
@@ -1261,8 +1402,10 @@ fun EditorDialog(
                                                     DesktopMenuItem("添加下级子任务", Icons.Filled.Add) {
                                                         subMenuOpenKey = null
                                                         stopEditingSub()
-                                                        addingChildParentKey = sub.key
-                                                        childSubText = TextFieldValue("")
+                                                        if (addingChildParentKey != sub.key) {
+                                                            appendPendingChild()
+                                                            addingChildParentKey = sub.key
+                                                        }
                                                     }
                                                     if (existing != null && sub.existingId != null) {
                                                         DesktopMenuItem("提升为独立待办", Icons.Filled.Share) {
@@ -1289,14 +1432,15 @@ fun EditorDialog(
                                                     singleLine = true,
                                                     shape = RoundedCornerShape(DesignTokens.button),
                                                     placeholder = { Text("输入下级子任务（回车新增）", fontSize = 12.sp) },
-                                                    modifier = Modifier.weight(1f).onPreviewKeyEvent { ev ->
+                                                    modifier = Modifier.weight(1f)
+                                                        .focusRequester(childSubFocus)
+                                                        .onFocusChanged { setInputFocused("childSub", it.isFocused) }
+                                                        .onPreviewKeyEvent { ev ->
                                                         if (ev.shouldCommitOnEnter(childSubText.composition)) {
                                                             val clean = childSubText.text.trim()
-                                                            if (clean.isNotEmpty() && childSubThrottle.tryAcquire(clean, System.currentTimeMillis())) {
-                                                                subs = subs + SubDraft(parentKey = sub.key, title = clean, done = false)
+                                                            if (clean.isEmpty() || childSubThrottle.tryAcquire(clean, System.currentTimeMillis())) {
+                                                                appendPendingChild()
                                                             }
-                                                            addingChildParentKey = null
-                                                            childSubText = TextFieldValue("")
                                                             true
                                                         } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
                                                             addingChildParentKey = null
@@ -1308,14 +1452,7 @@ fun EditorDialog(
                                                     },
                                                 )
                                                 Spacer(Modifier.width(4.dp))
-                                                TextButton(onClick = {
-                                                    val clean = childSubText.text.trim()
-                                                    if (clean.isNotEmpty()) {
-                                                        subs = subs + SubDraft(parentKey = sub.key, title = clean, done = false)
-                                                    }
-                                                    addingChildParentKey = null
-                                                    childSubText = TextFieldValue("")
-                                                }) { Text("添加", fontSize = 12.sp) }
+                                                TextButton(onClick = ::appendPendingChild) { Text("添加", fontSize = 12.sp) }
                                             }
                                         }
                                     }
@@ -1327,7 +1464,10 @@ fun EditorDialog(
                                         singleLine = true,
                                         shape = RoundedCornerShape(DesignTokens.card),
                                         placeholder = { Text("添加子任务（回车新增）", fontSize = 13.sp) },
-                                        modifier = Modifier.weight(1f).onPreviewKeyEvent { ev ->
+                                        modifier = Modifier.weight(1f)
+                                            .focusRequester(newSubFocus)
+                                            .onFocusChanged { setInputFocused("newSub", it.isFocused) }
+                                            .onPreviewKeyEvent { ev ->
                                             if (ev.shouldCommitOnEnter(newSubText.composition)) {
                                                 val clean = newSubText.text.trim()
                                                 if (clean.isEmpty() || newSubThrottle.tryAcquire(clean, System.currentTimeMillis())) {
@@ -1351,7 +1491,8 @@ fun EditorDialog(
                             value = note,
                             onValueChange = { note = it },
                             shape = RoundedCornerShape(DesignTokens.card),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth()
+                                .onFocusChanged { setInputFocused("note", it.isFocused) },
                             placeholder = { Text("备注（可选，支持多行说明）") },
                             minLines = 3,
                             maxLines = 6,
@@ -1515,12 +1656,7 @@ fun EditorDialog(
                             if (existing.done == 0L) {
                                 DesktopTooltip("退回想法") {
                                     IconButton(
-                                        onClick = {
-                                            val now = System.currentTimeMillis()
-                                            IdeaActions.returnTaskToIdea(db, existing._id, now)
-                                            DesktopApp.bump()
-                                            onClose()
-                                        },
+                                        onClick = ::requestReturnToIdeas,
                                         modifier = Modifier.size(36.dp),
                                     ) {
                                         Icon(
@@ -1543,12 +1679,7 @@ fun EditorDialog(
                             }
                             if (existing.done == 0L) {
                                 TextButton(
-                                    onClick = {
-                                        val now = System.currentTimeMillis()
-                                        IdeaActions.returnTaskToIdea(db, existing._id, now)
-                                        DesktopApp.bump()
-                                        onClose()
-                                    },
+                                    onClick = ::requestReturnToIdeas,
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                 ) {
                                     Icon(IcIdea, null, modifier = Modifier.size(16.dp))
@@ -1594,6 +1725,26 @@ fun EditorDialog(
                 columnModifier = Modifier.widthIn(max = 520.dp).fillMaxWidth().heightIn(max = 760.dp).padding(22.dp),
             )
         }
+    }
+
+    if (confirmReturn) {
+        AlertDialog(
+            onDismissRequest = { confirmReturn = false },
+            title = { Text("退回想法前保存修改？") },
+            text = { Text("保存后将使用修改后的标题、备注和子任务生成想法。") },
+            confirmButton = {
+                TextButton(enabled = title.isNotBlank(), onClick = {
+                    confirmReturn = false
+                    saveDraft(returnToIdeas = true)
+                }) { Text("保存并退回") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmReturn = false }) { Text("继续编辑") }
+                TextButton(onClick = { confirmReturn = false; returnOriginalToIdeas() }) {
+                    Text("放弃修改并退回", color = Pal.dangerColor(dark))
+                }
+            },
+        )
     }
 
     if (confirmExit) {
@@ -1716,6 +1867,7 @@ fun EditorDialog(
         val base = end?.let { local(it) } ?: local(due!!)
         val state = rememberTimePickerState(initialHour = base.hour, initialMinute = base.minute, is24Hour = true)
         var useDial by remember { mutableStateOf(false) }
+        var endError by remember { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { endPick = false },
             title = {
@@ -1726,16 +1878,35 @@ fun EditorDialog(
                     }
                 }
             },
-            text = { if (useDial) TimePicker(state) else TimeInput(state) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (useDial) TimePicker(state) else TimeInput(state)
+                    endError?.let { msg ->
+                        Text(msg, fontSize = 12.sp, color = Pal.dangerColor(dark))
+                    }
+                }
+            },
             confirmButton = {
                 TextButton(onClick = {
                     val day = local(due!!).date
                     val picked = day.atTime(LocalTime(state.hour, state.minute)).toInstant(desktopZone).toEpochMilliseconds()
-                    if (picked > due!!) { end = picked; endTouchedFlag = true }
-                    endPick = false
+                    if (picked <= due!!) {
+                        endError = "结束时间需晚于开始时间（${timeOf(due!!)}）"
+                    } else {
+                        end = picked
+                        endTouchedFlag = true
+                        endPick = false
+                    }
                 }) { Text("确定") }
             },
-            dismissButton = { TextButton(onClick = { end = null; endTouchedFlag = true; endPick = false }) { Text("清除") } },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (end != null) {
+                        TextButton(onClick = { end = null; endTouchedFlag = true; endPick = false }) { Text("清除", color = Pal.dangerColor(dark)) }
+                    }
+                    TextButton(onClick = { endPick = false }) { Text("取消") }
+                }
+            },
         )
     }
     if (confirmDelete && existing != null) {
@@ -1780,6 +1951,8 @@ fun EditorDialog(
     }
 
     if (showReminders) {
+        val snapshotReminders = remember { reminders }
+        val snapshotTouched = remember { remindersTouchedFlag }
         val options = listOf(
             0 to "准点提醒",
             5 to "提前 5 分钟",
@@ -1789,7 +1962,11 @@ fun EditorDialog(
             1440 to "提前 1 天",
         )
         AlertDialog(
-            onDismissRequest = { showReminders = false },
+            onDismissRequest = {
+                reminders = snapshotReminders
+                remindersTouchedFlag = snapshotTouched
+                showReminders = false
+            },
             title = { Text("提醒") },
             text = {
                 Column {
@@ -1837,10 +2014,10 @@ fun EditorDialog(
             },
             dismissButton = {
                 TextButton(onClick = {
-                    reminders = originalReminders
-                    remindersTouchedFlag = false
+                    reminders = snapshotReminders
+                    remindersTouchedFlag = snapshotTouched
                     showReminders = false
-                }) { Text("重置") }
+                }) { Text("取消") }
             },
         )
     }

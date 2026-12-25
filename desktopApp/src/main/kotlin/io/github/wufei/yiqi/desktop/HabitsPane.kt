@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -68,6 +69,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.Key
@@ -326,7 +328,7 @@ fun HabitsPane(
                 }
             } else {
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                Column(Modifier.fillMaxSize().verticalScroll(habitScroll)) {
+                Column(Modifier.fillMaxSize().verticalScroll(habitScroll).padding(end = 10.dp)) {
                     if (filterMode == 0) {
                         if (todayCards.isEmpty() && quotaMet.isEmpty()) {
                             Text(
@@ -459,7 +461,7 @@ fun HabitsPane(
                     val ts = System.currentTimeMillis()
                     db.yiqi.habitsQueries.softDeleteHabit(ts, ts, target._id)
                     DesktopApp.bump()
-                }) { Text("删除", color = Pal.danger) }
+                }) { Text("删除", color = Pal.dangerColor(dark)) }
             },
             dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("取消") } },
         )
@@ -532,7 +534,7 @@ private fun HabitCard(
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(h.title, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(h.title, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                         if (!extraTag.isNullOrBlank()) {
                             Text(
                                 extraTag,
@@ -573,22 +575,31 @@ private fun HabitCard(
                         }
                     }
                 }
+                val showActions = hovered || focused || contextMenuOpen
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(end = 2.dp),
+                ) {
+                    if (showActions) {
+                        DesktopTooltip("编辑习惯") {
+                            IconButton(onClick = onEdit, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Filled.Edit, "编辑习惯", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.outline)
+                            }
+                        }
+                        DesktopTooltip("删除习惯") {
+                            IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Filled.Delete, "删除", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.outline)
+                            }
+                        }
+                    } else {
+                        // 预留固定槽位，避免悬停时将右侧打卡按钮突然向左拽走导致误点删除
+                        Spacer(Modifier.width(56.dp))
+                    }
+                }
                 if (status.targetCount > 1 && status.todayCount > 0) {
                     TextButton(onClick = onDecrement, modifier = Modifier.heightIn(min = 30.dp)) { Text("-1", fontSize = 12.sp) }
                 }
                 HabitCheckButton(status.todayCount, status.targetCount, status.isTodayCompleted, color, onCheckIn)
-                if (hovered || focused || contextMenuOpen) {
-                    DesktopTooltip("编辑习惯") {
-                        IconButton(onClick = onEdit, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Filled.Edit, "编辑习惯", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.outline)
-                        }
-                    }
-                    DesktopTooltip("删除习惯") {
-                        IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Filled.Delete, "删除", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.outline)
-                        }
-                    }
-                }
             }
         }
         DesktopContextMenu(
@@ -599,7 +610,7 @@ private fun HabitCard(
             DesktopMenuItem("编辑习惯", Icons.Filled.Edit) { contextMenuOpen = false; onEdit() }
             DesktopMenuItem("查看详情", Icons.Filled.DateRange) { contextMenuOpen = false; onOpenDetail() }
             DesktopMenuDivider()
-            DesktopMenuItem("删除习惯", Icons.Filled.Delete, color = Pal.danger) { contextMenuOpen = false; onDelete() }
+            DesktopMenuItem("删除习惯", Icons.Filled.Delete, color = Pal.dangerColor(dark)) { contextMenuOpen = false; onDelete() }
         }
     }
 }
@@ -680,7 +691,7 @@ private fun HabitCheckButton(todayCount: Int, targetCount: Int, completed: Boole
                 Modifier.size(26.dp).background(if (completed) accent else Color.Transparent, CircleShape)
                     .border(2.dp, if (completed) accent else track, CircleShape),
                 contentAlignment = Alignment.Center,
-            ) { if (completed) Icon(Icons.Filled.Check, null, Modifier.size(15.dp), tint = Color.White) }
+            ) { if (completed) Icon(Icons.Filled.Check, null, Modifier.size(15.dp), tint = Pal.onAccent(accent)) }
         } else {
             val progress = (todayCount.toFloat() / targetCount.toFloat()).coerceIn(0f, 1f)
             Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
@@ -875,26 +886,15 @@ fun HabitEditorDialog(
                     OutlinedTextField(description, { description = it }, label = { Text("备注或动机（可选）") }, minLines = 2, maxLines = 4, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
 
                     Text("图标与颜色", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Pal.listColors.forEach { c ->
-                            Box(
-                                Modifier.size(26.dp).clip(CircleShape).background(c)
-                                    .border(if (c == color) 2.5.dp else 0.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                                    .clickable { color = c },
-                            )
-                        }
-                    }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        listIcons.indices.forEach { idx ->
-                            val selected = icon.toInt() == idx
-                            Box(
-                                Modifier.size(30.dp).clip(RoundedCornerShape(8.dp))
-                                    .background(if (selected) Pal.paint(color, dark).copy(alpha = 0.2f) else Color.Transparent)
-                                    .clickable { icon = idx.toLong() },
-                                contentAlignment = Alignment.Center,
-                            ) { Icon(listIcon(idx.toLong()), null, Modifier.size(17.dp), tint = if (selected) Pal.paint(color, dark) else MaterialTheme.colorScheme.onSurfaceVariant) }
-                        }
-                    }
+                    ColorPickerSection(
+                        selectedArgb = color.toArgb(),
+                        onSelect = { color = Color(it) },
+                    )
+                    ListIconPicker(
+                        selected = icon.toInt(),
+                        chosenColor = color.toArgb(),
+                        onSelect = { icon = it.toLong() },
+                    )
 
                     Text("执行时段", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -952,7 +952,11 @@ fun HabitEditorDialog(
                     }
                     if (remindEnabled) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 OutlinedTextField(
                                     remindText,
                                     { remindText = it },
@@ -963,7 +967,7 @@ fun HabitEditorDialog(
                                     modifier = Modifier.width(170.dp),
                                 )
                                 listOf("07:30", "09:00", "12:00", "20:00", "22:00").forEach { preset ->
-                                    FilterChip(selected = remindText == preset, onClick = { remindText = preset }, label = { Text(preset, fontSize = 11.sp) })
+                                    FilterChip(selected = remindText == preset, onClick = { remindText = preset }, label = { Text(preset, fontSize = 12.sp) })
                                 }
                             }
                             if (remindEnabled && !remindValid) {
@@ -988,12 +992,13 @@ fun HabitEditorDialog(
                     DesktopVerticalScrollbar(formScroll)
                 }
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                val danger = Pal.dangerColor(dark)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (existing != null) {
                         TextButton(onClick = { confirmDelete = true }) {
-                            Icon(Icons.Filled.Delete, null, Modifier.size(16.dp), tint = Pal.danger)
+                            Icon(Icons.Filled.Delete, null, Modifier.size(16.dp), tint = danger)
                             Spacer(Modifier.width(4.dp))
-                            Text("删除", color = Pal.danger)
+                            Text("删除", color = danger)
                         }
                     }
                     Spacer(Modifier.weight(1f))
@@ -1016,7 +1021,7 @@ fun HabitEditorDialog(
                     db.yiqi.habitsQueries.softDeleteHabit(now, now, existing._id)
                     DesktopApp.bump()
                     onClose()
-                }) { Text("删除", color = Pal.danger) }
+                }) { Text("删除", color = Pal.dangerColor(dark)) }
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } },
         )
@@ -1032,7 +1037,7 @@ fun HabitEditorDialog(
                 TextButton(onClick = {
                     confirmDiscard = false
                     onClose()
-                }) { Text("放弃修改", color = Pal.danger) }
+                }) { Text("放弃修改", color = Pal.dangerColor(dark)) }
             },
             dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("继续编辑") } },
         )
@@ -1051,14 +1056,16 @@ fun HabitDetailDialog(
     drawerOverlay: Boolean = false,
 ) {
     val db = DesktopApp.db
-    val habit = remember(habitId) { db.yiqi.habitsQueries.selectHabitById(habitId).executeAsOneOrNull() }
-    if (habit == null || habit.deleted != 0L) {
-        onClose()
-        return
-    }
     val version = DesktopApp.dataVersion.value
+    val habit = remember(habitId, version) { db.yiqi.habitsQueries.selectHabitById(habitId).executeAsOneOrNull() }
+    val missing = habit == null || habit.deleted != 0L
+    LaunchedEffect(missing) {
+        if (missing) onClose()
+    }
+    if (habit == null || habit.deleted != 0L) return
     val logs = remember(habitId, version) { db.yiqi.habit_logsQueries.selectLogsForHabit(habitId).executeAsList() }
-    val today = remember(version) { HabitMath.todayDate(System.currentTimeMillis(), desktopZone) }
+    val minuteTick = DesktopApp.minuteTick.value
+    val today = remember(version, minuteTick) { HabitMath.todayDate(System.currentTimeMillis(), desktopZone) }
     val todayYmd = HabitMath.toYmd(today).toLong()
     val status = HabitMath.statusOnDate(habit, logs, today)
     val stats = HabitMath.computeStats(habit, logs, today)
@@ -1096,7 +1103,13 @@ fun HabitDetailDialog(
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val detailScroll = rememberScrollState()
+                val heatScroll = rememberScrollState()
+                LaunchedEffect(habitId, heatmap.size) {
+                    heatScroll.scrollTo(heatScroll.maxValue)
+                }
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                Column(Modifier.fillMaxSize().verticalScroll(detailScroll).padding(end = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (habit.description.isNotBlank() || habit.archived != 0L) {
                         Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -1121,33 +1134,43 @@ fun HabitDetailDialog(
                             TextButton(onClick = { HabitCheckIn.incrementDay(habit, todayYmd, -1, System.currentTimeMillis()); DesktopApp.bump() }) { Text("-1") }
                         }
                         HabitCheckButton(status.todayCount, status.targetCount, status.isTodayCompleted, habitColor) {
-                            HabitCheckIn.toggleSingleOrIncrement(habit, todayYmd, System.currentTimeMillis())
+                            val nextCount = HabitCheckIn.toggleSingleOrIncrement(habit, todayYmd, System.currentTimeMillis())
                             DesktopApp.bump()
+                            if (nextCount >= habit.target_count.toInt().coerceAtLeast(1)) {
+                                DesktopPetController.onYiqiGoalCompleted(habit.title)
+                            }
                         }
                     }
 
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        val isQuota = habit.freq_type.toInt() == HabitMath.FreqType.WEEKLY_QUOTA
-                        StatMetric(if (isQuota) "${stats.currentWeekStreak}周" else "${stats.currentDayStreak}天", "当前连续", habitColor)
-                        StatMetric(if (isQuota) "${stats.bestStreak}周" else "${stats.bestStreak}天", "历史最长", MaterialTheme.colorScheme.onSurface)
-                        StatMetric(if (isQuota) "${stats.weekCompletedDays}/${habit.freq_value.coerceIn(1, 7)}" else "${stats.weekCompletedDays}天", "本周完成", MaterialTheme.colorScheme.onSurface)
-                        StatMetric("${stats.totalCompletedDays}天", "累计达标", MaterialTheme.colorScheme.onSurface)
+                    val isQuota = habit.freq_type.toInt() == HabitMath.FreqType.WEEKLY_QUOTA
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        StatMetric(if (isQuota) "${stats.currentWeekStreak}周" else "${stats.currentDayStreak}天", "当前连续", habitColor, Modifier.weight(1f))
+                        StatMetric(if (isQuota) "${stats.bestStreak}周" else "${stats.bestStreak}天", "历史最长", MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
+                        StatMetric(if (isQuota) "${stats.weekCompletedDays}/${habit.freq_value.coerceIn(1, 7)}" else "${stats.weekCompletedDays}天", "本周完成", MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
+                        StatMetric("${stats.totalCompletedDays}天", "累计达标", MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
                     }
 
                     // 月度日历
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Text("月度打卡（点击补打/调整）", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                        DesktopTooltip("上个月") {
-                            IconButton(onClick = { shiftMonth(-1) }, modifier = Modifier.size(32.dp)) { Icon(Icons.Filled.KeyboardArrowLeft, "上个月", Modifier.size(18.dp)) }
+                        Text("月度打卡（点击补打）", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (viewYear != today.year || viewMonth != today.month.number) {
+                            TextButton(
+                                onClick = { viewYear = today.year; viewMonth = today.month.number },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                modifier = Modifier.height(26.dp),
+                            ) { Text("本月", fontSize = 12.sp) }
                         }
-                        Text("${viewYear}年${viewMonth}月", fontSize = 13.sp)
+                        DesktopTooltip("上个月") {
+                            IconButton(onClick = { shiftMonth(-1) }, modifier = Modifier.size(30.dp)) { Icon(Icons.Filled.KeyboardArrowLeft, "上个月", Modifier.size(18.dp)) }
+                        }
+                        Text("${viewYear}年${viewMonth}月", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
                         DesktopTooltip("下个月") {
-                            IconButton(onClick = { shiftMonth(1) }, modifier = Modifier.size(32.dp)) { Icon(Icons.Filled.KeyboardArrowRight, "下个月", Modifier.size(18.dp)) }
+                            IconButton(onClick = { shiftMonth(1) }, modifier = Modifier.size(30.dp)) { Icon(Icons.Filled.KeyboardArrowRight, "下个月", Modifier.size(18.dp)) }
                         }
                     }
                     Row(Modifier.fillMaxWidth()) {
                         HabitCheckIn.weekdayNames.forEach { w ->
-                            Text(w, fontSize = 11.sp, color = MaterialTheme.colorScheme.outline, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
+                            Text(w, fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
                         }
                     }
                     monthCells.chunked(7).forEach { week ->
@@ -1161,14 +1184,14 @@ fun HabitDetailDialog(
                                 }
                                 val fg = when {
                                     !cell.inMonth -> MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-                                    cell.completed -> Color.White
+                                    cell.completed -> Pal.onAccent(habitColor)
                                     cell.isFuture || cell.beforeStart -> MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
                                     else -> MaterialTheme.colorScheme.onSurface
                                 }
+                                val target = habit.target_count.toInt().coerceAtLeast(1)
                                 Box(
                                     Modifier.weight(1f).aspectRatio(1f).clip(CircleShape).background(bg)
                                         .clickable(enabled = cell.inMonth && !cell.beforeStart && !cell.isFuture) {
-                                            val target = habit.target_count.toInt().coerceAtLeast(1)
                                             val next = if (target <= 1) {
                                                 if (cell.count >= 1) 0 else 1
                                             } else {
@@ -1179,12 +1202,23 @@ fun HabitDetailDialog(
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Text(
-                                        "${cell.date.day}",
-                                        fontSize = 11.sp,
-                                        fontWeight = if (cell.date == today || cell.completed) FontWeight.Bold else FontWeight.Normal,
-                                        color = fg,
-                                    )
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(
+                                            "${cell.date.day}",
+                                            fontSize = 12.sp,
+                                            lineHeight = 13.sp,
+                                            fontWeight = if (cell.date == today || cell.completed) FontWeight.Bold else FontWeight.Normal,
+                                            color = fg,
+                                        )
+                                        if (cell.inMonth && target > 1 && cell.count > 0 && !cell.completed) {
+                                            Text(
+                                                "${cell.count}/$target",
+                                                fontSize = 9.sp,
+                                                lineHeight = 10.sp,
+                                                color = fg,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1194,31 +1228,105 @@ fun HabitDetailDialog(
                     val emptyColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
                     val cellSize = 10.dp
                     val gap = 3.dp
+                    val colStepDp = cellSize + gap
                     val totalW = cellSize * heatmap.size + gap * (heatmap.size - 1).coerceAtLeast(0)
                     val totalH = cellSize * 7 + gap * 6
-                    Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                        Canvas(Modifier.width(totalW).height(totalH)) {
-                            val cs = cellSize.toPx()
-                            val gp = gap.toPx()
-                            heatmap.forEachIndexed { colIdx, col ->
-                                col.forEachIndexed { rowIdx, cell ->
-                                    val c = when (cell.level) {
-                                        1 -> habitColor.copy(alpha = 0.28f)
-                                        2 -> habitColor.copy(alpha = 0.50f)
-                                        3 -> habitColor.copy(alpha = 0.76f)
-                                        4 -> habitColor
-                                        else -> emptyColor
+                    var hoveredHeatCell by remember(habitId, version) { mutableStateOf<HabitMath.HeatmapCell?>(null) }
+                    val monthLabels = remember(heatmap) {
+                        var lastMonth = -1
+                        heatmap.mapIndexedNotNull { idx, col ->
+                            val d = col.firstOrNull()?.date ?: return@mapIndexedNotNull null
+                            if (d.monthNumber != lastMonth && d.dayOfMonth <= 7 || (idx == 0 && lastMonth == -1)) {
+                                lastMonth = d.monthNumber
+                                idx to "${d.monthNumber}月"
+                            } else null
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(top = 18.dp, end = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(gap),
+                        ) {
+                            listOf("一", "", "三", "", "五", "", "日").forEach { lbl ->
+                                Box(Modifier.height(cellSize), contentAlignment = Alignment.CenterEnd) {
+                                    if (lbl.isNotEmpty()) {
+                                        Text(lbl, fontSize = 9.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1)
                                     }
-                                    drawRoundRect(
-                                        color = c,
-                                        topLeft = Offset(colIdx * (cs + gp), rowIdx * (cs + gp)),
-                                        size = Size(cs, cs),
-                                        cornerRadius = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx()),
-                                    )
+                                }
+                            }
+                        }
+                        Box(Modifier.weight(1f).horizontalScroll(heatScroll)) {
+                            Column {
+                                Box(Modifier.width(totalW).height(16.dp)) {
+                                    monthLabels.forEach { (colIdx, lbl) ->
+                                        Text(
+                                            lbl,
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.outline,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(start = colStepDp * colIdx),
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(2.dp))
+                                Canvas(
+                                    Modifier.width(totalW).height(totalH)
+                                        .pointerInput(heatmap) {
+                                            awaitPointerEventScope {
+                                                while (true) {
+                                                    val ev = awaitPointerEvent()
+                                                    if (ev.type == androidx.compose.ui.input.pointer.PointerEventType.Exit) {
+                                                        hoveredHeatCell = null
+                                                    } else {
+                                                        val pos = ev.changes.firstOrNull()?.position
+                                                        if (pos != null) {
+                                                            val step = (cellSize + gap).toPx()
+                                                            val col = (pos.x / step).toInt()
+                                                            val row = (pos.y / step).toInt()
+                                                            hoveredHeatCell = heatmap.getOrNull(col)?.getOrNull(row)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        },
+                                ) {
+                                    val cs = cellSize.toPx()
+                                    val gp = gap.toPx()
+                                    heatmap.forEachIndexed { colIdx, col ->
+                                        col.forEachIndexed { rowIdx, cell ->
+                                            val c = when (cell.level) {
+                                                1 -> habitColor.copy(alpha = 0.28f)
+                                                2 -> habitColor.copy(alpha = 0.50f)
+                                                3 -> habitColor.copy(alpha = 0.76f)
+                                                4 -> habitColor
+                                                else -> emptyColor
+                                            }
+                                            drawRoundRect(
+                                                color = c,
+                                                topLeft = Offset(colIdx * (cs + gp), rowIdx * (cs + gp)),
+                                                size = Size(cs, cs),
+                                                cornerRadius = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx()),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
+                    hoveredHeatCell?.let { hc ->
+                        val unitLabel = habit.unit.ifBlank { "次" }
+                        Text(
+                            "${hc.date} · ${if (hc.count > 0) "已打卡 ${hc.count}/${habit.target_count} $unitLabel" else if (hc.level < 0) "休息日" else "未打卡"}",
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                DesktopVerticalScrollbar(detailScroll)
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -1246,9 +1354,9 @@ fun HabitDetailDialog(
 }
 
 @Composable
-private fun StatMetric(value: String, label: String, color: Color) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(96.dp)) {
-        Text(value, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = color, maxLines = 1)
-        Text(label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+private fun StatMetric(value: String, label: String, color: Color, modifier: Modifier = Modifier) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = modifier.widthIn(min = 56.dp)) {
+        Text(value, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

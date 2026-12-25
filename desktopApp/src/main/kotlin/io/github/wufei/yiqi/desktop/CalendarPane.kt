@@ -5,6 +5,7 @@ package io.github.wufei.yiqi.desktop
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.hoverable
@@ -37,6 +38,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -60,6 +63,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.isSecondaryPressed
@@ -101,15 +112,13 @@ fun CalendarPane(
     onModalStateChange: (Boolean) -> Unit = {},
 ) {
     val db = DesktopApp.db
-    val today = remember(version) { local(System.currentTimeMillis()).date }
-    var mode by remember { mutableIntStateOf(1) } // 0 月 1 周（默认） 2 日
+    val minuteTick = DesktopApp.minuteTick.value
+    val today = remember(version, minuteTick) { local(System.currentTimeMillis()).date }
+    var mode by remember { mutableIntStateOf(DesktopApp.prefCalendarMode()) } // 0 月 1 周（默认） 2 日
     var selected by remember { mutableStateOf(today) }
-    val tasks = remember(version) {
-        db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L }
-    }
-    val projectsById = remember(version) {
-        db.yiqi.projectsQueries.selectAliveProjects().executeAsList().associateBy { it._id }
-    }
+    val snapshot = remember(version) { DesktopDataCache.getOrLoad(db, version) }
+    val tasks = snapshot.aliveTasks
+    val projectsById = snapshot.projectsById
     var moveTaskIds by remember { mutableStateOf<List<Long>?>(null) }
     var undoBanner by remember { mutableStateOf<DesktopUndoBanner?>(null) }
     val calendarModalOpen = moveTaskIds != null
@@ -145,74 +154,145 @@ fun CalendarPane(
             }
         }
         if (newDue == task.due && newEnd == task.end) return
+        val oldDue = task.due
+        val oldEnd = task.end
         val now = System.currentTimeMillis()
         TaskReschedule.rescheduleTaskRange(db, task._id, newDue, newEnd, now)
+        undoBanner = DesktopUndoBanner(
+            message = "已调整「${task.title}」时间",
+            onUndo = {
+                if (oldDue != null) {
+                    TaskReschedule.rescheduleTaskRange(db, task._id, oldDue, oldEnd, System.currentTimeMillis())
+                    DesktopApp.bump()
+                }
+            },
+        )
         DesktopApp.bump()
     }
 
-    Column(Modifier.fillMaxSize().padding(20.dp)) {
+    Column(
+        Modifier.fillMaxSize()
+            .focusable()
+            .onPreviewKeyEvent { ev ->
+                if (ev.type != KeyEventType.KeyDown || calendarModalOpen) return@onPreviewKeyEvent false
+                when {
+                    ev.isCtrlPressed && !ev.isShiftPressed && !ev.isAltPressed && ev.key == Key.N -> {
+                        onEdit(-1L, selected.atTime(9, 0).toInstant(desktopZone).toEpochMilliseconds())
+                        true
+                    }
+                    !ev.isCtrlPressed && !ev.isShiftPressed && !ev.isAltPressed && ev.key == Key.DirectionLeft -> {
+                        selected = when (mode) {
+                            0 -> selected.minus(DatePeriod(months = 1))
+                            1 -> selected.minus(DatePeriod(days = 7))
+                            else -> selected.minus(DatePeriod(days = 1))
+                        }
+                        true
+                    }
+                    !ev.isCtrlPressed && !ev.isShiftPressed && !ev.isAltPressed && ev.key == Key.DirectionRight -> {
+                        selected = when (mode) {
+                            0 -> selected.plus(DatePeriod(months = 1))
+                            1 -> selected.plus(DatePeriod(days = 7))
+                            else -> selected.plus(DatePeriod(days = 1))
+                        }
+                        true
+                    }
+                    !ev.isCtrlPressed && !ev.isShiftPressed && !ev.isAltPressed && ev.key == Key.T -> {
+                        selected = today
+                        true
+                    }
+                    !ev.isCtrlPressed && !ev.isShiftPressed && !ev.isAltPressed && ev.key == Key.One -> {
+                        mode = 0; DesktopApp.setCalendarMode(0); true
+                    }
+                    !ev.isCtrlPressed && !ev.isShiftPressed && !ev.isAltPressed && ev.key == Key.Two -> {
+                        mode = 1; DesktopApp.setCalendarMode(1); true
+                    }
+                    !ev.isCtrlPressed && !ev.isShiftPressed && !ev.isAltPressed && ev.key == Key.Three -> {
+                        mode = 2; DesktopApp.setCalendarMode(2); true
+                    }
+                    else -> false
+                }
+            }
+            .padding(20.dp),
+    ) {
         // 顶部控制栏：移除常驻教学长文字，统一收纳至问号 Tooltip
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val compactHeader = maxWidth < 680.dp
+            val veryCompact = maxWidth < 540.dp
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text("日历", fontSize = DesignTokens.pageTitle, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-                Spacer(Modifier.width(if (compactHeader) 8.dp else 14.dp))
-                SingleChoiceSegmentedButtonRow(Modifier.width(if (compactHeader) 124.dp else 156.dp).height(34.dp)) {
+                Text("日历", fontSize = if (veryCompact) 18.sp else DesignTokens.pageTitle, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                Spacer(Modifier.width(if (veryCompact) 6.dp else if (compactHeader) 8.dp else 14.dp))
+                SingleChoiceSegmentedButtonRow(Modifier.width(if (veryCompact) 104.dp else if (compactHeader) 124.dp else 156.dp).height(34.dp)) {
                     listOf("月", "周", "日").forEachIndexed { idx, label ->
                         SegmentedButton(
                             selected = mode == idx,
-                            onClick = { mode = idx },
+                            onClick = {
+                                mode = idx
+                                DesktopApp.setCalendarMode(idx)
+                            },
                             icon = {},
                             shape = SegmentedButtonDefaults.itemShape(idx, 3),
                         ) { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
                     }
                 }
-                if (mode != 0) {
+                if (mode != 0 && !veryCompact) {
                     Spacer(Modifier.width(4.dp))
                     DesktopHelpTooltipIcon("拖拽卡片移动时间 · 拖拽底边调整时长（15 分钟对齐）", dark)
                 }
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = {
-                    selected = when (mode) {
-                        0 -> selected.minus(DatePeriod(months = 1))
-                        1 -> selected.minus(DatePeriod(days = 7))
-                        else -> selected.minus(DatePeriod(days = 1))
-                    }
-                }) { Text("‹", fontSize = 15.sp, maxLines = 1, softWrap = false) }
+                TextButton(
+                    modifier = if (compactHeader) Modifier.width(if (veryCompact) 26.dp else 32.dp) else Modifier,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                    onClick = {
+                        selected = when (mode) {
+                            0 -> selected.minus(DatePeriod(months = 1))
+                            1 -> selected.minus(DatePeriod(days = 7))
+                            else -> selected.minus(DatePeriod(days = 1))
+                        }
+                    },
+                ) { Text("‹", fontSize = 15.sp, maxLines = 1, softWrap = false) }
                 val rangeTitle = when (mode) {
-                    0 -> "${selected.year} 年 ${selected.month.number} 月"
+                    0 -> if (veryCompact) "${selected.year}/${selected.month.number}" else "${selected.year} 年 ${selected.month.number} 月"
                     1 -> {
                         val end = weekStart.plus(DatePeriod(days = 6))
-                        "${weekStart.month.number}/${weekStart.day} – ${end.month.number}/${end.day}"
+                        "${weekStart.month.number}/${weekStart.day}–${end.month.number}/${end.day}"
                     }
-                    else -> "${selected.year} 年 ${selected.month.number} 月 ${selected.day} 日"
+                    else -> if (compactHeader) "${selected.month.number}月${selected.day}日"
+                        else "${selected.year} 年 ${selected.month.number} 月 ${selected.day} 日"
                 }
                 Text(
                     rangeTitle,
-                    fontSize = if (compactHeader) 13.5.sp else 15.sp,
+                    fontSize = if (veryCompact) 12.5.sp else if (compactHeader) 13.5.sp else 15.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     softWrap = false,
                 )
-                TextButton(onClick = {
-                    selected = when (mode) {
-                        0 -> selected.plus(DatePeriod(months = 1))
-                        1 -> selected.plus(DatePeriod(days = 7))
-                        else -> selected.plus(DatePeriod(days = 1))
-                    }
-                }) { Text("›", fontSize = 15.sp, maxLines = 1, softWrap = false) }
-                TextButton(onClick = { selected = today }) { Text("今天", maxLines = 1, softWrap = false) }
+                TextButton(
+                    modifier = if (compactHeader) Modifier.width(if (veryCompact) 26.dp else 32.dp) else Modifier,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                    onClick = {
+                        selected = when (mode) {
+                            0 -> selected.plus(DatePeriod(months = 1))
+                            1 -> selected.plus(DatePeriod(days = 7))
+                            else -> selected.plus(DatePeriod(days = 1))
+                        }
+                    },
+                ) { Text("›", fontSize = 15.sp, maxLines = 1, softWrap = false) }
+                TextButton(
+                    onClick = { selected = today },
+                    modifier = if (compactHeader) Modifier.width(if (veryCompact) 36.dp else 44.dp) else Modifier,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                ) { Text("今天", fontSize = 12.sp, maxLines = 1, softWrap = false) }
                 Spacer(Modifier.width(4.dp))
                 Button(
                     onClick = { onEdit(-1L, TaskTime.defaultDateDueMillis(selected, desktopZone)) },
                     shape = RoundedCornerShape(DesignTokens.button),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                        horizontal = if (compactHeader) 10.dp else 14.dp,
+                        horizontal = if (compactHeader) 8.dp else 14.dp,
                         vertical = 6.dp,
                     ),
                     modifier = Modifier.height(36.dp),
                 ) {
-                    Icon(Icons.Filled.Add, null, Modifier.size(16.dp))
+                    Icon(Icons.Filled.Add, if (compactHeader) "新建待办" else null, Modifier.size(16.dp))
                     if (!compactHeader) {
                         Spacer(Modifier.width(4.dp))
                         Text("新建待办", fontSize = 13.sp, maxLines = 1, softWrap = false)
@@ -318,67 +398,87 @@ private fun MonthSplitView(
     val db = DesktopApp.db
     val year = selected.year
     val month = selected.month.number
-    Row(Modifier.fillMaxSize()) {
-        // 左侧：月历网格
-        Surface(
-            modifier = Modifier.weight(1.15f).fillMaxHeight().padding(end = 16.dp),
-            shape = RoundedCornerShape(DesignTokens.panel),
-            color = MaterialTheme.colorScheme.surface,
-            border = Pal.softCardBorder(MaterialTheme.colorScheme),
-        ) {
-            Column(Modifier.fillMaxSize().padding(14.dp)) {
-                val first = LocalDate(year, month, 1)
-                val gridStart = first.minus(DatePeriod(days = first.dayOfWeek.ordinal))
-                val cells = remember(year, month) { (0 until 42).map { gridStart.plus(DatePeriod(days = it)) } }
-                Row(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-                    listOf("一", "二", "三", "四", "五", "六", "日").forEach {
-                        Text(it, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.outline)
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val stacked = maxWidth < 680.dp
+        val shortGrid = stacked || maxHeight < 360.dp
+        val narrowCells = !stacked && maxWidth < 780.dp
+        val showAddLabel = !stacked && maxWidth >= 800.dp
+
+        @Composable
+        fun CalendarGrid(modifier: Modifier) {
+            Surface(
+                modifier = modifier,
+                shape = RoundedCornerShape(DesignTokens.panel),
+                color = MaterialTheme.colorScheme.surface,
+                border = Pal.softCardBorder(MaterialTheme.colorScheme),
+            ) {
+                Column(Modifier.fillMaxSize().padding(if (stacked) 6.dp else 14.dp)) {
+                    val first = LocalDate(year, month, 1)
+                    val gridStart = first.minus(DatePeriod(days = first.dayOfWeek.ordinal))
+                    val cells = remember(year, month) { (0 until 42).map { gridStart.plus(DatePeriod(days = it)) } }
+                    Row(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                        listOf("一", "二", "三", "四", "五", "六", "日").forEach {
+                            Text(it, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.outline)
+                        }
                     }
-                }
-                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for (week in 0 until 6) {
-                        Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            cells.subList(week * 7, week * 7 + 7).forEach { day ->
-                                val dayTasks = remember(day, tasks) { tasksOverlapping(tasks, day) }
-                                val isSelected = day == selected
-                                val dayInteraction = remember(day) { MutableInteractionSource() }
-                                val dayHovered by dayInteraction.collectIsHoveredAsState()
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center,
-                                    modifier = Modifier.weight(1f).fillMaxHeight()
-                                        .clip(RoundedCornerShape(DesignTokens.card))
-                                        .background(
-                                            when {
-                                                isSelected -> Pal.selectedBgColor(dark)
-                                                dayHovered -> MaterialTheme.colorScheme.surfaceContainerHigh
-                                                else -> Color.Transparent
+                    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        for (week in 0 until 6) {
+                            Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                cells.subList(week * 7, week * 7 + 7).forEach { day ->
+                                    val dayTasks = remember(day, tasks) { tasksOverlapping(tasks, day) }
+                                    val isSelected = day == selected
+                                    val dayInteraction = remember(day) { MutableInteractionSource() }
+                                    val dayHovered by dayInteraction.collectIsHoveredAsState()
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center,
+                                        modifier = Modifier.weight(1f).fillMaxHeight()
+                                            .clip(RoundedCornerShape(DesignTokens.card))
+                                            .background(
+                                                when {
+                                                    isSelected -> Pal.selectedBgColor(dark)
+                                                    dayHovered -> MaterialTheme.colorScheme.surfaceContainerHigh
+                                                    else -> Color.Transparent
+                                                }
+                                            )
+                                            .then(
+                                                if (isSelected) Modifier.border(1.dp, Pal.selectedTextColor(dark).copy(alpha = 0.65f), RoundedCornerShape(DesignTokens.card))
+                                                else Modifier
+                                            )
+                                            .hoverable(dayInteraction)
+                                            .clickable { onSelect(day) },
+                                    ) {
+                                        Text(
+                                            "${day.day}",
+                                            lineHeight = 15.sp,
+                                            fontSize = 13.sp,
+                                            fontWeight = if (day == today || isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = when {
+                                                day == today -> Pal.todayTimeColor(dark)
+                                                isSelected -> Pal.selectedTextColor(dark)
+                                                day.month.number != month -> MaterialTheme.colorScheme.outline
+                                                else -> MaterialTheme.colorScheme.onSurface
+                                            },
+                                        )
+                                        if (!shortGrid) Spacer(Modifier.height(4.dp))
+                                        if (dayTasks.isNotEmpty() && (shortGrid || narrowCells || dayTasks.size > 12)) {
+                                            Text(
+                                                "${dayTasks.size}项",
+                                                fontSize = 10.sp,
+                                                lineHeight = 11.sp,
+                                                maxLines = 1,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                        } else if (dayTasks.isNotEmpty()) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                dayTasks.take(3).forEach { t ->
+                                                    Box(Modifier.size(5.dp).background(Pal.priorityRing(t.priority, dark), CircleShape))
+                                                }
+                                                if (dayTasks.size > 3) {
+                                                    Text("+${dayTasks.size - 3}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                                                }
                                             }
-                                        )
-                                        .then(
-                                            if (isSelected) Modifier.border(1.dp, Pal.selectedTextColor(dark).copy(alpha = 0.65f), RoundedCornerShape(DesignTokens.card))
-                                            else Modifier
-                                        )
-                                        .hoverable(dayInteraction)
-                                        .clickable { onSelect(day) },
-                                ) {
-                                    Text(
-                                        "${day.day}",
-                                        fontSize = 13.sp,
-                                        fontWeight = if (day == today || isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = when {
-                                            day == today -> Pal.todayTimeColor(dark)
-                                            isSelected -> Pal.selectedTextColor(dark)
-                                            day.month.number != month -> MaterialTheme.colorScheme.outline
-                                            else -> MaterialTheme.colorScheme.onSurface
-                                        },
-                                    )
-                                    Spacer(Modifier.height(4.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        dayTasks.take(3).forEach { t ->
-                                            Box(Modifier.size(5.dp).background(Pal.priorityRing(t.priority, dark), CircleShape))
                                         }
-                                        if (dayTasks.size > 3) Text("+${dayTasks.size - 3}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                                     }
                                 }
                             }
@@ -388,131 +488,150 @@ private fun MonthSplitView(
             }
         }
 
-        // 右侧：选中日任务列表
-        Surface(
-            modifier = Modifier.weight(0.85f).fillMaxHeight(),
-            shape = RoundedCornerShape(DesignTokens.panel),
-            color = MaterialTheme.colorScheme.surface,
-            border = Pal.softCardBorder(MaterialTheme.colorScheme),
-        ) {
-            Column(Modifier.fillMaxSize().padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        dateHead(selected.atStartOfDayIn(desktopZone).toEpochMilliseconds()),
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = {
-                        onEdit(-1L, TaskTime.defaultDateDueMillis(selected, desktopZone))
-                    }) {
-                        Icon(Icons.Filled.Add, null, Modifier.size(15.dp))
-                        Spacer(Modifier.width(3.dp))
-                        Text("添加这一天的待办", fontSize = 12.sp, maxLines = 1, softWrap = false)
+        @Composable
+        fun Agenda(modifier: Modifier) {
+            Surface(
+                modifier = modifier,
+                shape = RoundedCornerShape(DesignTokens.panel),
+                color = MaterialTheme.colorScheme.surface,
+                border = Pal.softCardBorder(MaterialTheme.colorScheme),
+            ) {
+                Column(Modifier.fillMaxSize().padding(if (stacked) 8.dp else 16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            dateHead(selected.atStartOfDayIn(desktopZone).toEpochMilliseconds()),
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                        )
+                        TextButton(onClick = {
+                            onEdit(-1L, TaskTime.defaultDateDueMillis(selected, desktopZone))
+                        }) {
+                            Icon(Icons.Filled.Add, "添加这一天的待办", Modifier.size(15.dp))
+                            if (showAddLabel) {
+                                Spacer(Modifier.width(3.dp))
+                                Text("添加待办", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                            }
+                        }
                     }
-                }
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
-                val dayList = remember(selected, tasks) { tasksOverlapping(tasks, selected) }
-                    .sortedWith(compareByDescending<Tasks> { it.priority }.thenBy { it.due!! })
-                val dayListState = rememberLazyListState()
-                Box(Modifier.fillMaxSize()) {
-                    LazyColumn(
-                        state = dayListState,
-                        modifier = Modifier.fillMaxSize().padding(end = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        items(dayList.size, key = { "c-${dayList[it]._id}" }) { i ->
-                            val t = dayList[i]
-                            val done = t.done != 0L
-                            var rowMenuOpen by remember(t._id) { mutableStateOf(false) }
-                            val rowProject = t.project_id?.let { projectsById[it] }
-                            Box {
-                                Row(
-                                    verticalAlignment = Alignment.Top,
-                                    modifier = Modifier.fillMaxWidth()
-                                        .clip(RoundedCornerShape(DesignTokens.button))
-                                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                        .pointerInput(t._id) {
-                                            awaitPointerEventScope {
-                                                while (true) {
-                                                    val ev = awaitPointerEvent()
-                                                    if (ev.type == PointerEventType.Press && ev.buttons.isSecondaryPressed) rowMenuOpen = true
+                    HorizontalDivider(Modifier.padding(vertical = if (stacked) 2.dp else 10.dp))
+                    val dayList = remember(selected, tasks) { tasksOverlapping(tasks, selected) }
+                        .sortedWith(compareByDescending<Tasks> { it.priority }.thenBy { it.due!! })
+                    val dayListState = rememberLazyListState()
+                    Box(Modifier.fillMaxSize()) {
+                        LazyColumn(
+                            state = dayListState,
+                            modifier = Modifier.fillMaxSize().padding(end = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            items(dayList.size, key = { "c-${dayList[it]._id}" }) { i ->
+                                val t = dayList[i]
+                                val done = t.done != 0L
+                                var rowMenuOpen by remember(t._id) { mutableStateOf(false) }
+                                val rowProject = t.project_id?.let { projectsById[it] }
+                                Box {
+                                    Row(
+                                        verticalAlignment = Alignment.Top,
+                                        modifier = Modifier.fillMaxWidth()
+                                            .clip(RoundedCornerShape(DesignTokens.button))
+                                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                            .pointerInput(t._id) {
+                                                awaitPointerEventScope {
+                                                    while (true) {
+                                                        val ev = awaitPointerEvent()
+                                                        if (ev.type == PointerEventType.Press && ev.buttons.isSecondaryPressed) rowMenuOpen = true
+                                                    }
+                                                }
+                                            }
+                                            .clickable { onEdit(t._id, null) }
+                                            .padding(vertical = 10.dp, horizontal = 10.dp),
+                                    ) {
+                                        Checkbox(
+                                            checked = done,
+                                            onCheckedChange = { checked ->
+                                                val now = System.currentTimeMillis()
+                                                if (checked) {
+                                                    db.yiqi.tasksQueries.markCompleted(now, now, t._id)
+                                                } else {
+                                                    db.yiqi.tasksQueries.unmarkTask(now, t._id)
+                                                }
+                                                DesktopApp.bump()
+                                            },
+                                            modifier = Modifier.size(18.dp).padding(top = 1.dp),
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                t.title,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                fontSize = 14.sp,
+                                                lineHeight = 20.sp,
+                                                textDecoration = if (done) TextDecoration.LineThrough else null,
+                                                color = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            if (rowProject != null) {
+                                                val tint = projectTint(rowProject, dark)
+                                                val projectText = Pal.projectTextTint(
+                                                    Color(rowProject.color.toInt()), dark,
+                                                    softBg = MaterialTheme.colorScheme.surfaceContainerLow,
+                                                )
+                                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
+                                                    Box(Modifier.size(7.dp).clip(CircleShape).background(tint))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text(rowProject.title, fontSize = 12.sp, color = projectText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 }
                                             }
                                         }
-                                        .clickable { onEdit(t._id, null) }
-                                        .padding(vertical = 10.dp, horizontal = 10.dp),
-                                ) {
-                                    Checkbox(
-                                        checked = done,
-                                        onCheckedChange = { checked ->
-                                            val now = System.currentTimeMillis()
-                                            if (checked) {
-                                                db.yiqi.tasksQueries.markCompleted(now, now, t._id)
-                                            } else {
-                                                db.yiqi.tasksQueries.unmarkTask(now, t._id)
-                                            }
-                                            DesktopApp.bump()
-                                        },
-                                        modifier = Modifier.size(18.dp).padding(top = 1.dp),
-                                    )
-                                    Spacer(Modifier.width(10.dp))
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            t.title,
-                                            fontSize = 14.sp,
-                                            lineHeight = 20.sp,
-                                            textDecoration = if (done) TextDecoration.LineThrough else null,
-                                            color = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                        Spacer(Modifier.width(8.dp))
+                                        val nowMs = System.currentTimeMillis()
+                                        val todayDate = remember(nowMs / 60_000L) { local(nowMs).date }
+                                        val badge = formatTaskTimeBadge(
+                                            TaskTime.classify(done, t.due, t.end, desktopZone, nowMs),
+                                            t.due,
+                                            t.end,
+                                            todayDate,
+                                            desktopZone,
                                         )
-                                        if (rowProject != null) {
-                                            val tint = projectTint(rowProject, dark)
-                                            val projectText = Pal.projectTextTint(
-                                                Color(rowProject.color.toInt()), dark,
-                                                softBg = MaterialTheme.colorScheme.surfaceContainerLow,
-                                            )
-                                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
-                                                Box(Modifier.size(7.dp).clip(CircleShape).background(tint))
-                                                Spacer(Modifier.width(4.dp))
-                                                Text(rowProject.title, fontSize = 12.sp, color = projectText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            }
-                                        }
+                                        Text(
+                                            badge.text,
+                                            fontSize = 12.sp,
+                                            color = when (badge.tone) {
+                                                TaskTimeBadgeTone.DANGER -> Pal.dangerColor(dark)
+                                                TaskTimeBadgeTone.WARNING -> Pal.priorityColor(2L, dark)
+                                                TaskTimeBadgeTone.ACCENT -> MaterialTheme.colorScheme.primary
+                                                TaskTimeBadgeTone.NORMAL, TaskTimeBadgeTone.MUTED -> MaterialTheme.colorScheme.outline
+                                            },
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(top = 2.dp),
+                                        )
                                     }
-                                    Spacer(Modifier.width(8.dp))
-                                    val nowMs = System.currentTimeMillis()
-                                    val todayDate = remember(nowMs / 60_000L) { local(nowMs).date }
-                                    val badge = formatTaskTimeBadge(
-                                        TaskTime.classify(done, t.due, t.end, desktopZone, nowMs),
-                                        t.due,
-                                        t.end,
-                                        todayDate,
-                                        desktopZone,
-                                    )
-                                    Text(
-                                        badge.text,
-                                        fontSize = 12.sp,
-                                        color = when (badge.tone) {
-                                            TaskTimeBadgeTone.DANGER -> Pal.dangerColor(dark)
-                                            TaskTimeBadgeTone.WARNING -> Pal.priorityColor(2L, dark)
-                                            TaskTimeBadgeTone.ACCENT -> MaterialTheme.colorScheme.primary
-                                            TaskTimeBadgeTone.NORMAL, TaskTimeBadgeTone.MUTED -> MaterialTheme.colorScheme.outline
-                                        },
-                                        maxLines = 1,
-                                        modifier = Modifier.padding(top = 2.dp),
-                                    )
-                                }
-                                DesktopContextMenu(expanded = rowMenuOpen, offset = DpOffset(80.dp, 0.dp), onDismissRequest = { rowMenuOpen = false }) {
-                                    DesktopMenuItem("编辑待办", Icons.Filled.Edit) { rowMenuOpen = false; onEdit(t._id, null) }
-                                    DesktopMenuItem("移至项目…", Icons.Filled.Add) { rowMenuOpen = false; onMoveTaskToProject(t) }
+                                    DesktopContextMenu(expanded = rowMenuOpen, offset = DpOffset(80.dp, 0.dp), onDismissRequest = { rowMenuOpen = false }) {
+                                        DesktopMenuItem("编辑待办", Icons.Filled.Edit) { rowMenuOpen = false; onEdit(t._id, null) }
+                                        DesktopMenuItem("移至项目…", Icons.Filled.Add) { rowMenuOpen = false; onMoveTaskToProject(t) }
+                                    }
                                 }
                             }
+                            if (dayList.isEmpty()) {
+                                item { EmptyMascotState("这一天还没有待办", kind = DomainKind.TASK) }
+                            }
                         }
-                        if (dayList.isEmpty()) {
-                            item { EmptyMascotState("这一天还没有待办", kind = DomainKind.TASK) }
-                        }
+                        DesktopVerticalScrollbar(dayListState)
                     }
-                    DesktopVerticalScrollbar(dayListState)
                 }
+            }
+        }
+
+        if (stacked) {
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                CalendarGrid(Modifier.fillMaxWidth().height(248.dp))
+                Agenda(Modifier.fillMaxWidth().weight(1f))
+            }
+        } else {
+            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                CalendarGrid(Modifier.weight(1.15f).fillMaxHeight())
+                Agenda(Modifier.weight(0.85f).fillMaxHeight())
             }
         }
     }
@@ -520,18 +639,19 @@ private fun MonthSplitView(
 
 /* ---------------- 周 / 日时间轴（支持鼠标拖拽整体平移与底边调时长） ---------------- */
 
-private data class DesktopTBlock(
+internal data class DesktopTBlock(
     val task: Tasks,
     val start: Int,
     val actualEnd: Int?,
     val visualEnd: Int,
     val lane: Int,
     val lanes: Int,
-    /** 周视图把同一时段的多条任务收拢成一张「N 项待办」卡片时的数量。 */
-    val groupCount: Int = 1,
+    val groupedTasks: List<Tasks> = emptyList(),
     val continuedFromPrev: Boolean = false,
     val continuedToNext: Boolean = false,
-)
+) {
+    val groupCount get() = groupedTasks.size.coerceAtLeast(1)
+}
 
 private const val DAY_MINUTES = TimelineDragMath.DAY_MINUTES
 private const val MIN_BLOCK_MINUTES = 36
@@ -564,7 +684,7 @@ private fun minOfDay(millis: Long): Int {
     return t.hour * 60 + t.minute
 }
 
-private fun layoutBlocks(tasks: List<Tasks>, day: LocalDate, groupOverlaps: Boolean = false): List<DesktopTBlock> {
+internal fun layoutBlocks(tasks: List<Tasks>, day: LocalDate, maxLanes: Int): List<DesktopTBlock> {
     data class RawItem(
         val task: Tasks,
         val start: Int,
@@ -607,25 +727,6 @@ private fun layoutBlocks(tasks: List<Tasks>, day: LocalDate, groupOverlaps: Bool
             clusterEnd = maxOf(clusterEnd, items[j].visualEnd)
         }
         val cluster = items.subList(i, j + 1)
-        // 周视图列宽有限：同一时段多条任务收拢为一张可读卡片，避免 3 条并排截断成「的即…」
-        if (groupOverlaps && cluster.size > 1) {
-            val first = cluster.minByOrNull { it.start } ?: cluster.first()
-            out.add(
-                DesktopTBlock(
-                    first.task,
-                    cluster.minOf { it.start },
-                    null,
-                    clusterEnd,
-                    0,
-                    1,
-                    cluster.size,
-                    first.continuedFromPrev,
-                    first.continuedToNext,
-                )
-            )
-            i = j + 1
-            continue
-        }
         val laneEnds = mutableListOf<Int>()
         val assigned = mutableListOf<Int>()
         for (item in cluster) {
@@ -634,6 +735,20 @@ private fun layoutBlocks(tasks: List<Tasks>, day: LocalDate, groupOverlaps: Bool
             assigned.add(lane)
         }
         val lanes = laneEnds.size
+        // 以实际并发列数判断，首尾相接的长串任务不按总条数误折叠。
+        if (lanes > maxLanes) {
+            out.add(DesktopTBlock(
+                task = cluster.first().task,
+                start = cluster.first().start,
+                actualEnd = null,
+                visualEnd = clusterEnd,
+                lane = 0,
+                lanes = 1,
+                groupedTasks = cluster.map { it.task },
+            ))
+            i = j + 1
+            continue
+        }
         cluster.forEachIndexed { k, item ->
             out.add(
                 DesktopTBlock(
@@ -854,7 +969,8 @@ private fun TimelineGrid(
                             },
                         )
                         Box(Modifier.width(1.dp).fillMaxHeight().background(grid))
-                        val blocks = remember(tasks, day, groupOverlaps) { layoutBlocks(tasks, day, groupOverlaps) }
+                        val maxLanes = if (groupOverlaps) 1 else (maxWidth / 112.dp).toInt().coerceAtLeast(1)
+                        val blocks = remember(tasks, day, maxLanes) { layoutBlocks(tasks, day, maxLanes) }
                         val laneWidth = maxWidth
                         blocks.forEach { block ->
                             TimelineCard(
@@ -913,6 +1029,51 @@ private fun TimelineCard(
     val scheme = MaterialTheme.colorScheme
     val priorityColor = Pal.priorityColor(task.priority, dark)
     val shape = RoundedCornerShape(DesignTokens.chip)
+    if (block.groupCount > 1) {
+        var expanded by remember(day, block.groupedTasks) { mutableStateOf(false) }
+        Box(
+            Modifier.offset(y = timelineHourHeight * (block.start / 60f))
+                .width(width)
+                .height(timelineHourHeight * ((block.visualEnd - block.start) / 60f))
+                .padding(2.dp)
+                .clip(shape)
+                .background(scheme.primaryContainer)
+                .clickable { if (singleDay) expanded = true else onOpenGroup() }
+                .padding(horizontal = 5.dp, vertical = 3.dp),
+        ) {
+            Text(
+                if (singleDay) "${block.groupCount} 项待办 · 点击查看" else "${block.groupCount} 项",
+                fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = scheme.onPrimaryContainer,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+                modifier = Modifier.width(320.dp).heightIn(max = 360.dp),
+            ) {
+                if (block.groupCount > 6) {
+                    Text(
+                        "共 ${block.groupCount} 项，滚动查看更多",
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        fontSize = 12.sp, color = scheme.onSurfaceVariant,
+                    )
+                }
+                block.groupedTasks.forEach { entry ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                "${timeOf(checkNotNull(entry.due))}  ${entry.title}",
+                                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                textDecoration = if (entry.done != 0L) TextDecoration.LineThrough else null,
+                            )
+                        },
+                        onClick = { expanded = false; onEdit(entry._id) },
+                    )
+                }
+            }
+        }
+        return
+    }
     val large = singleDay && width >= 120.dp
 
     // 0 = 空闲，1 = 整体上下平移，2 = 底部边缘调整时长
@@ -1004,7 +1165,7 @@ private fun TimelineCard(
             }
             .clickable {
                 if (!isDragging) {
-                    if (block.groupCount > 1) onOpenGroup() else onEdit(task._id)
+                    onEdit(task._id)
                 }
             },
     ) {
@@ -1025,7 +1186,7 @@ private fun TimelineCard(
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                if (task.done != 0L && block.groupCount <= 1) {
+                if (task.done != 0L) {
                     Box(
                         Modifier.size(12.dp).clip(CircleShape).background(Pal.successColor(dark)),
                         contentAlignment = Alignment.Center,
@@ -1039,11 +1200,7 @@ private fun TimelineCard(
                     }
                 }
                 Text(
-                    if (block.groupCount > 1) {
-                        "${block.groupCount} 项 · ${TimelineDragMath.formatMinutes(block.start)}"
-                    } else {
-                        task.title
-                    },
+                    task.title,
                     fontSize = if (large) 13.sp else 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = if (task.done != 0L) scheme.onSurfaceVariant else scheme.onSurface,
@@ -1053,7 +1210,7 @@ private fun TimelineCard(
                     modifier = Modifier.weight(1f, fill = false),
                 )
             }
-            if (project != null && block.groupCount <= 1) {
+            if (project != null) {
                 val tint = projectTint(project, dark)
                 // 项目名位于优先级色与卡片表面合成的真实背景上：按最终 fill 计算 4.5:1+
                 val projectText = Pal.projectTextTint(Color(project.color.toInt()), dark, softBg = fill)
@@ -1071,9 +1228,7 @@ private fun TimelineCard(
             }
             if (large || isDragging) {
                 Text(
-                    if (block.groupCount > 1) {
-                        "点击查看当天全部"
-                    } else if (isDragging) {
+                    if (isDragging) {
                         timeLabel
                     } else {
                         timeBadge.text
@@ -1090,7 +1245,7 @@ private fun TimelineCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-            } else if (block.groupCount <= 1 && !isDragging && statusTag != null) {
+            } else if (!isDragging && statusTag != null) {
                 Text(
                     timeBadge.text,
                     fontSize = 12.sp,

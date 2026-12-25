@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -141,7 +143,7 @@ fun PlanQuadrantsBoard(
     onConvertLegacyTask: (Tasks) -> Unit = {},
     onAddSubtask: (Tasks) -> Unit = {},
     onDuplicate: (Tasks) -> Unit = {},
-    onQuickInputFocusChange: (Boolean) -> Unit = {},
+    onQuickInputFocusChange: (String, Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
     emptyHint: String? = null,
 ) {
@@ -334,7 +336,7 @@ private fun PlanQuadrantWindow(
     onConvertLegacyTask: (Tasks) -> Unit = {},
     onAddSubtask: (Tasks) -> Unit = {},
     onDuplicate: (Tasks) -> Unit = {},
-    onQuickInputFocusChange: (Boolean) -> Unit = {},
+    onQuickInputFocusChange: (String, Boolean) -> Unit = { _, _ -> },
     highlighted: Boolean = false,
     draggingTaskId: Long? = null,
     onColumnBounds: (Rect) -> Unit = {},
@@ -444,7 +446,7 @@ private fun PlanQuadrantWindow(
                     ),
                     cursorBrush = SolidColor(style.accent),
                     modifier = Modifier.weight(1f).height(30.dp)
-                        .onFocusChanged { onQuickInputFocusChange(it.isFocused) }
+                        .onFocusChanged { onQuickInputFocusChange(quadrant.name, it.isFocused) }
                         .onPreviewKeyEvent { ev ->
                             if (ev.shouldCommitOnEnter(quickText.composition)) {
                                 submitQuick()
@@ -542,6 +544,7 @@ private fun PlanQuadrantWindow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PlanQuadrantTaskCard(
     dark: Boolean,
@@ -723,9 +726,10 @@ private fun PlanQuadrantTaskCard(
                     }
                 }
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(start = 26.dp),
                 ) {
                     if (project != null) {
@@ -762,22 +766,6 @@ private fun PlanQuadrantTaskCard(
                                 "步骤 ${subProgress.first}/${subProgress.second}",
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                    if (task.priority == 3L) {
-                        Box(
-                            Modifier
-                                .clip(RoundedCornerShape(DesignTokens.chip))
-                                .background(Pal.prioritySoftBg(3L, dark))
-                                .padding(horizontal = 5.dp, vertical = 1.dp),
-                        ) {
-                            Text(
-                                "高优先级",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Pal.priorityColor(3L, dark),
                                 maxLines = 1,
                             )
                         }

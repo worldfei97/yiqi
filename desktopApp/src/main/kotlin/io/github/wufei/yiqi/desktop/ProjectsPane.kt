@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
@@ -377,13 +378,10 @@ fun ProjectsPane(
                                 modifier = Modifier.widthIn(min = 140.dp, max = if (compactBar) 170.dp else 230.dp)
                                     .width(if (compactBar) 164.dp else 230.dp),
                             )
-                            if (compactBar) {
+                            if (compactBar && searchQuery.isEmpty()) {
                                 DesktopTooltip("收起搜索") {
                                     IconButton(
-                                        onClick = {
-                                            if (searchQuery.isNotEmpty()) onSearchChange("")
-                                            compactSearchExpanded = false
-                                        },
+                                        onClick = { compactSearchExpanded = false },
                                         modifier = Modifier.size(32.dp),
                                     ) { Icon(Icons.Filled.Close, "收起搜索", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline) }
                                 }
@@ -474,8 +472,9 @@ fun ProjectsPane(
                             EmptyMascotState(
                                 text = when {
                                     searchQuery.isNotBlank() -> "没有匹配的项目"
-                                    statusFilter == ProjectListStatusFilter.ARCHIVED -> "还没有已归档的项目"
-                                    statusFilter == ProjectListStatusFilter.COMPLETED -> "还没有已完成的项目"
+                                    statusFilter == ProjectListStatusFilter.ARCHIVED -> "暂无已归档的项目"
+                                    statusFilter == ProjectListStatusFilter.COMPLETED -> "暂无已完成的项目"
+                                    statusFilter == ProjectListStatusFilter.ACTIVE && summaries.isNotEmpty() -> "暂无进行中的项目"
                                     else -> "还没有项目"
                                 },
                                 kind = DomainKind.TASK,
@@ -680,11 +679,12 @@ fun ProjectsPane(
                                 )
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxWidth()) {
+                                val textTint = Pal.projectTextTint(Color(proj.color.toInt()), dark)
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text("主任务进度", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                                         Spacer(Modifier.weight(1f))
-                                        Text(progressText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = tint)
+                                        Text(progressText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = textTint)
                                     }
                                     Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(Pal.radiusCapsule)).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
                                         if (summary.totalTasks > 0) {
@@ -720,7 +720,8 @@ fun ProjectsPane(
                                         .clickable { onEditTask(nt._id, null, null, false) }
                                         .padding(horizontal = 10.dp, vertical = 6.dp),
                                 ) {
-                                    Text("下一项", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = tint)
+                                    val nextTextTint = Pal.projectTextTint(Color(proj.color.toInt()), dark)
+                                    Text("下一项", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = nextTextTint)
                                     Spacer(Modifier.width(8.dp))
                                     Box(Modifier.size(15.dp).clip(CircleShape).border(1.8.dp, tint, CircleShape).clickable { toggleDone(nt) })
                                     Spacer(Modifier.width(7.dp))
@@ -866,7 +867,7 @@ fun ProjectsPane(
                             }
                             if (onCreateProjectTaskDetailed != null) {
                                 onCreateProjectTaskDetailed(
-                                    proj._id,
+                                    draft.projectId ?: proj._id,
                                     draft.due,
                                     draft.priority.toLong().takeIf { it > 0L },
                                     draft.title.ifBlank { null },
@@ -875,7 +876,7 @@ fun ProjectsPane(
                                     cancel,
                                 )
                             } else {
-                                onCreateProjectTask(proj._id, draft.due, draft.priority.toLong().takeIf { it > 0L }, false)
+                                onCreateProjectTask(draft.projectId ?: proj._id, draft.due, draft.priority.toLong().takeIf { it > 0L }, false)
                                 quickMode = 0
                                 clear()
                             }
@@ -1579,8 +1580,29 @@ private fun ProjectListCard(
     val interaction = remember(p._id) { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     var menuOpen by remember(p._id) { mutableStateOf(false) }
+    var iconMenuOpen by remember(p._id) { mutableStateOf(false) }
     var menuOffset by remember(p._id) { mutableStateOf(DpOffset.Zero) }
     val density = LocalDensity.current
+
+    @Composable
+    fun ProjectMenuContent(onDismiss: () -> Unit) {
+        DesktopMenuItem("打开项目详情", Icons.Filled.Edit) { onDismiss(); onOpen() }
+        DesktopMenuItem("编辑项目", Icons.Filled.Edit) { onDismiss(); onEdit() }
+        DesktopMenuItem("保存为模板", Icons.Filled.Share) { onDismiss(); onSaveTemplate() }
+        DesktopMenuItem(if (p.pin == 0L) "置顶项目" else "取消置顶", IcPushPin) { onDismiss(); onTogglePin() }
+        DesktopMenuItem("上移", Icons.Filled.KeyboardArrowUp) { onDismiss(); onMove(true) }
+        DesktopMenuItem("下移", Icons.Filled.KeyboardArrowDown) { onDismiss(); onMove(false) }
+        DesktopMenuDivider()
+        if (p.status == ProjectMath.ProjectStatus.ACTIVE) {
+            DesktopMenuItem("完成项目", Icons.Filled.Check) { onDismiss(); onComplete() }
+            DesktopMenuItem("归档项目", IcDone) { onDismiss(); onArchive() }
+        } else {
+            DesktopMenuItem("恢复进行中", Icons.Filled.Check) { onDismiss(); onReopen() }
+        }
+        DesktopMenuDivider()
+        DesktopMenuItem("删除项目", Icons.Filled.Delete, color = Pal.dangerColor(dark)) { onDismiss(); onDelete() }
+    }
+
     Box(Modifier.fillMaxWidth()) {
         Surface(
             modifier = Modifier.fillMaxWidth().hoverable(interaction)
@@ -1590,7 +1612,7 @@ private fun ProjectListCard(
                             val ev = awaitPointerEvent()
                             if (ev.type == PointerEventType.Press && ev.buttons.isSecondaryPressed) {
                                 val pos = ev.changes.firstOrNull()?.position
-                                if (pos != null) menuOffset = with(density) { DpOffset(pos.x.toDp(), pos.y.toDp() - 120.dp) }
+                                if (pos != null) menuOffset = with(density) { DpOffset(pos.x.toDp(), pos.y.toDp() - size.height.toDp()) }
                                 menuOpen = true
                             }
                         }
@@ -1652,9 +1674,14 @@ private fun ProjectListCard(
                         Text("逾期 ${item.summary.overdueCount}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Pal.dangerColor(dark), maxLines = 1)
                     }
                 }
-                if (hovered || menuOpen) {
-                    IconButton(onClick = { menuOffset = DpOffset((-210).dp, 0.dp); menuOpen = true }, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Filled.MoreVert, "项目操作", Modifier.size(17.dp), tint = MaterialTheme.colorScheme.outline)
+                if (hovered || menuOpen || iconMenuOpen) {
+                    Box {
+                        IconButton(onClick = { iconMenuOpen = true }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Filled.MoreVert, "项目操作", Modifier.size(17.dp), tint = MaterialTheme.colorScheme.outline)
+                        }
+                        DesktopContextMenu(expanded = iconMenuOpen, offset = DpOffset(0.dp, 0.dp), onDismissRequest = { iconMenuOpen = false }) {
+                            ProjectMenuContent { iconMenuOpen = false }
+                        }
                     }
                 } else {
                     Spacer(Modifier.size(28.dp))
@@ -1662,21 +1689,7 @@ private fun ProjectListCard(
             }
         }
         DesktopContextMenu(expanded = menuOpen, offset = menuOffset, onDismissRequest = { menuOpen = false }) {
-            DesktopMenuItem("打开项目详情", Icons.Filled.Edit) { menuOpen = false; onOpen() }
-            DesktopMenuItem("编辑项目", Icons.Filled.Edit) { menuOpen = false; onEdit() }
-            DesktopMenuItem("保存为模板", Icons.Filled.Share) { menuOpen = false; onSaveTemplate() }
-            DesktopMenuItem(if (p.pin == 0L) "置顶项目" else "取消置顶", IcPushPin) { menuOpen = false; onTogglePin() }
-            DesktopMenuItem("上移", Icons.Filled.KeyboardArrowUp) { menuOpen = false; onMove(true) }
-            DesktopMenuItem("下移", Icons.Filled.KeyboardArrowDown) { menuOpen = false; onMove(false) }
-            DesktopMenuDivider()
-            if (p.status == ProjectMath.ProjectStatus.ACTIVE) {
-                DesktopMenuItem("完成项目", Icons.Filled.Check) { menuOpen = false; onComplete() }
-                DesktopMenuItem("归档项目", IcDone) { menuOpen = false; onArchive() }
-            } else {
-                DesktopMenuItem("恢复进行中", Icons.Filled.Check) { menuOpen = false; onReopen() }
-            }
-            DesktopMenuDivider()
-            DesktopMenuItem("删除项目", Icons.Filled.Delete, color = Pal.dangerColor(dark)) { menuOpen = false; onDelete() }
+            ProjectMenuContent { menuOpen = false }
         }
     }
 }
@@ -1745,7 +1758,7 @@ private fun ProjectMainTaskCard(
                                 val ev = awaitPointerEvent()
                                 if (ev.type == PointerEventType.Press && ev.buttons.isSecondaryPressed) {
                                     val pos = ev.changes.firstOrNull()?.position
-                                    if (pos != null) menuOffset = with(density) { DpOffset(pos.x.toDp(), pos.y.toDp() - 160.dp) }
+                                    if (pos != null) menuOffset = with(density) { DpOffset(pos.x.toDp(), pos.y.toDp() - size.height.toDp()) }
                                     menuOpen = true
                                 }
                             }
@@ -1780,13 +1793,14 @@ private fun ProjectMainTaskCard(
                             ) { Text("子任务已全完成 · 点击完成", fontSize = 12.sp, color = Candy.ink(DomainKind.TASK, dark)) }
                         }
                     }
-                    Spacer(Modifier.height(4.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box(Modifier.width(110.dp).height(5.dp).clip(RoundedCornerShape(Pal.radiusCapsule)).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
-                            Box(Modifier.fillMaxWidth(item.progress.coerceIn(0f, 1f)).fillMaxHeight().clip(RoundedCornerShape(Pal.radiusCapsule)).background(accent))
+                    if (item.totalSubs > 0) {
+                        Spacer(Modifier.height(4.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(Modifier.width(110.dp).height(5.dp).clip(RoundedCornerShape(Pal.radiusCapsule)).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+                                Box(Modifier.fillMaxWidth(item.progress.coerceIn(0f, 1f)).fillMaxHeight().clip(RoundedCornerShape(Pal.radiusCapsule)).background(accent))
+                            }
+                            Text("子任务 ${item.doneSubs}/${item.totalSubs}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                         }
-                        Text("子任务 ${item.doneSubs}/${item.totalSubs}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
-                        if (t.due == null) Text("待规划（不计入今天、逾期与提醒）", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                     }
                 }
                 Spacer(Modifier.width(8.dp))
@@ -1832,15 +1846,37 @@ private fun ProjectMainTaskCard(
                 }
                 IconButton(onClick = onToggleExpand, modifier = Modifier.size(26.dp)) {
                     Icon(
-                        if (expanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp,
+                        if (expanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowRight,
                         if (expanded) "收起子任务" else "展开子任务",
                         Modifier.size(16.dp), tint = if (expanded) accent else MaterialTheme.colorScheme.outline,
                     )
                 }
-                if (hovered || menuOpen) {
-                    DesktopTooltip("更多操作") {
-                        IconButton(onClick = { menuOffset = DpOffset(120.dp, 0.dp); menuOpen = true }, modifier = Modifier.size(24.dp)) {
-                            Icon(Icons.Filled.MoreVert, "更多操作", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.outline)
+                var iconMenuOpen by remember(t._id) { mutableStateOf(false) }
+                if (hovered || menuOpen || iconMenuOpen) {
+                    Box {
+                        DesktopTooltip("更多操作") {
+                            IconButton(onClick = { iconMenuOpen = true }, modifier = Modifier.size(24.dp)) {
+                                Icon(Icons.Filled.MoreVert, "更多操作", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.outline)
+                            }
+                        }
+                        DesktopContextMenu(expanded = iconMenuOpen, offset = DpOffset(0.dp, 0.dp), onDismissRequest = { iconMenuOpen = false }) {
+                            DesktopMenuItem(if (done) "标记为未完成" else "标记为已完成", Icons.Filled.Check) { iconMenuOpen = false; onToggleDone() }
+                            DesktopMenuItem("编辑待办", Icons.Filled.Edit) { iconMenuOpen = false; onEdit() }
+                            val today = local(System.currentTimeMillis()).date
+                            DesktopMenuItem("改期到今天", Icons.Filled.Edit) { iconMenuOpen = false; onSchedule(today) }
+                            DesktopMenuItem("改期到明天") { iconMenuOpen = false; onSchedule(today.plus(DatePeriod(days = 1))) }
+                            if (t.due != null && onUnschedule != null) {
+                                DesktopMenuItem("取消排期（放回待规划）") { iconMenuOpen = false; onUnschedule() }
+                            }
+                            DesktopMenuItem("移至项目…") { iconMenuOpen = false; onMoveToProject() }
+                            DesktopMenuItem("上移", Icons.Filled.KeyboardArrowUp) { iconMenuOpen = false; onMoveUp() }
+                            DesktopMenuItem("下移", Icons.Filled.KeyboardArrowDown) { iconMenuOpen = false; onMoveDown() }
+                            DesktopMenuDivider()
+                            DesktopMenuItem("高优先级", color = Pal.priorityColor(3L, dark)) { iconMenuOpen = false; onChangePriority(3L) }
+                            DesktopMenuItem("中优先级", color = Pal.priorityColor(2L, dark)) { iconMenuOpen = false; onChangePriority(2L) }
+                            DesktopMenuItem("低优先级", color = Pal.priorityColor(0L, dark)) { iconMenuOpen = false; onChangePriority(0L) }
+                            DesktopMenuDivider()
+                            DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.dangerColor(dark)) { iconMenuOpen = false; onDelete() }
                         }
                     }
                 }
@@ -2209,6 +2245,7 @@ fun ProjectLinkedNotesDrawer(
     onOpenNote: (Long) -> Unit,
     onUnlinked: (noteTitle: String, onUndo: () -> Unit) -> Unit,
     onClose: () -> Unit,
+    onModalStateChange: (Boolean) -> Unit = {},
 ) {
     val db = DesktopApp.db
     val proj = remember(version, projectId) {
@@ -2218,6 +2255,8 @@ fun ProjectLinkedNotesDrawer(
         ProjectActions.selectLinkedNotesForProject(db, projectId)
     }
     var showLinkDialog by remember(projectId) { mutableStateOf(false) }
+    LaunchedEffect(showLinkDialog) { onModalStateChange(showLinkDialog) }
+    DisposableEffect(Unit) { onDispose { onModalStateChange(false) } }
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
         Surface(
@@ -2348,7 +2387,7 @@ fun ProjectLinkedNotesDrawer(
         LinkNoteToProjectDialog(
             projectId = projectId,
             dark = dark,
-            onLinked = { DesktopApp.bump() },
+            onLinked = {},
             onClose = { showLinkDialog = false },
         )
     }

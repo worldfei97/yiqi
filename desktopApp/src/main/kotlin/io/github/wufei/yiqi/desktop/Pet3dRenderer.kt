@@ -65,6 +65,11 @@ object Pet3dRenderer {
     @Volatile private var lookY = 0f
     @Volatile private var behavior: PetBehaviorState = PetBehaviorState.IDLE
     @Volatile private var motionX = 0f
+    @Volatile private var paused = false
+
+    fun setPaused(value: Boolean) {
+        paused = value
+    }
 
     fun setBehavior(state: PetBehaviorState) {
         behavior = state
@@ -317,6 +322,10 @@ object Pet3dRenderer {
         }
 
         override fun render() {
+            if (paused) {
+                runCatching { Thread.sleep(100L) }
+                return
+            }
             val dt = Gdx.graphics.deltaTime.coerceIn(0f, 0.1f)
             elapsed += dt
 

@@ -42,6 +42,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
@@ -76,6 +77,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
@@ -89,6 +93,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
@@ -109,6 +114,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.swing.Swing
 import kotlinx.coroutines.withContext
 import java.awt.GraphicsEnvironment
+import java.awt.MouseInfo
+import java.awt.Rectangle
+import java.awt.Toolkit
 import java.awt.Window as AwtWindow
 import java.awt.event.WindowEvent
 import java.awt.event.WindowFocusListener
@@ -299,9 +307,20 @@ fun DesktopTooltip(
     shortcut: String? = null,
     content: @Composable () -> Unit,
 ) {
+    var dismissed by remember { mutableStateOf(false) }
     TooltipArea(
+        modifier = Modifier.pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    when (awaitPointerEvent(PointerEventPass.Initial).type) {
+                        PointerEventType.Press -> dismissed = true
+                        PointerEventType.Move -> if (dismissed) dismissed = false
+                    }
+                }
+            }
+        },
         tooltip = {
-            Surface(
+            if (!dismissed) Surface(
                 shape = RoundedCornerShape(DesignTokens.chip),
                 color = MaterialTheme.colorScheme.inverseSurface,
                 contentColor = MaterialTheme.colorScheme.inverseOnSurface,
@@ -443,6 +462,27 @@ fun DesktopMenuDivider() {
     )
 }
 
+/** 返回鼠标所在显示器的有效工作区（扣除任务栏），多显示器下弹窗/浮条不跑回主屏。 */
+internal fun activeMonitorWorkBounds(): Rectangle = runCatching {
+    val ge = GraphicsEnvironment.getLocalGraphicsEnvironment()
+    val pt = MouseInfo.getPointerInfo()?.location
+    if (pt != null) {
+        val dev = ge.screenDevices.firstOrNull { it.defaultConfiguration.bounds.contains(pt) }
+        if (dev != null) {
+            val gc = dev.defaultConfiguration
+            val b = gc.bounds
+            val insets = Toolkit.getDefaultToolkit().getScreenInsets(gc)
+            return Rectangle(
+                b.x + insets.left,
+                b.y + insets.top,
+                (b.width - insets.left - insets.right).coerceAtLeast(320),
+                (b.height - insets.top - insets.bottom).coerceAtLeast(240),
+            )
+        }
+    }
+    ge.maximumWindowBounds
+}.getOrDefault(Rectangle(0, 0, 1280, 720))
+
 /**
  * 自绘 Windows 11 风格右下角柔彩 Toast 浮窗（彻底替代丑陋的 dorkbox Notify）：
  * 无边框透明圆角 + 小栖图标 + 跟随主题与强调色 + 支持直接「完成 / 5分钟后 / 关闭」，不抢焦点。
@@ -457,11 +497,11 @@ fun DesktopToastWindow(
         delay(18_000)
         DesktopApp.dismissActiveToast()
     }
-    val toastWidth = 372
-    val toastHeight = 132
-    val pos = remember {
+    val toastWidth = 384
+    val toastHeight = if (alert.isSummary) 156 else 148
+    val pos = remember(alert) {
         runCatching {
-            val bounds = GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds
+            val bounds = activeMonitorWorkBounds()
             WindowPosition((bounds.x + bounds.width - toastWidth - 18).dp, (bounds.y + bounds.height - toastHeight - 18).dp)
         }.getOrDefault(WindowPosition.Aligned(Alignment.BottomEnd))
     }
@@ -570,24 +610,35 @@ fun DesktopQuickCaptureWindow(
     onOpenMainWindow: () -> Unit,
     onClose: () -> Unit,
 ) {
+    var input by remember { mutableStateOf(TextFieldValue("")) }
+    var pendingAttachments by remember { mutableStateOf<List<StagedDesktopMedia>>(emptyList()) }
+    var pasteHint by remember { mutableStateOf("") }
+    var confirmOpenMainDiscard by remember { mutableStateOf(false) }
+    val audioRecorder = remember { WindowsAudioRecorder() }
+    val focusRequester = remember { FocusRequester() }
+    val submitThrottle = remember { SubmitThrottle(260L) }
+    val scope = rememberCoroutineScope()
+    val attachScroll = rememberScrollState()
+
+    val hasExtraRow = pendingAttachments.isNotEmpty() || pasteHint.isNotBlank() || audioRecorder.recording
     val barWidth = 568
-    val barHeight = 260
-    val pos = remember {
+    val barHeight = if (hasExtraRow) 332 else 260
+    val pos = remember(seq) {
         runCatching {
-            val bounds = GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds
+            val bounds = activeMonitorWorkBounds()
             val x = bounds.x + (bounds.width - barWidth) / 2
-            val y = bounds.y + ((bounds.height - barHeight) * 0.26).toInt().coerceAtLeast(36)
+            val y = bounds.y + ((bounds.height - 332) * 0.24).toInt().coerceAtLeast(36)
             WindowPosition(x.dp, y.dp)
         }.getOrDefault(WindowPosition.Aligned(Alignment.TopCenter))
     }
-
-    var input by remember { mutableStateOf("") }
-    var pendingAttachments by remember { mutableStateOf<List<StagedDesktopMedia>>(emptyList()) }
-    var pasteHint by remember { mutableStateOf("") }
-    val audioRecorder = remember { WindowsAudioRecorder() }
-    val focusRequester = remember { FocusRequester() }
-    val scope = rememberCoroutineScope()
-    val attachScroll = rememberScrollState()
+    val windowState = rememberWindowState(
+        width = barWidth.dp,
+        height = barHeight.dp,
+        position = pos,
+    )
+    LaunchedEffect(barHeight) {
+        windowState.size = androidx.compose.ui.unit.DpSize(barWidth.dp, barHeight.dp)
+    }
 
     fun cleanupStaged() {
         audioRecorder.cancel()
@@ -600,9 +651,19 @@ fun DesktopQuickCaptureWindow(
     }
 
     fun closeWithCleanup() {
+        confirmOpenMainDiscard = false
         cleanupStaged()
-        input = ""
+        input = TextFieldValue("")
         onClose()
+    }
+
+    fun insertClipboardText(text: String) {
+        val cur = input.text
+        val start = input.selection.min.coerceIn(0, cur.length)
+        val end = input.selection.max.coerceIn(start, cur.length)
+        val next = cur.substring(0, start) + text + cur.substring(end)
+        val cursor = start + text.length
+        input = TextFieldValue(next, TextRange(cursor))
     }
 
     fun pasteMedia() {
@@ -635,27 +696,33 @@ fun DesktopQuickCaptureWindow(
         if (audioRecorder.recording) {
             stopRecordingToPending()
         }
-        val text = input.trim()
+        val text = input.text.trim()
         if (text.isEmpty() && pendingAttachments.isEmpty()) return
-        val now = System.currentTimeMillis()
-        val toSave = pendingAttachments.map { m ->
-            val file = DesktopApp.mediaDir.resolve(m.path)
-            val size = if (m.size > 0L) m.size else file.takeIf { it.isFile }?.length() ?: 0L
-            val hash = m.sha256.ifBlank { runCatching { NoteUtils.sha256(file) }.getOrDefault("") }
-            IdeaActions.IdeaAttachmentInput(
-                path = m.path,
-                mime = m.mime,
-                size = size,
-                duration = m.duration,
-                sha256 = hash,
-            )
-        }
-        IdeaActions.createIdea(DesktopApp.db, text, toSave, now)
+        if (!submitThrottle.tryAcquire(text, System.currentTimeMillis())) return
+        val stagedSnapshot = pendingAttachments.toList()
         pendingAttachments = emptyList()
         pasteHint = ""
-        input = ""
-        DesktopApp.bump()
-        onClose()
+        input = TextFieldValue("")
+        val now = System.currentTimeMillis()
+        scope.launch(Dispatchers.Swing) {
+            withContext(Dispatchers.IO) {
+                val toSave = stagedSnapshot.map { m ->
+                    val file = DesktopApp.mediaDir.resolve(m.path)
+                    val size = if (m.size > 0L) m.size else file.takeIf { it.isFile }?.length() ?: 0L
+                    val hash = m.sha256.ifBlank { runCatching { NoteUtils.sha256(file) }.getOrDefault("") }
+                    IdeaActions.IdeaAttachmentInput(
+                        path = m.path,
+                        mime = m.mime,
+                        size = size,
+                        duration = m.duration,
+                        sha256 = hash,
+                    )
+                }
+                IdeaActions.createIdea(DesktopApp.db, text, toSave, now)
+            }
+            DesktopApp.bump()
+            onClose()
+        }
     }
 
     DisposableEffect(Unit) {
@@ -669,13 +736,9 @@ fun DesktopQuickCaptureWindow(
         transparent = true,
         resizable = false,
         alwaysOnTop = true,
-        state = rememberWindowState(
-            width = barWidth.dp,
-            height = barHeight.dp,
-            position = pos,
-        ),
+        state = windowState,
         onPreviewKeyEvent = { ev ->
-            if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
+            if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape && !ev.imeComposing(input.composition)) {
                 closeWithCleanup()
                 true
             } else false
@@ -718,8 +781,12 @@ fun DesktopQuickCaptureWindow(
                         Spacer(Modifier.weight(1f))
                         TextButton(
                             onClick = {
-                                cleanupStaged()
-                                onOpenMainWindow()
+                                if (input.text.isNotBlank() || pendingAttachments.isNotEmpty() || audioRecorder.recording) {
+                                    confirmOpenMainDiscard = true
+                                } else {
+                                    cleanupStaged()
+                                    onOpenMainWindow()
+                                }
                             },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                             modifier = Modifier.height(28.dp),
@@ -742,11 +809,12 @@ fun DesktopQuickCaptureWindow(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
+                            .heightIn(min = 72.dp)
                             .focusRequester(focusRequester)
                             .onPreviewKeyEvent { ev ->
                                 if (ev.type == KeyEventType.KeyDown) {
                                     when {
-                                        ev.key == Key.Enter && !ev.isShiftPressed && !ev.isCtrlPressed && !ev.isAltPressed -> {
+                                        ev.shouldCommitOnEnter(input.composition) -> {
                                             submitAndClose()
                                             true
                                         }
@@ -755,18 +823,18 @@ fun DesktopQuickCaptureWindow(
                                             if (ev.isShiftPressed) {
                                                 val text = WindowsMedia.readClipboardText()
                                                 if (!text.isNullOrEmpty()) {
-                                                    input = input + text
+                                                    insertClipboardText(text)
                                                     true
                                                 } else false
                                             } else if (WindowsMedia.preferClipboardText()) {
-                                                WindowsMedia.readClipboardText()?.let { input = input + it }
+                                                WindowsMedia.readClipboardText()?.let(::insertClipboardText)
                                                 true
                                             } else {
                                                 pasteMedia()
                                                 true
                                             }
                                         }
-                                        ev.key == Key.Escape -> {
+                                        ev.key == Key.Escape && !ev.imeComposing(input.composition) -> {
                                             closeWithCleanup()
                                             true
                                         }
@@ -774,7 +842,7 @@ fun DesktopQuickCaptureWindow(
                                     }
                                 } else false
                             },
-                        maxLines = 3,
+                        maxLines = 4,
                     )
 
                     // 粘贴附件胶囊行（有附件时展示）
@@ -873,7 +941,7 @@ fun DesktopQuickCaptureWindow(
                         }
                         Spacer(Modifier.width(6.dp))
                         Button(
-                            enabled = input.isNotBlank() || pendingAttachments.isNotEmpty() || audioRecorder.recording,
+                            enabled = input.text.isNotBlank() || pendingAttachments.isNotEmpty() || audioRecorder.recording,
                             onClick = ::submitAndClose,
                             shape = RoundedCornerShape(DesignTokens.button),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
@@ -883,6 +951,24 @@ fun DesktopQuickCaptureWindow(
                         }
                     }
                 }
+            }
+            if (confirmOpenMainDiscard) {
+                AlertDialog(
+                    onDismissRequest = { confirmOpenMainDiscard = false },
+                    title = { Text("有未保存的速记") },
+                    text = { Text("打开主窗口将丢弃当前输入的文字、附件或录音，是否继续？") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            confirmOpenMainDiscard = false
+                            cleanupStaged()
+                            input = TextFieldValue("")
+                            onOpenMainWindow()
+                        }) { Text("丢弃并打开", color = Pal.dangerColor(dark)) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { confirmOpenMainDiscard = false }) { Text("继续编辑") }
+                    },
+                )
             }
         }
     }

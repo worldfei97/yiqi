@@ -102,66 +102,107 @@ object WindowsMedia {
     private val IID_ISHELLITEMIMAGEFACTORY = Guid.REFIID(Guid.IID("{bcc18b79-ba16-442f-80c4-8a59c30c463b}"))
 
     /** 后台异步解码并按需等比缩小图片缩略图（带 LRU 缓存，避免多图卡顿；JPEG 自动按 EXIF 方向转正）。 */
-    suspend fun loadImageThumb(file: File, maxDim: Int = 640): ImageBitmap? {
-        if (!file.isFile) return null
+    suspend fun loadImageThumb(file: File, maxDim: Int = 640): ImageBitmap? = withContext(Dispatchers.IO) {
+        if (!file.isFile) return@withContext null
         val cacheKey = "${file.name}_${file.length()}_${file.lastModified()}_$maxDim"
-        imageThumbCache[cacheKey]?.let { return it }
+        imageThumbCache[cacheKey]?.let { return@withContext it }
 
-        return withContext(Dispatchers.IO) {
-            val decoded = runCatching {
-                val bi = readImageHonoringExif(file)
-                if (bi != null) {
-                    val w = bi.width
-                    val h = bi.height
-                    val longest = maxOf(w, h)
-                    val target = if (longest > maxDim && longest > 0) {
-                        val scale = maxDim.toDouble() / longest.toDouble()
-                        val nw = (w * scale).toInt().coerceAtLeast(1)
-                        val nh = (h * scale).toInt().coerceAtLeast(1)
-                        BufferedImage(nw, nh, BufferedImage.TYPE_INT_ARGB).also { scaled ->
-                            val g = scaled.createGraphics()
-                            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
-                            g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
-                            g.drawImage(bi, 0, 0, nw, nh, null)
-                            g.dispose()
-                        }
-                    } else {
-                        bi
+        val decoded = runCatching {
+            val bi = readImageHonoringExif(file, maxDim = maxDim)
+            if (bi != null) {
+                val w = bi.width
+                val h = bi.height
+                val longest = maxOf(w, h)
+                val target = if (longest > maxDim && longest > 0) {
+                    val scale = maxDim.toDouble() / longest.toDouble()
+                    val nw = (w * scale).toInt().coerceAtLeast(1)
+                    val nh = (h * scale).toInt().coerceAtLeast(1)
+                    BufferedImage(nw, nh, BufferedImage.TYPE_INT_ARGB).also { scaled ->
+                        val g = scaled.createGraphics()
+                        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+                        g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
+                        g.drawImage(bi, 0, 0, nw, nh, null)
+                        g.dispose()
                     }
-                    target.toComposeImageBitmap()
                 } else {
-                    file.readBytes().decodeToImageBitmap()
+                    bi
                 }
-            }.getOrNull()
-            if (decoded != null) {
-                imageThumbCache[cacheKey] = decoded
+                target.toComposeImageBitmap()
+            } else {
+                file.readBytes().decodeToImageBitmap()
             }
-            decoded
+        }.getOrNull()
+        if (decoded != null) {
+            imageThumbCache[cacheKey] = decoded
         }
+        decoded
     }
 
-    /** 后台异步解码原图（灯箱全屏预览使用；JPEG 自动按 EXIF 方向转正）。 */
-    suspend fun loadFullImage(file: File): ImageBitmap? {
-        if (!file.isFile) return null
-        return withContext(Dispatchers.IO) {
-            runCatching {
-                // Android 竖拍 JPEG 的 EXIF Orientation 会被 Skia 默认忽略，先走 ImageIO 转正；
-                // 其他格式（webp 等）保持原有 Skia 解码路径。
-                readImageHonoringExif(file)?.toComposeImageBitmap()
-                    ?: file.readBytes().decodeToImageBitmap()
-            }.getOrNull()
-        }
+    private val fullImageCache = Collections.synchronizedMap(
+        object : LinkedHashMap<String, ImageBitmap>(12, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean = size > 10
+        },
+    )
+
+    /** 后台异步解码原图（灯箱全屏预览使用；JPEG 自动按 EXIF 方向转正，带小型 LRU 缓存）。 */
+    suspend fun loadFullImage(file: File): ImageBitmap? = withContext(Dispatchers.IO) {
+        if (!file.isFile) return@withContext null
+        val key = "${file.name}_${file.length()}_${file.lastModified()}"
+        fullImageCache[key]?.let { return@withContext it }
+        val bmp = runCatching {
+            // Android 竖拍 JPEG 的 EXIF Orientation 会被 Skia 默认忽略，先走 ImageIO 转正；
+            // 其他格式（webp 等）保持原有 Skia 解码路径。
+            readImageHonoringExif(file, maxDim = null)?.toComposeImageBitmap()
+                ?: file.readBytes().decodeToImageBitmap()
+        }.getOrNull()
+        if (bmp != null) fullImageCache[key] = bmp
+        bmp
     }
 
     /**
-     * 读取图片并按 EXIF Orientation 转正（手机竖拍 JPEG 同步到桌面后不再横置显示）。
-     * 仅处理 JPEG（Orientation 2–8），其余格式返回原始解码结果。
+     * 仅读取 JPEG 前 64KB 头部解析 EXIF Orientation，避免二次读取整个多 MB 原文件；
+     * 提供 [maxDim] 时启用 ImageReader 子采样解码降低内存占用。
      */
-    private fun readImageHonoringExif(file: File): BufferedImage? {
-        val bi = runCatching { ImageIO.read(file) }.getOrNull() ?: return null
+    private fun readImageHonoringExif(file: File, maxDim: Int? = null): BufferedImage? {
+        val bi = runCatching {
+            if (maxDim != null && maxDim > 0) {
+                ImageIO.createImageInputStream(file)?.use { iis ->
+                    val readers = ImageIO.getImageReaders(iis)
+                    if (readers.hasNext()) {
+                        val reader = readers.next()
+                        try {
+                            reader.input = iis
+                            val w = reader.getWidth(0)
+                            val h = reader.getHeight(0)
+                            val longest = maxOf(w, h)
+                            val subsample = (longest / (maxDim * 2)).coerceAtLeast(1)
+                            val param = reader.defaultReadParam
+                            if (subsample > 1) param.setSourceSubsampling(subsample, subsample, 0, 0)
+                            reader.read(0, param)
+                        } finally {
+                            reader.dispose()
+                        }
+                    } else null
+                }
+            } else {
+                ImageIO.read(file)
+            }
+        }.getOrNull() ?: return null
         val ext = file.extension.lowercase()
         if (ext != "jpg" && ext != "jpeg") return bi
-        val orientation = runCatching { jpegExifOrientation(file.readBytes()) }.getOrDefault(1)
+        val header = runCatching {
+            file.inputStream().use { input ->
+                val buf = ByteArray(65_536)
+                var total = 0
+                while (total < buf.size) {
+                    val n = input.read(buf, total, buf.size - total)
+                    if (n <= 0) break
+                    total += n
+                }
+                if (total == buf.size) buf else buf.copyOf(total)
+            }
+        }.getOrNull() ?: return bi
+        val orientation = runCatching { jpegExifOrientation(header) }.getOrDefault(1)
         if (orientation !in 2..8) return bi
         return runCatching { applyExifOrientation(bi, orientation) }.getOrNull() ?: bi
     }
@@ -267,6 +308,12 @@ object WindowsMedia {
                 if (it.next().startsWith(prefix)) it.remove()
             }
         }
+        synchronized(fullImageCache) {
+            val it = fullImageCache.keys.iterator()
+            while (it.hasNext()) {
+                if (it.next().startsWith(prefix)) it.remove()
+            }
+        }
         synchronized(memCache) {
             memCache.keys.removeIf { key ->
                 val matches = key.startsWith(prefix)
@@ -274,6 +321,7 @@ object WindowsMedia {
                 matches
             }
         }
+        WindowsAudio.evictWaveformCache(relPath)
     }
 
     /**
@@ -301,7 +349,8 @@ object WindowsMedia {
         extensions: List<String>? = null,
         multiSelect: Boolean = true,
     ): List<File> {
-        val owner = Frame.getFrames().firstOrNull { it.isShowing }
+        val owner = Frame.getFrames().firstOrNull { it.isActive && it.isShowing }
+            ?: Frame.getFrames().firstOrNull { it.isShowing && it.title.startsWith("意栖") }
         val dialog = FileDialog(owner, title, FileDialog.LOAD).apply {
             isMultipleMode = multiSelect
             if (!extensions.isNullOrEmpty()) {
@@ -313,15 +362,21 @@ object WindowsMedia {
                 }
             }
         }
-        dialog.isVisible = true
-        val files = dialog.files?.filter { it.isFile }.orEmpty()
-        if (files.isNotEmpty()) return files
-        val singleDir = dialog.directory
-        val singleFile = dialog.file
-        return if (singleDir != null && singleFile != null) {
-            listOf(File(singleDir, singleFile)).filter { it.isFile }
-        } else {
-            emptyList()
+        return try {
+            dialog.isVisible = true
+            val files = dialog.files?.filter { it.isFile }.orEmpty()
+            if (files.isNotEmpty()) files
+            else {
+                val singleDir = dialog.directory
+                val singleFile = dialog.file
+                if (singleDir != null && singleFile != null) {
+                    listOf(File(singleDir, singleFile)).filter { it.isFile }
+                } else {
+                    emptyList()
+                }
+            }
+        } finally {
+            dialog.dispose()
         }
     }
 
@@ -331,39 +386,42 @@ object WindowsMedia {
         defaultFileName: String,
         extension: String? = null,
     ): File? {
-        val owner = Frame.getFrames().firstOrNull { it.isShowing }
+        val owner = Frame.getFrames().firstOrNull { it.isActive && it.isShowing }
+            ?: Frame.getFrames().firstOrNull { it.isShowing && it.title.startsWith("意栖") }
         val dialog = FileDialog(owner, title, FileDialog.SAVE).apply {
             file = defaultFileName
         }
-        dialog.isVisible = true
-        val dir = dialog.directory ?: return null
-        val name = dialog.file ?: return null
-        val picked = File(dir, name)
-        val ext = extension?.trimStart('.')
-        return if (!ext.isNullOrBlank() && !picked.name.endsWith(".$ext", ignoreCase = true)) {
-            File(picked.absolutePath + ".$ext")
-        } else {
-            picked
+        return try {
+            dialog.isVisible = true
+            val dir = dialog.directory ?: return null
+            val name = dialog.file ?: return null
+            val picked = File(dir, name)
+            val ext = extension?.trimStart('.')
+            if (!ext.isNullOrBlank() && !picked.name.endsWith(".$ext", ignoreCase = true)) {
+                File(picked.absolutePath + ".$ext")
+            } else {
+                picked
+            }
+        } finally {
+            dialog.dispose()
         }
     }
 
-    suspend fun loadThumbnail(file: File, width: Int = 440, height: Int = 248): ImageBitmap? {
-        if (!file.isFile) return null
-        val cacheKey = "${file.name}_${file.length()}_${file.lastModified()}"
-        memCache[cacheKey]?.let { return it }
+    suspend fun loadThumbnail(file: File, width: Int = 440, height: Int = 248): ImageBitmap? = withContext(Dispatchers.IO) {
+        if (!file.isFile) return@withContext null
+        val cacheKey = "${file.name}_${file.length()}_${file.lastModified()}_${width}x$height"
+        memCache[cacheKey]?.let { return@withContext it }
 
         val thumbFile = File(thumbDir, thumbFileName(cacheKey))
         if (thumbFile.isFile) {
-            val cached = withContext(Dispatchers.IO) {
-                runCatching { ImageIO.read(thumbFile)?.toComposeImageBitmap() }.getOrNull()
-            }
+            val cached = runCatching { ImageIO.read(thumbFile)?.toComposeImageBitmap() }.getOrNull()
             if (cached != null) {
                 memCache[cacheKey] = cached
-                return cached
+                return@withContext cached
             }
         }
 
-        return withContext(comDispatcher) {
+        return@withContext withContext(comDispatcher) {
             val img = extractShellThumbnail(file, width, height) ?: return@withContext null
             runCatching { ImageIO.write(img, "png", thumbFile) }
             val composeBmp = img.toComposeImageBitmap()
@@ -513,12 +571,34 @@ object WindowsMedia {
      * 用户仍可用 Ctrl+Shift+V 强制粘贴纯文本。
      */
     fun preferClipboardText(): Boolean {
-        if (!hasClipboardText() || !hasClipboardMedia()) return false
-        val cb = Toolkit.getDefaultToolkit().systemClipboard
-        val t = cb.getContents(null) ?: return false
-        if (t.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) return false
-        if (!t.isDataFlavorSupported(DataFlavor.imageFlavor)) return false
-        val text = readClipboardText()?.trim().orEmpty()
+        val t = try {
+            Toolkit.getDefaultToolkit().systemClipboard.getContents(null)
+        } catch (_: Throwable) {
+            return false
+        } ?: return false
+        val hasText = try {
+            t.isDataFlavorSupported(DataFlavor.stringFlavor)
+        } catch (_: Throwable) {
+            false
+        }
+        if (!hasText) return false
+        val hasFiles = try {
+            t.isDataFlavorSupported(DataFlavor.javaFileListFlavor)
+        } catch (_: Throwable) {
+            false
+        }
+        if (hasFiles) return false
+        val hasImage = try {
+            t.isDataFlavorSupported(DataFlavor.imageFlavor)
+        } catch (_: Throwable) {
+            false
+        }
+        if (!hasImage) return false
+        val text = try {
+            (t.getTransferData(DataFlavor.stringFlavor) as? String)?.trim().orEmpty()
+        } catch (_: Throwable) {
+            ""
+        }
         if (text.isBlank()) return false
         val singleLine = text.lineSequence().count { it.isNotBlank() } == 1
         val urlLike = singleLine && (
@@ -545,15 +625,22 @@ object WindowsMedia {
                 val img = t.getTransferData(DataFlavor.imageFlavor) as? Image
                 if (img == null) emptyList() else {
                     val buffered = if (img is BufferedImage) img else {
-                        val w = img.getWidth(null).coerceAtLeast(1)
-                        val h = img.getHeight(null).coerceAtLeast(1)
+                        val trackerCanvas = java.awt.Canvas()
+                        runCatching {
+                            val tracker = java.awt.MediaTracker(trackerCanvas)
+                            tracker.addImage(img, 0)
+                            tracker.waitForID(0, 3000L)
+                        }
+                        val w = img.getWidth(trackerCanvas)
+                        val h = img.getHeight(trackerCanvas)
+                        if (w <= 0 || h <= 0) return emptyList()
                         BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB).also { bi ->
                             val g = bi.createGraphics()
                             g.drawImage(img, 0, 0, null)
                             g.dispose()
                         }
                     }
-                    val stamp = LocalTime.now().format(DateTimeFormatter.ofPattern("HHmmss"))
+                    val stamp = java.time.LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
                     val name = DesktopApp.nextUniqueMediaName("截图-$stamp.png")
                     val dest = DesktopApp.mediaDir.resolve(name)
                     ImageIO.write(buffered, "png", dest)

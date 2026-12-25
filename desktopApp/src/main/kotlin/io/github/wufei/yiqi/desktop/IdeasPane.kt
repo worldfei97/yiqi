@@ -180,6 +180,7 @@ fun IdeasPane(
     var deletingIdea by remember { mutableStateOf<Ideas?>(null) }
     var pickingDateIdea by remember { mutableStateOf<Ideas?>(null) }
     var confirmDropConversion by remember { mutableStateOf<PendingTaskConversion?>(null) }
+    var confirmDropHabitConversion by remember { mutableStateOf<Ideas?>(null) }
     var attachmentDeleteTarget by remember { mutableStateOf<Pair<Ideas, Attachments>?>(null) }
     var isDragHovering by remember { mutableStateOf(false) }
     val audioRecorder = remember { WindowsAudioRecorder() }
@@ -187,7 +188,7 @@ fun IdeasPane(
     val listState = rememberLazyStaggeredGridState()
 
     val localModalOpen = editingIdea != null || deletingIdea != null || pickingDateIdea != null ||
-        confirmDropConversion != null || attachmentDeleteTarget != null
+        confirmDropConversion != null || confirmDropHabitConversion != null || attachmentDeleteTarget != null
     LaunchedEffect(localModalOpen) { onModalStateChange(localModalOpen) }
     DisposableEffect(Unit) { onDispose { onModalStateChange(false) } }
 
@@ -326,6 +327,15 @@ fun IdeasPane(
         }
     }
 
+    fun requestHabitConversion(idea: Ideas) {
+        val hasAtts = attsByIdea[idea._id].orEmpty().isNotEmpty()
+        if (hasAtts) {
+            confirmDropHabitConversion = idea
+        } else {
+            onConvertToHabit(idea)
+        }
+    }
+
     fun archiveIdeaToNotes(idea: Ideas, targetListId: Long, targetName: String) {
         val now = System.currentTimeMillis()
         val noteId = IdeaActions.archiveIdeaToNote(db, idea._id, targetListId, now)
@@ -448,22 +458,21 @@ fun IdeasPane(
                             }
                             ev.isCtrlPressed && ev.key == Key.V &&
                                 (WindowsMedia.hasClipboardMedia() || (ev.isShiftPressed && WindowsMedia.hasClipboardText())) -> {
+                                fun replaceSelection(snippet: String) {
+                                    val cur = input.text
+                                    val start = input.selection.min.coerceIn(0, cur.length)
+                                    val end = input.selection.max.coerceIn(start, cur.length)
+                                    val next = cur.substring(0, start) + snippet + cur.substring(end)
+                                    input = input.copy(text = next, selection = TextRange(start + snippet.length))
+                                }
                                 if (ev.isShiftPressed) {
                                     val text = WindowsMedia.readClipboardText()
                                     if (!text.isNullOrEmpty()) {
-                                        input = input.copy(
-                                            text = input.text + text,
-                                            selection = TextRange(input.text.length + text.length),
-                                        )
+                                        replaceSelection(text)
                                         true
                                     } else false
                                 } else if (WindowsMedia.preferClipboardText()) {
-                                    WindowsMedia.readClipboardText()?.let {
-                                        input = input.copy(
-                                            text = input.text + it,
-                                            selection = TextRange(input.text.length + it.length),
-                                        )
-                                    }
+                                    WindowsMedia.readClipboardText()?.let(::replaceSelection)
                                     true
                                 } else {
                                     pasteIdeaMedia()
@@ -503,7 +512,11 @@ fun IdeasPane(
                             }
                         }
                         DesktopTooltip("记录想法", "Enter") {
-                            IconButton(onClick = submitIdea) {
+                            IconButton(onClick = {
+                                if (ideaSubmitThrottle.tryAcquire(input.text, System.currentTimeMillis())) {
+                                    submitIdea()
+                                }
+                            }) {
                                 Icon(Icons.Filled.Check, "记录")
                             }
                         }
@@ -592,7 +605,7 @@ fun IdeasPane(
                             onScheduleTomorrow = { requestTaskConversion(idea, tomorrowQuickDueMillis(), "明天", openEditor = false) },
                             onPickDate = { pickingDateIdea = idea },
                             onOpenTaskEditor = { requestTaskConversion(idea, todayQuickDueMillis(), null, openEditor = true) },
-                            onConvertToHabit = { onConvertToHabit(idea) },
+                            onConvertToHabit = { requestHabitConversion(idea) },
                             onArchiveToAllNotes = { archiveIdeaToNotes(idea, DesktopApp.unfiledListId(), "全部记事") },
                             onArchiveToList = { targetList -> archiveIdeaToNotes(idea, targetList._id, targetList.name) },
                             onOpenEdit = { editingIdea = idea },
@@ -664,10 +677,29 @@ fun IdeasPane(
                             allowDrop = true,
                         )
                     }
-                }) { Text("确认丢弃附件并转待办", color = Pal.danger) }
+                }) { Text("确认丢弃附件并转待办", color = Pal.dangerColor(dark)) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmDropConversion = null }) { Text("取消") }
+            },
+        )
+    }
+
+    // 带附件想法转习惯确认弹窗
+    confirmDropHabitConversion?.let { targetIdea ->
+        val attCount = attsByIdea[targetIdea._id].orEmpty().size
+        AlertDialog(
+            onDismissRequest = { confirmDropHabitConversion = null },
+            title = { Text("转为习惯将移除附件") },
+            text = { Text("该想法带有 $attCount 个图片/音频/视频附件，习惯不支持附件。转为习惯将丢弃这些附件；如需保留附件，请使用「归入记事」。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDropHabitConversion = null
+                    onConvertToHabit(targetIdea)
+                }) { Text("确认丢弃附件并转习惯", color = Pal.dangerColor(dark)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDropHabitConversion = null }) { Text("取消") }
             },
         )
     }
@@ -683,13 +715,16 @@ fun IdeasPane(
             confirmButton = {
                 TextButton(onClick = {
                     deletingIdea = null
+                    attsByIdea[target._id].orEmpty().forEach {
+                        DesktopAudioPlayer.stopIfMatches(DesktopApp.mediaDir.resolve(it.path))
+                    }
                     val commit = {
                         val now = System.currentTimeMillis()
                         IdeaActions.softDeleteIdea(db, target._id, now)
                         DesktopApp.bump()
                     }
                     if (dissolve != null) dissolve.trigger(dKey, DissolvePreset.DUST, commit) else commit()
-                }) { Text("删除", color = Pal.danger, maxLines = 1, softWrap = false) }
+                }) { Text("删除", color = Pal.dangerColor(dark), maxLines = 1, softWrap = false) }
             },
             dismissButton = { TextButton(onClick = { deletingIdea = null }) { Text("取消", maxLines = 1, softWrap = false) } },
         )
@@ -708,7 +743,7 @@ fun IdeasPane(
                     db.yiqi.attachmentsQueries.softDeleteDetachedAttachment(now, now, att._id)
                     WindowsMedia.deleteUnusedMediaFiles(db, listOf(att.path))
                     DesktopApp.bump()
-                }) { Text("删除", color = Pal.danger) }
+                }) { Text("删除", color = Pal.dangerColor(dark)) }
             },
             dismissButton = { TextButton(onClick = { attachmentDeleteTarget = null }) { Text("取消") } },
         )
@@ -722,6 +757,9 @@ fun IdeasPane(
         }
         var removedIds by remember(idea._id) { mutableStateOf<Set<Long>>(emptySet()) }
         var staged by remember(idea._id) { mutableStateOf<List<StagedDesktopMedia>>(emptyList()) }
+        var editError by remember(idea._id) { mutableStateOf("") }
+        var confirmDiscardEdit by remember(idea._id) { mutableStateOf(false) }
+        val editScroll = rememberScrollState()
         val currentStaged by rememberUpdatedState(staged)
         DisposableEffect(idea._id) {
             onDispose {
@@ -749,6 +787,8 @@ fun IdeasPane(
             )
         }
         val allAttachments = visibleExisting + stagedAttachments
+        val editDirty = text != idea.content || removedIds.isNotEmpty() || staged.isNotEmpty()
+        val canSaveEdit = text.trim().isNotEmpty() || allAttachments.isNotEmpty()
 
         fun commitEdits() {
             val trimmed = text.trim()
@@ -756,7 +796,7 @@ fun IdeasPane(
             val now = System.currentTimeMillis()
             val removedPaths = existingAttachments.filter { it._id in removedIds }.map { it.path }
             db.yiqi.transaction {
-                if (trimmed.isNotEmpty()) {
+                if (trimmed != idea.content.trim()) {
                     IdeaActions.updateIdea(db, idea._id, trimmed, now)
                 }
                 removedIds.forEach { id ->
@@ -787,15 +827,21 @@ fun IdeasPane(
         }
 
         val save = {
-            commitEdits()
-            editingIdea = null
+            if (canSaveEdit) {
+                commitEdits()
+                editingIdea = null
+            }
+        }
+        val requestCloseEdit = {
+            if (editDirty) confirmDiscardEdit = true else editingIdea = null
         }
         AlertDialog(
-            onDismissRequest = { editingIdea = null },
+            onDismissRequest = requestCloseEdit,
             title = { Text("编辑想法") },
             text = {
+                Box(Modifier.heightIn(max = 430.dp)) {
                 Column(
-                    modifier = Modifier.heightIn(max = 430.dp).verticalScroll(rememberScrollState()),
+                    modifier = Modifier.fillMaxWidth().verticalScroll(editScroll).padding(end = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     OutlinedTextField(
@@ -811,6 +857,9 @@ fun IdeasPane(
                         minLines = 4,
                         placeholder = { Text("想法内容（Ctrl+Enter 保存）") },
                     )
+                    if (editError.isNotBlank()) {
+                        Text(editError, fontSize = 12.sp, color = Pal.dangerColor(dark))
+                    }
                     if (allAttachments.isNotEmpty()) {
                         NoteMediaBlock(
                             attachments = allAttachments,
@@ -831,10 +880,17 @@ fun IdeasPane(
                             scope.launch(Dispatchers.Swing) {
                                 val files = WindowsMedia.pickOpenFiles("选择附件", null)
                                 if (files.isNotEmpty()) {
-                                    val imported = withContext(Dispatchers.IO) {
-                                        files.filter { it.isFile }.map { WindowsMedia.importMediaWithMeta(it) }
+                                    val result = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            files.filter { it.isFile }.map { WindowsMedia.importMediaWithMeta(it) }
+                                        }
                                     }
-                                    staged = staged + imported
+                                    result.onSuccess {
+                                        staged = staged + it
+                                        editError = ""
+                                    }.onFailure {
+                                        editError = "添加附件失败：${it.message ?: "无法读取文件"}"
+                                    }
                                 }
                             }
                         },
@@ -855,9 +911,11 @@ fun IdeasPane(
                         TextButton(
                             onClick = {
                                 val updated = text.trim()
+                                val hadAtts = allAttachments.isNotEmpty()
                                 commitEdits()
                                 editingIdea = null
-                                onConvertToHabit(idea.copy(content = updated.ifEmpty { idea.content }))
+                                val nextIdea = idea.copy(content = updated.ifEmpty { idea.content })
+                                if (hadAtts) confirmDropHabitConversion = nextIdea else onConvertToHabit(nextIdea)
                             },
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                         ) {
@@ -865,10 +923,26 @@ fun IdeasPane(
                         }
                     }
                 }
+                DesktopVerticalScrollbar(editScroll)
+                }
             },
-            confirmButton = { TextButton(onClick = save) { Text("保存", maxLines = 1, softWrap = false) } },
-            dismissButton = { TextButton(onClick = { editingIdea = null }) { Text("取消", maxLines = 1, softWrap = false) } },
+            confirmButton = { TextButton(enabled = canSaveEdit, onClick = save) { Text("保存", maxLines = 1, softWrap = false) } },
+            dismissButton = { TextButton(onClick = requestCloseEdit) { Text("取消", maxLines = 1, softWrap = false) } },
         )
+        if (confirmDiscardEdit) {
+            AlertDialog(
+                onDismissRequest = { confirmDiscardEdit = false },
+                title = { Text("有未保存的修改") },
+                text = { Text("放弃本次对想法的改动吗？") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmDiscardEdit = false
+                        editingIdea = null
+                    }) { Text("放弃修改", color = Pal.dangerColor(dark)) }
+                },
+                dismissButton = { TextButton(onClick = { confirmDiscardEdit = false }) { Text("继续编辑") } },
+            )
+        }
     }
 }
 
@@ -1089,7 +1163,7 @@ private fun IdeaCard(
             }
             DesktopMenuDivider()
             DesktopMenuItem("编辑想法", Icons.Filled.Edit) { contextMenuOpen = false; onOpenEdit() }
-            DesktopMenuItem("删除", Icons.Filled.Delete, color = Pal.danger) { contextMenuOpen = false; onDelete() }
+            DesktopMenuItem("删除", Icons.Filled.Delete, color = Pal.dangerColor(dark)) { contextMenuOpen = false; onDelete() }
         }
     }
 }

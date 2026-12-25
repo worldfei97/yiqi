@@ -65,6 +65,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -207,14 +208,14 @@ fun ProjectKanbanBoard(
 ) {
     var priorityFilter by remember(projectId) { mutableStateOf<Long?>(null) }
     var selectedMobileColumn by remember(projectId) { mutableStateOf(KanbanStatus.TODO) }
-    val columnBounds = remember { mutableStateMapOf<Long, Rect>() }
-    val cardSlots = remember { mutableStateMapOf<Pair<Long, Long>, Rect>() }
-    var boardOriginInRoot by remember { mutableStateOf(Offset.Zero) }
-    var dragTaskId by remember { mutableStateOf<Long?>(null) }
-    var dragTaskTitle by remember { mutableStateOf("") }
-    var dragPointerInRoot by remember { mutableStateOf<Offset?>(null) }
-    var dragTarget by remember { mutableStateOf<KanbanDropTarget?>(null) }
-    var dropFeedback by remember { mutableStateOf("") }
+    val columnBounds = remember(projectId) { mutableStateMapOf<Long, Rect>() }
+    val cardSlots = remember(projectId) { mutableStateMapOf<Pair<Long, Long>, Rect>() }
+    var boardOriginInRoot by remember(projectId) { mutableStateOf(Offset.Zero) }
+    var dragTaskId by remember(projectId) { mutableStateOf<Long?>(null) }
+    var dragTaskTitle by remember(projectId) { mutableStateOf("") }
+    var dragPointerInRoot by remember(projectId) { mutableStateOf<Offset?>(null) }
+    var dragTarget by remember(projectId) { mutableStateOf<KanbanDropTarget?>(null) }
+    var dropFeedback by remember(projectId) { mutableStateOf("") }
 
     var followUpTask by remember { mutableStateOf<Tasks?>(null) }
     var pickCustomDateFor by remember { mutableStateOf<Tasks?>(null) }
@@ -234,7 +235,7 @@ fun ProjectKanbanBoard(
 
     fun allColumnSlots(): Map<Long, List<Pair<Long, Rect>>> =
         KanbanStatus.ALL.associateWith { status ->
-            projectSummary.tasksInExecStatus(status).mapNotNull { ms ->
+            visibleTasks(status).mapNotNull { ms ->
                 cardSlots[status to ms.task._id]?.let { ms.task._id to it }
             }
         }
@@ -312,7 +313,11 @@ fun ProjectKanbanBoard(
             Box(Modifier.fillMaxSize().onGloballyPositioned { boardOriginInRoot = it.positionInRoot() }) {
                 Column(Modifier.fillMaxSize()) {
                     // 顶部优先级筛选胶囊（极低高度时隐藏，优先保证任务卡可见）
-                    if (!compactBoard) Row(
+                    LaunchedEffect(wide) {
+                        columnBounds.clear()
+                        cardSlots.clear()
+                    }
+                    if (!compactBoard || priorityFilter != null) Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
                             .horizontalScroll(rememberScrollState()),
@@ -408,11 +413,13 @@ fun ProjectKanbanBoard(
                             KanbanStatus.ALL.forEach { status ->
                                 KanbanColumn(
                                     dark = dark,
+                                    projectId = projectId,
                                     status = status,
                                     tasks = visibleTasks(status),
                                     allCount = projectSummary.tasksInExecStatus(status).size,
                                     todayDate = todayDate,
                                     dragTaskId = dragTaskId,
+                                    insertIndex = if (dragTaskId != null && dragTarget?.targetStatus == status) dragTarget?.insertIndex else null,
                                     highlighted = dragTaskId != null && dragTarget?.targetStatus == status,
                                     onCreateTask = onCreateTask,
                                     onEditTask = onEditTask,
@@ -438,11 +445,13 @@ fun ProjectKanbanBoard(
                         val status = selectedMobileColumn
                         KanbanColumn(
                             dark = dark,
+                            projectId = projectId,
                             status = status,
                             tasks = visibleTasks(status),
                             allCount = projectSummary.tasksInExecStatus(status).size,
                             todayDate = todayDate,
                             dragTaskId = dragTaskId,
+                            insertIndex = if (dragTaskId != null && dragTarget?.targetStatus == status) dragTarget?.insertIndex else null,
                             highlighted = dragTaskId != null && dragTarget?.targetStatus == status,
                             onCreateTask = onCreateTask,
                             onEditTask = onEditTask,
@@ -594,11 +603,13 @@ private fun FollowUpDateDialog(
 @Composable
 private fun KanbanColumn(
     dark: Boolean,
+    projectId: Long,
     status: Long,
     tasks: List<ProjectMath.MainTaskSummary>,
     allCount: Int,
     todayDate: LocalDate,
     dragTaskId: Long?,
+    insertIndex: Int? = null,
     highlighted: Boolean,
     onCreateTask: (Long, String) -> Unit,
     onEditTask: (Long) -> Unit,
@@ -626,8 +637,8 @@ private fun KanbanColumn(
     }
     val headerBg = accent.copy(alpha = if (dark) 0.18f else 0.10f)
     val listState = rememberLazyListState()
-    var quickText by remember(status) { mutableStateOf(TextFieldValue("")) }
-    val quickThrottle = remember(status) { SubmitThrottle() }
+    var quickText by remember(projectId, status) { mutableStateOf(TextFieldValue("")) }
+    val quickThrottle = remember(projectId, status) { SubmitThrottle() }
 
     Surface(
         modifier = modifier.onGloballyPositioned { onColumnBounds(it.boundsInRoot()) },
@@ -656,7 +667,14 @@ private fun KanbanColumn(
                         .background(accent.copy(alpha = if (dark) 0.26f else 0.14f))
                         .padding(horizontal = 7.dp, vertical = 1.dp),
                 ) {
-                    Text("($allCount)", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = accent, maxLines = 1, softWrap = false)
+                    Text(
+                        if (tasks.size != allCount) "${tasks.size}/$allCount" else "$allCount",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = accent,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
             }
             if (status != KanbanStatus.DONE) {
@@ -715,35 +733,43 @@ private fun KanbanColumn(
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     LazyColumn(
                         state = listState,
-                        modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 6.dp),
+                        modifier = Modifier.fillMaxSize().padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(tasks.size, key = { "kb-${status}-${tasks[it].task._id}" }) { idx ->
                             val ms = tasks[idx]
                             val t = ms.task
-                            KanbanCard(
-                                dark = dark,
-                                ms = ms,
-                                todayDate = todayDate,
-                                accent = accent,
-                                dragging = dragTaskId == t._id,
-                                canMoveUp = idx > 0,
-                                canMoveDown = idx < tasks.lastIndex,
-                                onEdit = { onEditTask(t._id) },
-                                onToggleDone = { onToggleDone(t) },
-                                onSetFollowUpDate = { date -> onSetFollowUpDate(t, date) },
-                                onOpenFollowUpDialog = { onOpenFollowUpDialog(t) },
-                                onOpenRescheduleDialog = { onOpenRescheduleDialog(t) },
-                                onMoveToStatus = { target -> onMoveToStatus(t, target) },
-                                onMoveUp = { onMoveUp(t) },
-                                onMoveDown = { onMoveDown(t) },
-                                onDelete = { onDeleteTask(t) },
-                                onBounds = { rect -> onCardBounds(t._id, rect) },
-                                onDragStart = { pos -> onDragStart(t, pos) },
-                                onDragMove = onDragMove,
-                                onDragEnd = onDragEnd,
-                                onDragCancel = onDragCancel,
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (highlighted && insertIndex == idx) {
+                                    Box(Modifier.fillMaxWidth().height(2.5.dp).background(accent, RoundedCornerShape(1.5.dp)))
+                                }
+                                KanbanCard(
+                                    dark = dark,
+                                    ms = ms,
+                                    todayDate = todayDate,
+                                    accent = accent,
+                                    dragging = dragTaskId == t._id,
+                                    canMoveUp = idx > 0,
+                                    canMoveDown = idx < tasks.lastIndex,
+                                    onEdit = { onEditTask(t._id) },
+                                    onToggleDone = { onToggleDone(t) },
+                                    onSetFollowUpDate = { date -> onSetFollowUpDate(t, date) },
+                                    onOpenFollowUpDialog = { onOpenFollowUpDialog(t) },
+                                    onOpenRescheduleDialog = { onOpenRescheduleDialog(t) },
+                                    onMoveToStatus = { target -> onMoveToStatus(t, target) },
+                                    onMoveUp = { onMoveUp(t) },
+                                    onMoveDown = { onMoveDown(t) },
+                                    onDelete = { onDeleteTask(t) },
+                                    onBounds = { rect -> onCardBounds(t._id, rect) },
+                                    onDragStart = { pos -> onDragStart(t, pos) },
+                                    onDragMove = onDragMove,
+                                    onDragEnd = onDragEnd,
+                                    onDragCancel = onDragCancel,
+                                )
+                                if (highlighted && idx == tasks.lastIndex && insertIndex != null && insertIndex >= tasks.size) {
+                                    Box(Modifier.fillMaxWidth().height(2.5.dp).background(accent, RoundedCornerShape(1.5.dp)))
+                                }
+                            }
                         }
                     }
                     DesktopVerticalScrollbar(listState)
@@ -796,6 +822,11 @@ private fun KanbanCard(
     val waiting = ProjectMath.TaskExecStatus.normalize(t.exec_status, t.done) == KanbanStatus.WAITING
     val followText = followUpDateText(t.follow_up_date)
 
+    val latestOnDragStart = rememberUpdatedState(onDragStart)
+    val latestOnDragMove = rememberUpdatedState(onDragMove)
+    val latestOnDragEnd = rememberUpdatedState(onDragEnd)
+    val latestOnDragCancel = rememberUpdatedState(onDragCancel)
+
     Box(
         modifier = Modifier.fillMaxWidth()
             .onGloballyPositioned {
@@ -807,18 +838,19 @@ private fun KanbanCard(
                     onDragStart = { local ->
                         dragStartRoot = originInRoot + local
                         dragAccumLocal = Offset.Zero
-                        onDragStart(dragStartRoot)
+                        latestOnDragStart.value(dragStartRoot)
                     },
                     onDrag = { change, amount ->
                         change.consume()
                         dragAccumLocal += amount
-                        onDragMove(dragStartRoot + dragAccumLocal)
+                        latestOnDragMove.value(dragStartRoot + dragAccumLocal)
                     },
-                    onDragEnd = { dragAccumLocal = Offset.Zero; onDragEnd() },
-                    onDragCancel = { dragAccumLocal = Offset.Zero; onDragCancel() },
+                    onDragEnd = { dragAccumLocal = Offset.Zero; latestOnDragEnd.value() },
+                    onDragCancel = { dragAccumLocal = Offset.Zero; latestOnDragCancel.value() },
                 )
             },
     ) {
+        var iconMenuOpen by remember(t._id) { mutableStateOf(false) }
         Surface(
             modifier = Modifier.fillMaxWidth().hoverable(interaction)
                 .pointerInput(t._id) {
@@ -827,7 +859,7 @@ private fun KanbanCard(
                             val ev = awaitPointerEvent()
                             if (ev.type == PointerEventType.Press && ev.buttons.isSecondaryPressed) {
                                 val pos = ev.changes.firstOrNull()?.position
-                                if (pos != null) menuOffset = with(density) { DpOffset(pos.x.toDp(), pos.y.toDp() - 100.dp) }
+                                if (pos != null) menuOffset = with(density) { DpOffset(pos.x.toDp(), pos.y.toDp() - size.height.toDp()) }
                                 menuOpen = true
                             }
                         }
@@ -860,31 +892,31 @@ private fun KanbanCard(
                         modifier = Modifier.weight(1f).clickable(onClick = onEdit),
                     )
                     Box {
-                        IconButton(onClick = { menuOffset = DpOffset(124.dp, 0.dp); menuOpen = true }, modifier = Modifier.size(22.dp)) {
+                        IconButton(onClick = { iconMenuOpen = true }, modifier = Modifier.size(22.dp)) {
                             Icon(Icons.Filled.MoreVert, "卡片更多操作", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.outline)
                         }
-                        DesktopContextMenu(expanded = menuOpen, offset = menuOffset, onDismissRequest = { menuOpen = false }) {
-                            DesktopMenuItem("打开详情", Icons.Filled.Edit) { menuOpen = false; onEdit() }
+                        DesktopContextMenu(expanded = iconMenuOpen, offset = DpOffset(0.dp, 0.dp), onDismissRequest = { iconMenuOpen = false }) {
+                            DesktopMenuItem("打开详情", Icons.Filled.Edit) { iconMenuOpen = false; onEdit() }
                             KanbanStatus.ALL.forEach { target ->
                                 val current = ProjectMath.TaskExecStatus.normalize(t.exec_status, t.done)
                                 if (target != current) {
                                     DesktopMenuItem("移至「${KanbanStatus.label(target)}」", Icons.Filled.Check) {
-                                        menuOpen = false
+                                        iconMenuOpen = false
                                         onMoveToStatus(target)
                                     }
                                 }
                             }
                             DesktopMenuDivider()
-                            DesktopMenuItem("设置跟进日期…") { menuOpen = false; onOpenFollowUpDialog() }
+                            DesktopMenuItem("设置跟进日期…") { iconMenuOpen = false; onOpenFollowUpDialog() }
                             if (t.follow_up_date != null) {
-                                DesktopMenuItem("清除跟进日期") { menuOpen = false; onSetFollowUpDate(null) }
+                                DesktopMenuItem("清除跟进日期") { iconMenuOpen = false; onSetFollowUpDate(null) }
                             }
                             DesktopMenuDivider()
-                            DesktopMenuItem("上移", Icons.Filled.KeyboardArrowUp) { menuOpen = false; onMoveUp() }
-                            DesktopMenuItem("下移", Icons.Filled.KeyboardArrowDown) { menuOpen = false; onMoveDown() }
-                            DesktopMenuItem("改期…") { menuOpen = false; onOpenRescheduleDialog() }
+                            DesktopMenuItem("上移", Icons.Filled.KeyboardArrowUp) { iconMenuOpen = false; onMoveUp() }
+                            DesktopMenuItem("下移", Icons.Filled.KeyboardArrowDown) { iconMenuOpen = false; onMoveDown() }
+                            DesktopMenuItem("改期…") { iconMenuOpen = false; onOpenRescheduleDialog() }
                             DesktopMenuDivider()
-                            DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.dangerColor(dark)) { menuOpen = false; onDelete() }
+                            DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.dangerColor(dark)) { iconMenuOpen = false; onDelete() }
                         }
                     }
                 }
@@ -1266,6 +1298,14 @@ private fun PriorityCard(
     var accum by remember(t._id) { mutableStateOf(Offset.Zero) }
     val badge = formatTaskTimeBadge(TaskTime.classify(done, t.due, t.end, desktopZone, System.currentTimeMillis()), t.due, t.end, todayDate, desktopZone)
 
+    val latestOnDragStart = rememberUpdatedState(onDragStart)
+    val latestOnDragMove = rememberUpdatedState(onDragMove)
+    val latestOnDragEnd = rememberUpdatedState(onDragEnd)
+    val latestOnDragCancel = rememberUpdatedState(onDragCancel)
+    var contextMenuOpen by remember(t._id) { mutableStateOf(false) }
+    var contextMenuOffset by remember(t._id) { mutableStateOf(DpOffset.Zero) }
+    val density = LocalDensity.current
+
     Box(
         Modifier.fillMaxWidth()
             .onGloballyPositioned { originInRoot = it.positionInRoot() }
@@ -1274,20 +1314,32 @@ private fun PriorityCard(
                     onDragStart = { local ->
                         startRoot = originInRoot + local
                         accum = Offset.Zero
-                        onDragStart(t, startRoot)
+                        latestOnDragStart.value(t, startRoot)
                     },
                     onDrag = { change, amount ->
                         change.consume()
                         accum += amount
-                        onDragMove(startRoot + accum)
+                        latestOnDragMove.value(startRoot + accum)
                     },
-                    onDragEnd = { onDragEnd() },
-                    onDragCancel = { onDragCancel() },
+                    onDragEnd = { latestOnDragEnd.value() },
+                    onDragCancel = { latestOnDragCancel.value() },
                 )
             },
     ) {
         Surface(
-            modifier = Modifier.fillMaxWidth().hoverable(interaction),
+            modifier = Modifier.fillMaxWidth().hoverable(interaction)
+                .pointerInput(t._id) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            if (ev.type == PointerEventType.Press && ev.buttons.isSecondaryPressed) {
+                                val pos = ev.changes.firstOrNull()?.position
+                                if (pos != null) contextMenuOffset = with(density) { DpOffset(pos.x.toDp(), pos.y.toDp() - size.height.toDp()) }
+                                contextMenuOpen = true
+                            }
+                        }
+                    }
+                },
             shape = RoundedCornerShape(12.dp),
             color = if (dragging) MaterialTheme.colorScheme.surfaceContainerHigh else if (hovered) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surface,
             border = if (hovered) BorderStroke(1.dp, accent.copy(alpha = 0.45f)) else Pal.softCardBorder(MaterialTheme.colorScheme),
@@ -1317,7 +1369,7 @@ private fun PriorityCard(
                         IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(22.dp)) {
                             Icon(Icons.Filled.MoreVert, "更多操作", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.outline)
                         }
-                        DesktopContextMenu(expanded = menuOpen, offset = DpOffset(110.dp, 0.dp), onDismissRequest = { menuOpen = false }) {
+                        DesktopContextMenu(expanded = menuOpen, offset = DpOffset(0.dp, 0.dp), onDismissRequest = { menuOpen = false }) {
                             DesktopMenuItem("编辑待办", Icons.Filled.Edit) { menuOpen = false; onEdit() }
                             DesktopMenuItem("在连接图中聚焦") { menuOpen = false; onFocusInGraph() }
                             DesktopMenuDivider()
@@ -1331,6 +1383,19 @@ private fun PriorityCard(
                             DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.dangerColor(dark)) { menuOpen = false; onDelete() }
                         }
                     }
+                }
+                DesktopContextMenu(expanded = contextMenuOpen, offset = contextMenuOffset, onDismissRequest = { contextMenuOpen = false }) {
+                    DesktopMenuItem("编辑待办", Icons.Filled.Edit) { contextMenuOpen = false; onEdit() }
+                    DesktopMenuItem("在连接图中聚焦") { contextMenuOpen = false; onFocusInGraph() }
+                    DesktopMenuDivider()
+                    listOf(3L, 2L, 0L).filter { it != Pal.normalizePriority(currentPriority) }.forEach { target ->
+                        DesktopMenuItem("移至${Pal.priorityFullLabel(target)}", color = Pal.priorityColor(target, dark)) {
+                            contextMenuOpen = false
+                            onChangePriority(target)
+                        }
+                    }
+                    DesktopMenuDivider()
+                    DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.dangerColor(dark)) { contextMenuOpen = false; onDelete() }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (ms.totalSubs > 0) Text("子任务 ${ms.doneSubs}/${ms.totalSubs}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
@@ -1472,7 +1537,15 @@ fun ProjectCalendarView(
                                                 .padding(horizontal = 5.dp, vertical = 1.dp),
                                         ) { Text(Pal.priorityLabel(t.priority), fontSize = 12.sp, color = Pal.priorityColor(t.priority, dark)) }
                                         if (ms.totalSubs > 0) Text("子任务 ${ms.doneSubs}/${ms.totalSubs}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
-                                        if (badge.text.isNotEmpty()) Text(badge.text, fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1)
+                                        if (badge.text.isNotEmpty()) {
+                                            val badgeColor = when (badge.tone) {
+                                                TaskTimeBadgeTone.DANGER -> Pal.dangerColor(dark)
+                                                TaskTimeBadgeTone.WARNING -> Pal.priorityColor(2L, dark)
+                                                TaskTimeBadgeTone.ACCENT -> Candy.ink(DomainKind.TASK, dark)
+                                                TaskTimeBadgeTone.NORMAL, TaskTimeBadgeTone.MUTED -> MaterialTheme.colorScheme.outline
+                                            }
+                                            Text(badge.text, fontSize = 12.sp, color = badgeColor, maxLines = 1)
+                                        }
                                     }
                                 }
                                 IconButton(onClick = { onUnscheduleTask(t) }, modifier = Modifier.size(24.dp)) {
@@ -1610,24 +1683,36 @@ fun ProjectCalendarView(
         }
 
         if (wide) {
+            val leftScroll = rememberScrollState()
+            val rightScroll = rememberScrollState()
             Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                monthPanel(Modifier.weight(1.15f).fillMaxHeight().verticalScroll(rememberScrollState()))
+                Box(Modifier.weight(1.15f).fillMaxHeight()) {
+                    monthPanel(Modifier.fillMaxSize().verticalScroll(leftScroll).padding(end = 10.dp))
+                    DesktopVerticalScrollbar(leftScroll)
+                }
                 Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)))
-                Column(
-                    Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    SelectedDayPanel(Modifier.fillMaxWidth())
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    Column(
+                        Modifier.fillMaxSize().verticalScroll(rightScroll).padding(end = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        SelectedDayPanel(Modifier.fillMaxWidth())
+                    }
+                    DesktopVerticalScrollbar(rightScroll)
                 }
             }
         } else {
-            Column(
-                Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                monthPanel(Modifier.fillMaxWidth())
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                SelectedDayPanel(Modifier.fillMaxWidth())
+            val stackScroll = rememberScrollState()
+            Box(Modifier.fillMaxSize()) {
+                Column(
+                    Modifier.fillMaxSize().verticalScroll(stackScroll).padding(end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    monthPanel(Modifier.fillMaxWidth())
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    SelectedDayPanel(Modifier.fillMaxWidth())
+                }
+                DesktopVerticalScrollbar(stackScroll)
             }
         }
     }

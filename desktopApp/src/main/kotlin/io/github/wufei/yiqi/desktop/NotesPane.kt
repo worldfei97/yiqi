@@ -113,8 +113,8 @@ import kotlinx.coroutines.swing.Swing
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.URI
-import java.time.LocalTime
-import java.time.format.DateTimeFormatter
+import kotlinx.datetime.daysUntil
+import kotlinx.datetime.number
 import java.util.UUID
 import kotlin.math.hypot
 
@@ -127,6 +127,15 @@ class NoteEditorController {
     var commitSave: ((closeAfter: Boolean) -> Unit)? = null
     var discardStaged: (() -> Unit)? = null
     var requestClose: (() -> Unit)? = null
+}
+
+internal fun noteCardTime(updated: Long, now: Long): String {
+    val date = local(updated).date
+    return when (date.daysUntil(local(now).date)) {
+        0 -> "今天 ${timeOf(updated)}"
+        1 -> "昨天"
+        else -> "${date.month.number}月${date.day}日"
+    }
 }
 
 internal fun buildMarkdownExportContent(title: String, body: String): String = buildString {
@@ -162,6 +171,8 @@ fun NotesPane(
     editorController: NoteEditorController? = null,
     onModalStateChange: (Boolean) -> Unit = {},
     onOpenProject: (Long) -> Unit = {},
+    openNoteId: Long? = null,
+    onConsumedOpenNote: () -> Unit = {},
 ) {
     val db = DesktopApp.db
     val scope = rememberCoroutineScope()
@@ -169,6 +180,8 @@ fun NotesPane(
     val unfiledId = remember(version) { DesktopApp.unfiledListId() }
     val listId = listKey.removePrefix("note:").toLongOrNull()?.takeIf { it != unfiledId }
     var sortMode by remember { mutableStateOf(DesktopApp.prefNoteSort()) }
+    var sortAsc by remember { mutableStateOf(DesktopApp.prefNoteSortAsc()) }
+    var noteFilter by remember { mutableIntStateOf(0) } // 0 全部 / 1 已置顶 / 2 含附件
     var showSortMenu by remember { mutableStateOf(false) }
     var exportNotice by remember { mutableStateOf("") }
     val lists = remember(version) {
@@ -177,30 +190,35 @@ fun NotesPane(
             .sortedWith(compareByDescending<Lists> { it.pin }.thenBy { it.sort }.thenBy { it._id })
     }
     val listById = remember(lists) { lists.associateBy { it._id } }
-    val notes = remember(version, listId, sortMode) {
+    val notes = remember(version, listId, sortMode, sortAsc) {
         val raw = db.yiqi.notesQueries.selectAllNotes().executeAsList()
             .filter { n ->
                 n.deleted == 0L && n.list_id != null && (listId == null || n.list_id == listId)
             }
-        val comparator = when (sortMode) {
-            "created" -> compareByDescending<Notes> { it.pin }.thenByDescending { it.created }.thenByDescending { it._id }
-            "title" -> compareByDescending<Notes> { it.pin }.thenBy { it.title.lowercase() }.thenByDescending { it.updated }
-            else -> compareByDescending<Notes> { it.pin }.thenByDescending { it.updated }.thenByDescending { it._id }
+        val secondaryComparator = when (sortMode) {
+            "created" -> if (sortAsc) compareBy<Notes> { it.created }.thenBy { it._id } else compareByDescending<Notes> { it.created }.thenByDescending { it._id }
+            "title" -> if (sortAsc) compareBy<Notes> { it.title.lowercase() }.thenByDescending { it.updated } else compareByDescending<Notes> { it.title.lowercase() }.thenByDescending { it.updated }
+            else -> if (sortAsc) compareBy<Notes> { it.updated }.thenBy { it._id } else compareByDescending<Notes> { it.updated }.thenByDescending { it._id }
         }
-        raw.sortedWith(comparator)
-    }
-    val filtered = remember(notes, searchQuery) {
-        val q = searchQuery.trim()
-        if (q.isEmpty()) notes
-        else notes.filter { n ->
-            val cleanBody = if (n.body_format == Markdown.FORMAT) Markdown.plainText(n.body) else n.body
-            n.title.contains(q, ignoreCase = true) || cleanBody.contains(q, ignoreCase = true)
-        }
+        raw.sortedWith(compareByDescending<Notes> { it.pin }.then(secondaryComparator))
     }
     val attsByNote = remember(version) {
         db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
             .filter { it.deleted == 0L && it.note != null }
             .groupBy { it.note!! }
+    }
+    val filtered = remember(notes, searchQuery, noteFilter, attsByNote) {
+        val byFilter = when (noteFilter) {
+            1 -> notes.filter { it.pin != 0L }
+            2 -> notes.filter { attsByNote[it._id].orEmpty().isNotEmpty() }
+            else -> notes
+        }
+        val q = searchQuery.trim()
+        if (q.isEmpty()) byFilter
+        else byFilter.filter { n ->
+            val cleanBody = if (n.body_format == Markdown.FORMAT) Markdown.plainText(n.body) else n.body
+            n.title.contains(q, ignoreCase = true) || cleanBody.contains(q, ignoreCase = true)
+        }
     }
     val title = listId?.let { listById[it]?.name } ?: "全部记事"
     var deletingNote by remember { mutableStateOf<Notes?>(null) }
@@ -208,9 +226,25 @@ fun NotesPane(
 
     // 宽屏常驻右侧面板状态：null = 空态，-1L = 新建记事，>0 = 选中记事 ID
     var selectedNoteId by remember { mutableStateOf<Long?>(null) }
+    var editorInitialNoteId by remember { mutableStateOf<Long?>(null) }
     var editorNonce by remember { mutableIntStateOf(0) }
+    // 新建记事原地 Ctrl+S 保存后，仅更新 selectedNoteId 高亮列表，不改变 editorInitialNoteId 与 editorSessionKey，防止重挂载退回阅读态
+    var editorSessionKey by remember { mutableIntStateOf(0) }
     val controller = editorController ?: remember { NoteEditorController() }
     var pendingSwitchAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    fun openInEditor(targetId: Long?) {
+        selectedNoteId = targetId
+        editorInitialNoteId = targetId
+        editorNonce += 1
+        editorSessionKey += 1
+    }
+
+    LaunchedEffect(openNoteId) {
+        val target = openNoteId ?: return@LaunchedEffect
+        openInEditor(target)
+        onConsumedOpenNote()
+    }
 
     fun requestEditorSwitch(action: () -> Unit) {
         if (controller.hasChanges) {
@@ -273,7 +307,7 @@ fun NotesPane(
             if (selectedNoteId == -1L) return@LaunchedEffect
             val validIds = filtered.mapTo(HashSet()) { it._id }
             if (selectedNoteId == null || (selectedNoteId!! !in validIds && !controller.hasChanges)) {
-                selectedNoteId = filtered.firstOrNull()?._id
+                openInEditor(filtered.firstOrNull()?._id)
             }
         }
 
@@ -294,13 +328,13 @@ fun NotesPane(
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
+                            modifier = Modifier.weight(1f),
                         )
                         if (notes.isNotEmpty()) {
                             Spacer(Modifier.width(6.dp))
                             Text("${notes.size}", fontSize = 13.sp, color = MaterialTheme.colorScheme.outline)
                         }
-                        Spacer(Modifier.weight(1f))
+                        Spacer(Modifier.width(6.dp))
                         Box {
                             val sortShort = when (sortMode) {
                                 "created" -> "创建"
@@ -310,7 +344,7 @@ fun NotesPane(
                             TextButton(
                                 onClick = { showSortMenu = true },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            ) { Text("排序:$sortShort", fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                            ) { Text("排序:$sortShort${if (sortAsc) "↑" else "↓"}", fontSize = 12.sp, maxLines = 1, softWrap = false) }
                             DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
                                 listOf("updated" to "按更新时间", "created" to "按创建时间", "title" to "按标题").forEach { (k, label) ->
                                     DropdownMenuItem(
@@ -327,14 +361,21 @@ fun NotesPane(
                                         },
                                     )
                                 }
+                                DropdownMenuItem(
+                                    text = { Text(if (sortAsc) "切换为降序 (↓)" else "切换为升序 (↑)") },
+                                    onClick = {
+                                        sortAsc = !sortAsc
+                                        DesktopApp.setPref("note_sort_asc", sortAsc.toString())
+                                        showSortMenu = false
+                                    },
+                                )
                             }
                         }
                         Spacer(Modifier.width(4.dp))
                         Button(
                             onClick = {
                                 requestEditorSwitch {
-                                    selectedNoteId = -1L
-                                    editorNonce += 1
+                                    openInEditor(-1L)
                                 }
                             },
                             shape = RoundedCornerShape(10.dp),
@@ -358,7 +399,19 @@ fun NotesPane(
                         focusRequester = searchFocus,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        val chipDark = Pal.isDark(MaterialTheme.colorScheme)
+                        listOf(0 to "全部", 1 to "已置顶", 2 to "含附件").forEach { (fIdx, fLabel) ->
+                            QuickDatePill(
+                                label = fLabel,
+                                selected = noteFilter == fIdx,
+                                dark = chipDark,
+                                onClick = { noteFilter = fIdx },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
 
                     if (filtered.isEmpty()) {
                         EmptyMascotState(
@@ -387,8 +440,7 @@ fun NotesPane(
                                         onEdit = {
                                             if (selectedNoteId != n._id) {
                                                 requestEditorSwitch {
-                                                    selectedNoteId = n._id
-                                                    editorNonce += 1
+                                                    openInEditor(n._id)
                                                 }
                                             }
                                         },
@@ -402,7 +454,13 @@ fun NotesPane(
                                             db.yiqi.notesQueries.setNoteList(targetId, System.currentTimeMillis(), n._id)
                                             DesktopApp.bump()
                                         },
-                                        onDelete = { deletingNote = n },
+                                        onDelete = {
+                                            if (selectedNoteId == n._id && controller.hasChanges) {
+                                                requestEditorSwitch { deletingNote = n }
+                                            } else {
+                                                deletingNote = n
+                                            }
+                                        },
                                         onDeleteAttachment = { att -> deleteNoteAttachmentSafely(n, att) },
                                     )
                                 }
@@ -432,7 +490,7 @@ fun NotesPane(
                     val activeId = selectedNoteId
                     if (activeId == null) {
                         Surface(
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
                             shape = RoundedCornerShape(18.dp),
                             color = MaterialTheme.colorScheme.surface,
                             border = Pal.softCardBorder(MaterialTheme.colorScheme),
@@ -442,8 +500,7 @@ fun NotesPane(
                                     EmptyMascotState("点击左上角「新建记事」，或选择一条记事开始记录")
                                     Button(
                                         onClick = {
-                                            selectedNoteId = -1L
-                                            editorNonce += 1
+                                            openInEditor(-1L)
                                         },
                                         shape = RoundedCornerShape(12.dp),
                                     ) {
@@ -455,9 +512,9 @@ fun NotesPane(
                             }
                         }
                     } else {
-                        key(activeId, editorNonce) {
+                        key(editorSessionKey) {
                             NoteEditorPanel(
-                                noteId = activeId.takeIf { it > 0L },
+                                noteId = editorInitialNoteId?.takeIf { it > 0L },
                                 defaultListId = listId,
                                 embedded = true,
                                 controller = controller,
@@ -469,18 +526,16 @@ fun NotesPane(
                                 },
                                 onDeleted = { deletedId ->
                                     if (selectedNoteId == deletedId) {
-                                        selectedNoteId = filtered.firstOrNull { it._id != deletedId }?._id
-                                        editorNonce += 1
+                                        openInEditor(filtered.firstOrNull { it._id != deletedId }?._id)
                                     }
                                 },
                                 onOpenProject = onOpenProject,
                                 onClose = {
                                     if (activeId < 0L) {
-                                        selectedNoteId = filtered.firstOrNull()?._id
-                                        editorNonce += 1
+                                        openInEditor(filtered.firstOrNull()?._id)
                                     }
                                 },
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
                             )
                         }
                     }
@@ -614,7 +669,13 @@ fun NotesPane(
                                             db.yiqi.notesQueries.setNoteList(targetId, System.currentTimeMillis(), n._id)
                                             DesktopApp.bump()
                                         },
-                                        onDelete = { deletingNote = n },
+                                        onDelete = {
+                                            if (selectedNoteId == n._id && controller.hasChanges) {
+                                                requestEditorSwitch { deletingNote = n }
+                                            } else {
+                                                deletingNote = n
+                                            }
+                                        },
                                         onDeleteAttachment = { att -> deleteNoteAttachmentSafely(n, att) },
                                     )
                                 }
@@ -652,7 +713,7 @@ fun NotesPane(
                             controller.discardStaged?.invoke()
                             nextAction()
                         },
-                    ) { Text("放弃", color = Pal.danger, maxLines = 1, softWrap = false) }
+                    ) { Text("放弃", color = Pal.dangerColor(dark), maxLines = 1, softWrap = false) }
                 }
             },
         )
@@ -668,16 +729,16 @@ fun NotesPane(
                 TextButton(onClick = {
                     deletingNote = null
                     val commit = {
+                        DesktopAudioPlayer.stop()
                         val now = System.currentTimeMillis()
                         db.yiqi.notesQueries.softDeleteNote(now, now, n._id)
                         if (selectedNoteId == n._id) {
-                            selectedNoteId = filtered.firstOrNull { it._id != n._id }?._id
-                            editorNonce += 1
+                            openInEditor(filtered.firstOrNull { it._id != n._id }?._id)
                         }
                         DesktopApp.bump()
                     }
                     if (dissolve != null) dissolve.trigger(dKey, DissolvePreset.SHATTER, commit) else commit()
-                }) { Text("删除", color = Pal.danger, maxLines = 1, softWrap = false) }
+                }) { Text("删除", color = Pal.dangerColor(dark), maxLines = 1, softWrap = false) }
             },
             dismissButton = { TextButton(onClick = { deletingNote = null }) { Text("取消", maxLines = 1, softWrap = false) } },
         )
@@ -759,46 +820,40 @@ private fun DesktopNoteCard(
                         }
                         Spacer(Modifier.width(5.dp))
                     }
-                    if (showListBadge && belongList != null) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.clip(RoundedCornerShape(7.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        ) {
-                            Icon(
-                                listIcon(belongList.icon), null,
-                                modifier = Modifier.size(11.dp),
-                                tint = Pal.paint(Color(belongList.color.toInt()), dark),
-                            )
-                            Spacer(Modifier.width(3.dp))
-                            Text(
-                                belongList.name,
-                                fontSize = 10.5.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                    Box(Modifier.weight(1f).padding(end = 6.dp)) {
+                        if (showListBadge && belongList != null) {
+                            DesktopTooltip(belongList.name) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.clip(RoundedCornerShape(7.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                ) {
+                                    Icon(
+                                        listIcon(belongList.icon), null,
+                                        modifier = Modifier.size(11.dp),
+                                        tint = Pal.paint(Color(belongList.color.toInt()), dark),
+                                    )
+                                    Spacer(Modifier.width(3.dp))
+                                    Text(
+                                        belongList.name,
+                                        fontSize = 10.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                         }
-                        Spacer(Modifier.width(6.dp))
                     }
-                    if (mediaMeta.isNotEmpty()) {
+                    DesktopTooltip("${dateHead(note.updated)} ${timeOf(note.updated)}") {
                         Text(
-                            mediaMeta,
+                            noteCardTime(note.updated, System.currentTimeMillis()),
                             fontSize = 10.5.sp,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.clip(RoundedCornerShape(6.dp))
-                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f))
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            color = MaterialTheme.colorScheme.outline,
+                            maxLines = 1,
                         )
                     }
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        "${dateHead(note.updated)} ${timeOf(note.updated)}",
-                        fontSize = 10.5.sp,
-                        color = MaterialTheme.colorScheme.outline,
-                        maxLines = 1,
-                    )
                     if (!compactCard || hovered || selected) {
                         Spacer(Modifier.width(2.dp))
                         DesktopTooltip(if (isPinned) "取消置顶" else "置顶记事") {
@@ -831,8 +886,11 @@ private fun DesktopNoteCard(
                 }
 
                 if (note.body.isNotBlank()) {
+                    val plainPreview = remember(note._id, note.updated, note.body_format) {
+                        if (note.body_format == Markdown.FORMAT) Markdown.plainText(note.body) else note.body
+                    }
                     Text(
-                        if (note.body_format == Markdown.FORMAT) Markdown.plainText(note.body) else note.body,
+                        plainPreview,
                         fontSize = if (compactCard) 12.5.sp else 13.5.sp,
                         lineHeight = if (compactCard) 18.sp else 20.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -863,6 +921,16 @@ private fun DesktopNoteCard(
                     }
                 }
 
+                if (mediaMeta.isNotEmpty()) {
+                    Text(
+                        mediaMeta,
+                        fontSize = 10.5.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
                 if (!compactCard && attachments.isNotEmpty()) {
                     NoteMediaBlock(
                         attachments = attachments,
@@ -888,7 +956,7 @@ private fun DesktopNoteCard(
                 }
             }
             DesktopMenuDivider()
-            DesktopMenuItem("删除记事", Icons.Filled.Delete, color = Pal.danger) { menuOpen = false; onDelete() }
+            DesktopMenuItem("删除记事", Icons.Filled.Delete, color = Pal.dangerColor(dark)) { menuOpen = false; onDelete() }
         }
     }
 }

@@ -10,7 +10,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -38,11 +41,11 @@ fun YiqiMascot(
     modifier: Modifier = Modifier,
 ) {
     val dynamic = Pal.dynamicMotion && LocalWindowVisible.current
-    val floatOffset: Float
-    val pulseScale: Float
+    val bobState: State<Float>
+    val pulseState: State<Float>
     if (dynamic) {
         val transition = rememberInfiniteTransition(label = "mascot")
-        val bob by transition.animateFloat(
+        bobState = transition.animateFloat(
             initialValue = -0.04f,
             targetValue = 0.04f,
             animationSpec = infiniteRepeatable(
@@ -51,7 +54,7 @@ fun YiqiMascot(
             ),
             label = "bob",
         )
-        val pulse by transition.animateFloat(
+        pulseState = transition.animateFloat(
             initialValue = 0.97f,
             targetValue = 1.03f,
             animationSpec = infiniteRepeatable(
@@ -60,21 +63,24 @@ fun YiqiMascot(
             ),
             label = "pulse",
         )
-        floatOffset = bob
-        pulseScale = pulse
     } else {
-        floatOffset = 0f
-        pulseScale = 1f
+        bobState = remember { mutableFloatStateOf(0f) }
+        pulseState = remember { mutableFloatStateOf(1f) }
     }
 
     val primary = MaterialTheme.colorScheme.primary
     val container = MaterialTheme.colorScheme.primaryContainer
-    val bodyTop = blendMascotColor(Color.White, primary, 0.35f)
-    val bodyBottom = blendMascotColor(primary, container, 0.25f)
-    val cheekColor = Color(0xFFFF9BB3).copy(alpha = 0.72f)
-    val eyeColor = Color(0xFF1E2230)
+    val bodyTop = remember(primary) { blendMascotColor(Color.White, primary, 0.35f) }
+    val bodyBottom = remember(primary, container) { blendMascotColor(primary, container, 0.25f) }
+    val bodyBrush = remember(bodyTop, bodyBottom) { Brush.verticalGradient(listOf(bodyTop, bodyBottom)) }
+    val mouthPath = remember { Path() }
+    val cheekColor = remember { Color(0xFFFF9BB3).copy(alpha = 0.72f) }
+    val eyeColor = remember { Color(0xFF1E2230) }
 
     Canvas(modifier = modifier.size(size)) {
+        // 在绘制阶段读取动画值，避免每帧触发组合阶段重组
+        val floatOffset = bobState.value
+        val pulseScale = pulseState.value
         val w = this.size.width
         val h = this.size.height
         val cx = w / 2f
@@ -107,12 +113,11 @@ fun YiqiMascot(
             )
         }
 
-        val brush = Brush.verticalGradient(listOf(bodyTop, bodyBottom))
-        drawCircle(brush = brush, radius = r * 0.92f, center = Offset(cx, cy - r * 0.18f))
-        drawCircle(brush = brush, radius = r * 0.72f, center = Offset(cx - r * 0.68f, cy + r * 0.14f))
-        drawCircle(brush = brush, radius = r * 0.72f, center = Offset(cx + r * 0.68f, cy + r * 0.14f))
+        drawCircle(brush = bodyBrush, radius = r * 0.92f, center = Offset(cx, cy - r * 0.18f))
+        drawCircle(brush = bodyBrush, radius = r * 0.72f, center = Offset(cx - r * 0.68f, cy + r * 0.14f))
+        drawCircle(brush = bodyBrush, radius = r * 0.72f, center = Offset(cx + r * 0.68f, cy + r * 0.14f))
         drawRoundRect(
-            brush = brush,
+            brush = bodyBrush,
             topLeft = Offset(cx - r * 0.95f, cy - r * 0.05f),
             size = Size(r * 1.9f, r * 0.92f),
             cornerRadius = CornerRadius(r * 0.48f, r * 0.48f),
@@ -185,11 +190,10 @@ fun YiqiMascot(
             }
         }
 
-        val mouthPath = Path().apply {
-            val my = cy + r * 0.24f
-            moveTo(cx - r * 0.14f, my)
-            quadraticTo(cx, my + r * 0.18f, cx + r * 0.14f, my)
-        }
+        mouthPath.reset()
+        val my = cy + r * 0.24f
+        mouthPath.moveTo(cx - r * 0.14f, my)
+        mouthPath.quadraticTo(cx, my + r * 0.18f, cx + r * 0.14f, my)
         drawPath(
             path = mouthPath,
             color = eyeColor,

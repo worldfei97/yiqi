@@ -68,7 +68,9 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -320,7 +322,7 @@ private fun PetReminderTab(dark: Boolean) {
     val quietStart = DesktopPetController.quietStartMin.value
     val quietEnd = DesktopPetController.quietEndMin.value
 
-    var title by remember { mutableStateOf("") }
+    var title by remember { mutableStateOf(TextFieldValue("")) }
     var kind by remember { mutableStateOf(PetReminderKind.INTERVAL) }
     var intervalMinText by remember { mutableStateOf("45") }
     var dailyTimeText by remember { mutableStateOf("15:00") }
@@ -328,6 +330,7 @@ private fun PetReminderTab(dark: Boolean) {
     var webhookExpanded by remember { mutableStateOf(false) }
     var copiedHint by remember { mutableStateOf(false) }
     val scroll = rememberScrollState()
+    val submitThrottle = remember { SubmitThrottle(260L) }
 
     val webhookEnabled = DesktopPetController.webhookEnabled.value
     val webhookStatus = DesktopPetController.webhookStatusText.value
@@ -335,15 +338,16 @@ private fun PetReminderTab(dark: Boolean) {
     val recentAi = DesktopPetController.recentAiResults.value
 
     fun submitReminder() {
-        val clean = title.trim()
+        val clean = title.text.trim()
         if (clean.isEmpty()) return
+        if (!submitThrottle.tryAcquire(clean, System.currentTimeMillis())) return
         if (kind == PetReminderKind.INTERVAL) {
             val mins = (intervalMinText.toIntOrNull() ?: 45).coerceIn(1, 480)
             DesktopPetController.addCustomReminder(clean, PetReminderKind.INTERVAL, intervalMinutes = mins)
         } else {
             DesktopPetController.addCustomReminder(clean, PetReminderKind.DAILY, dailyTime = dailyTimeText)
         }
-        title = ""
+        title = TextFieldValue("")
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -370,7 +374,7 @@ private fun PetReminderTab(dark: Boolean) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .onPreviewKeyEvent { ev ->
-                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
+                                if (ev.type == KeyEventType.KeyDown && ev.shouldCommitOnEnter(title.composition)) {
                                     submitReminder()
                                     true
                                 } else false
@@ -385,7 +389,7 @@ private fun PetReminderTab(dark: Boolean) {
                                 shape = RoundedCornerShape(50),
                                 color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
                                 modifier = Modifier.clickable {
-                                    title = presetTitle
+                                    title = TextFieldValue(presetTitle, TextRange(presetTitle.length))
                                     kind = PetReminderKind.INTERVAL
                                     intervalMinText = mins.toString()
                                 },
@@ -433,7 +437,7 @@ private fun PetReminderTab(dark: Boolean) {
                             )
                         }
                         Button(
-                            enabled = title.isNotBlank(),
+                            enabled = title.text.isNotBlank(),
                             onClick = ::submitReminder,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier.height(34.dp),
@@ -695,26 +699,23 @@ private fun PetReminderTab(dark: Boolean) {
 @Composable
 private fun PetTodayTab(dark: Boolean) {
     val version = DesktopApp.dataVersion.value
+    val minuteTick = DesktopApp.minuteTick.value
     val db = DesktopApp.db
     val now = System.currentTimeMillis()
+    val snapshot = remember(version) { DesktopDataCache.getOrLoad(db, version) }
 
-    val todayTaskGroups = remember(version) {
-        val alive = db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L }
-        TaskGrouper.group(alive, "today", desktopZone, now)
+    val todayTaskGroups = remember(version, minuteTick, snapshot) {
+        TaskGrouper.group(snapshot.aliveTasks, "today", desktopZone, System.currentTimeMillis())
     }
     val todayTasks = remember(todayTaskGroups) {
         todayTaskGroups.flatMap { it.second }
     }
 
-    val todayLocal = remember(version) { HabitMath.todayDate(now, desktopZone) }
+    val todayLocal = remember(version, minuteTick) { HabitMath.todayDate(System.currentTimeMillis(), desktopZone) }
     val todayYmd = remember(todayLocal) { HabitMath.toYmd(todayLocal) }
-    val todayHabits = remember(version) {
-        val habits = db.yiqi.habitsQueries.selectActiveHabits().executeAsList()
-        val logsByHabit = db.yiqi.habit_logsQueries.selectAllLogs().executeAsList()
-            .filter { it.deleted == 0L }
-            .groupBy { it.habit }
-        habits.mapNotNull { h ->
-            val logs = logsByHabit[h._id].orEmpty()
+    val todayHabits = remember(version, minuteTick, snapshot) {
+        snapshot.activeHabits.mapNotNull { h ->
+            val logs = snapshot.habitLogsByHabit[h._id].orEmpty()
             val status = HabitMath.statusOnDate(h, logs, todayLocal)
             if (status.bucket == HabitMath.TodayBucket.DUE_PENDING || status.bucket == HabitMath.TodayBucket.COMPLETED_TODAY) {
                 h to status
@@ -722,12 +723,14 @@ private fun PetTodayTab(dark: Boolean) {
         }
     }
 
-    var quickInput by remember { mutableStateOf("") }
+    var quickInput by remember { mutableStateOf(TextFieldValue("")) }
     val scroll = rememberScrollState()
+    val taskSubmitThrottle = remember { SubmitThrottle(260L) }
 
     fun addTodayTask() {
-        val raw = quickInput.trim()
+        val raw = quickInput.text.trim()
         if (raw.isEmpty()) return
+        if (!taskSubmitThrottle.tryAcquire(raw, System.currentTimeMillis())) return
         val ts = System.currentTimeMillis()
         val parsed = QuickAdd.parse(raw, ts, desktopZone)
         val title = parsed.title.trim().ifBlank { raw }
@@ -754,7 +757,7 @@ private fun PetTodayTab(dark: Boolean) {
             val id = db.yiqi.tasksQueries.selectTaskIdByUuid(uuid).executeAsOne()
             Reminds.replace(db, id, listOf(0))
         }
-        quickInput = ""
+        quickInput = TextFieldValue("")
         DesktopApp.bump()
     }
 
@@ -794,14 +797,14 @@ private fun PetTodayTab(dark: Boolean) {
                     modifier = Modifier
                         .weight(1f)
                         .onPreviewKeyEvent { ev ->
-                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
+                            if (ev.type == KeyEventType.KeyDown && ev.shouldCommitOnEnter(quickInput.composition)) {
                                 addTodayTask()
                                 true
                             } else false
                         },
                 )
                 Button(
-                    enabled = quickInput.isNotBlank(),
+                    enabled = quickInput.text.isNotBlank(),
                     onClick = ::addTodayTask,
                     contentPadding = PaddingValues(0.dp),
                     modifier = Modifier.size(36.dp),

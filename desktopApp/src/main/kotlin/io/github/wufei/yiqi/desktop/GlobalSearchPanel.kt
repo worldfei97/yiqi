@@ -22,8 +22,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -49,7 +51,11 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -105,6 +111,19 @@ fun DesktopGlobalSearchDialog(
     var domainFilter by remember { mutableIntStateOf(0) }
     val focus = remember { FocusRequester() }
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.3f
+    var recentSearches by remember {
+        mutableStateOf(
+            DesktopApp.prefValue("recent_global_searches", "")
+                .split('\n').map { it.trim() }.filter { it.isNotEmpty() }.take(8),
+        )
+    }
+    fun recordRecent(term: String) {
+        val clean = term.trim()
+        if (clean.isEmpty()) return
+        val next = (listOf(clean) + recentSearches.filterNot { it.equals(clean, ignoreCase = true) }).take(8)
+        recentSearches = next
+        DesktopApp.setPref("recent_global_searches", next.joinToString("\n"))
+    }
     LaunchedEffect(Unit) {
         delay(50)
         runCatching { focus.requestFocus() }
@@ -126,9 +145,6 @@ fun DesktopGlobalSearchDialog(
             return@LaunchedEffect
         }
         searching = true
-        result = NoteUtils.GlobalSearchResult()
-        subCountsByTask = emptyMap()
-        projectResults = emptyList()
         delay(100)
         val loaded = withContext(Dispatchers.IO) {
             val res = NoteUtils.searchAcrossDomains(db, q, limitPerGroup = 20)
@@ -151,9 +167,9 @@ fun DesktopGlobalSearchDialog(
         searching = false
     }
     val searchPending = q.isNotEmpty() && (searching || completedQuery != q)
-    val effectiveResult = if (completedQuery == q) result else NoteUtils.GlobalSearchResult()
-    val effectiveSubCounts = if (completedQuery == q) subCountsByTask else emptyMap()
-    val effectiveProjectResults = if (completedQuery == q) projectResults else emptyList()
+    val effectiveResult = result
+    val effectiveSubCounts = subCountsByTask
+    val effectiveProjectResults = projectResults
     val showIdeas = domainFilter == 0 || domainFilter == 1
     val showTasks = domainFilter == 0 || domainFilter == 2
     val showProjects = domainFilter == 0 || domainFilter == 5
@@ -212,6 +228,7 @@ fun DesktopGlobalSearchDialog(
     fun activate(key: String?) {
         if (key == null) return
         onClose()
+        if (q.isNotEmpty()) recordRecent(q)
         when {
             key.startsWith("t-") -> onOpenTask(key.removePrefix("t-").toLongOrNull() ?: return)
             key.startsWith("p-") -> onOpenProject(key.removePrefix("p-").toLongOrNull() ?: return)
@@ -261,10 +278,17 @@ fun DesktopGlobalSearchDialog(
                     value = query,
                     onValueChange = { query = it },
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus).onPreviewKeyEvent { keyHandler(it) },
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
                     placeholder = { Text("全局搜索想法、待办、项目、习惯、记事…") },
                     singleLine = true,
                     leadingIcon = { Icon(Icons.Filled.Search, null, Modifier.size(18.dp)) },
+                    trailingIcon = {
+                        if (query.text.isNotEmpty()) {
+                            IconButton(onClick = { query = TextFieldValue("", TextRange(0)) }, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Filled.Close, contentDescription = "清空搜索", modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    },
                 )
                 Spacer(Modifier.height(10.dp))
                 FlowRow(
@@ -305,12 +329,38 @@ fun DesktopGlobalSearchDialog(
                 Spacer(Modifier.height(10.dp))
                 Box(Modifier.weight(1f, fill = false).fillMaxWidth()) {
                     if (q.isEmpty()) {
-                        Text(
-                            "输入关键词即可同时检索想法、待办、项目、习惯与记事",
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.outline,
-                            modifier = Modifier.padding(12.dp),
-                        )
+                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "输入关键词即可同时检索想法、待办、项目、习惯与记事",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.outline,
+                            )
+                            if (recentSearches.isNotEmpty()) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                    Text("最近搜索", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.weight(1f))
+                                    TextButton(
+                                        onClick = {
+                                            recentSearches = emptyList()
+                                            DesktopApp.setPref("recent_global_searches", "")
+                                        },
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    ) { Text("清空", fontSize = 12.sp) }
+                                }
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    recentSearches.forEach { term ->
+                                        QuickDatePill(
+                                            label = term,
+                                            selected = false,
+                                            dark = dark,
+                                            onClick = { query = TextFieldValue(term, TextRange(term.length)) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     } else if (searchPending) {
                         Text(
                             "搜索中…",
@@ -422,7 +472,13 @@ fun DesktopGlobalSearchDialog(
                                         ) {
                                             Icon(IcIdea, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
                                             Spacer(Modifier.width(10.dp))
-                                            Text(preview, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(
+                                                rememberHighlightedText(preview, q, MaterialTheme.colorScheme.primary),
+                                                fontSize = 14.sp,
+                                                modifier = Modifier.weight(1f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
                                         }
                                     }
                                     is SearchRow.HabitRow -> {
@@ -441,7 +497,9 @@ fun DesktopGlobalSearchDialog(
                                     }
                                     is SearchRow.NoteRow -> {
                                         val n = row.note
-                                        val plainBody = if (n.body_format == Markdown.FORMAT) Markdown.plainText(n.body) else n.body
+                                        val plainBody = remember(n._id, n.updated, n.body, n.body_format) {
+                                            if (n.body_format == Markdown.FORMAT) Markdown.plainText(n.body) else n.body
+                                        }
                                         val preview = n.title.ifBlank { plainBody.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty() }.ifBlank { "（空记事）" }
                                         SearchResultRow(
                                             selected = selectedKey == row.key(),
@@ -449,7 +507,13 @@ fun DesktopGlobalSearchDialog(
                                         ) {
                                             Icon(IcNote, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
                                             Spacer(Modifier.width(10.dp))
-                                            Text(preview, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(
+                                                rememberHighlightedText(preview, q, MaterialTheme.colorScheme.primary),
+                                                fontSize = 14.sp,
+                                                modifier = Modifier.weight(1f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
                                         }
                                     }
                                 }
@@ -464,6 +528,32 @@ fun DesktopGlobalSearchDialog(
                     TextButton(onClick = onClose) { Text("关闭", maxLines = 1, softWrap = false) }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun rememberHighlightedText(
+    text: String,
+    query: String,
+    accent: Color,
+) = remember(text, query, accent) {
+    if (query.isBlank()) buildAnnotatedString { append(text) }
+    else buildAnnotatedString {
+        val lowerText = text.lowercase()
+        val lowerQuery = query.lowercase()
+        var start = 0
+        while (start < text.length) {
+            val idx = lowerText.indexOf(lowerQuery, start)
+            if (idx < 0) {
+                append(text.substring(start))
+                break
+            }
+            if (idx > start) append(text.substring(start, idx))
+            withStyle(SpanStyle(color = accent, fontWeight = FontWeight.SemiBold, background = accent.copy(alpha = 0.14f))) {
+                append(text.substring(idx, idx + query.length))
+            }
+            start = idx + query.length
         }
     }
 }

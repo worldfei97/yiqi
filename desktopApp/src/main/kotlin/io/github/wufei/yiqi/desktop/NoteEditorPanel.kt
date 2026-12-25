@@ -249,9 +249,64 @@ internal fun NoteEditorPanel(
     // 切换模式时保留光标与滚动位置
     val editScrollState = rememberScrollState()
     val previewScrollState = rememberScrollState()
+    var syncingScrollFromEdit by remember { mutableStateOf(false) }
+    var showOutline by remember { mutableStateOf(false) }
+    val bodyUndoStack = remember(noteId) { ArrayDeque<TextFieldValue>() }
+    val bodyRedoStack = remember(noteId) { ArrayDeque<TextFieldValue>() }
+    var lastHistoryPushAt by remember(noteId) { mutableStateOf(0L) }
+    fun recordBodyHistory(prev: TextFieldValue, next: TextFieldValue, force: Boolean = false) {
+        if (prev.text == next.text) return
+        val now = System.currentTimeMillis()
+        if (force || bodyUndoStack.isEmpty() || now - lastHistoryPushAt > 500L) {
+            bodyUndoStack.addLast(prev)
+            while (bodyUndoStack.size > 60) bodyUndoStack.removeFirst()
+            lastHistoryPushAt = now
+        }
+        bodyRedoStack.clear()
+    }
+    fun updateBodyValue(next: TextFieldValue, forceHistory: Boolean = false) {
+        recordBodyHistory(bodyValue, next, forceHistory)
+        bodyValue = next
+    }
+    fun undoBody(): Boolean {
+        val prev = bodyUndoStack.removeLastOrNull() ?: return false
+        bodyRedoStack.addLast(bodyValue)
+        bodyValue = prev
+        return true
+    }
+    fun redoBody(): Boolean {
+        val next = bodyRedoStack.removeLastOrNull() ?: return false
+        bodyUndoStack.addLast(bodyValue)
+        bodyValue = next
+        return true
+    }
+    val headings = remember(body, bodyFormat) {
+        if (bodyFormat != Markdown.FORMAT) emptyList()
+        else body.lines().mapIndexedNotNull { idx, line ->
+            val match = Regex("^(#{1,4})\\s+(.+)$").find(line.trimStart()) ?: return@mapIndexedNotNull null
+            Triple(idx, match.groupValues[1].length, match.groupValues[2].trim())
+        }
+    }
+    val charCount = remember(body) { body.count { !it.isWhitespace() } }
+    val readingMinutes = remember(charCount) { ((charCount + 299) / 300).coerceAtLeast(if (charCount > 0) 1 else 0) }
     val titleFocus = remember { FocusRequester() }
     val bodyFocus = remember { FocusRequester() }
     var bodyFocused by remember { mutableStateOf(false) }
+
+    LaunchedEffect(viewMode, editScrollState.value, editScrollState.maxValue, previewScrollState.maxValue) {
+        if (viewMode == NoteViewMode.SPLIT && editScrollState.isScrollInProgress && editScrollState.maxValue > 0 && previewScrollState.maxValue > 0) {
+            syncingScrollFromEdit = true
+            val ratio = editScrollState.value.toFloat() / editScrollState.maxValue.toFloat()
+            previewScrollState.scrollTo((ratio * previewScrollState.maxValue).toInt())
+            syncingScrollFromEdit = false
+        }
+    }
+    LaunchedEffect(viewMode, previewScrollState.value, editScrollState.maxValue, previewScrollState.maxValue) {
+        if (viewMode == NoteViewMode.SPLIT && !syncingScrollFromEdit && previewScrollState.isScrollInProgress && previewScrollState.maxValue > 0 && editScrollState.maxValue > 0) {
+            val ratio = previewScrollState.value.toFloat() / previewScrollState.maxValue.toFloat()
+            editScrollState.scrollTo((ratio * editScrollState.maxValue).toInt())
+        }
+    }
 
     LaunchedEffect(noteId) {
         if (noteId == null) {
@@ -264,6 +319,7 @@ internal fun NoteEditorPanel(
     var showLinkProjectMenu by remember { mutableStateOf(false) }
     var showInlineNewList by remember { mutableStateOf(false) }
     var confirmExit by remember { mutableStateOf(false) }
+    var confirmDelete by remember(noteId) { mutableStateOf(false) }
     var statusHint by remember { mutableStateOf("") }
     var isDragHovering by remember { mutableStateOf(false) }
     var lightboxIndex by remember(noteId) { mutableStateOf<Int?>(null) }
@@ -378,10 +434,16 @@ internal fun NoteEditorPanel(
                 multiSelect = true,
             )
             if (selectedFiles.isNotEmpty()) {
-                val imported = withContext(Dispatchers.IO) {
-                    selectedFiles.filter { it.isFile }.map { f -> WindowsMedia.importMediaWithMeta(f) }
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        selectedFiles.filter { it.isFile }.map { f -> WindowsMedia.importMediaWithMeta(f) }
+                    }
                 }
-                appendImportedMedia(imported, "已导入 ${imported.size} 个附件（保存后生效）")
+                result.onSuccess { imported ->
+                    appendImportedMedia(imported, "已导入 ${imported.size} 个附件（保存后生效）")
+                }.onFailure { err ->
+                    statusHint = "导入附件失败：${err.message ?: "无法读取文件"}"
+                }
             }
         }
     }
@@ -397,14 +459,13 @@ internal fun NoteEditorPanel(
 
     fun pasteTextAtCursor(text: String) {
         if (text.isEmpty()) return
-        applyEditResult(
-            MarkdownEditorLogic.insertAtCursor(
-                bodyValue.text,
-                bodyValue.selection.min,
-                bodyValue.selection.max,
-                text,
-            ),
-        )
+        val cur = bodyValue.text
+        val start = bodyValue.selection.min.coerceIn(0, cur.length)
+        val end = bodyValue.selection.max.coerceIn(start, cur.length)
+        val next = cur.substring(0, start) + text + cur.substring(end)
+        val cursor = start + text.length
+        bodyValue = TextFieldValue(next, TextRange(cursor))
+        runCatching { bodyFocus.requestFocus() }
         statusHint = "已粘贴文本"
     }
 
@@ -412,10 +473,14 @@ internal fun NoteEditorPanel(
         val valid = files.filter { it.isFile }
         if (valid.isEmpty()) return
         scope.launch(Dispatchers.Swing) {
-            val imported = withContext(Dispatchers.IO) {
-                valid.map { f -> WindowsMedia.importMediaWithMeta(f) }
+            val result = withContext(Dispatchers.IO) {
+                runCatching { valid.map { f -> WindowsMedia.importMediaWithMeta(f) } }
             }
-            appendImportedMedia(imported, "已拖入 ${imported.size} 个附件")
+            result.onSuccess { imported ->
+                appendImportedMedia(imported, "已拖入 ${imported.size} 个附件")
+            }.onFailure { err ->
+                statusHint = "拖入附件失败：${err.message ?: "无法读取文件"}"
+            }
         }
     }
 
@@ -435,7 +500,10 @@ internal fun NoteEditorPanel(
         if (audioRecorder.recording) {
             finishRecordingToStaged()
         }
-        if (!canSave) {
+        val canSaveNow = title.isNotBlank() || body.isNotBlank() ||
+            persistedAttachments.any { it._id !in stagedDeletedIds } ||
+            stagedAddedMedia.isNotEmpty()
+        if (!canSaveNow) {
             if (closeAfter && !embedded) onClose()
             return
         }
@@ -557,6 +625,19 @@ internal fun NoteEditorPanel(
     }
     controller.requestClose = requestClose
 
+    // 1.8s 防抖自动保存（录音中、空白新建或无改动时跳过；Ctrl+S 仍立即保存）
+    LaunchedEffect(title, body, selectedListId, bodyFormat, stagedAddedMedia, stagedDeletedIds, audioRecorder.recording) {
+        if (audioRecorder.recording || !hasChanges) return@LaunchedEffect
+        val hasContent = title.isNotBlank() || body.isNotBlank() ||
+            persistedAttachments.any { it._id !in stagedDeletedIds } ||
+            stagedAddedMedia.isNotEmpty()
+        if (!hasContent) return@LaunchedEffect
+        delay(1800)
+        if (!audioRecorder.recording && hasChanges) {
+            commitSave(closeAfter = false)
+        }
+    }
+
     val activePersisted = remember(persistedAttachments, stagedDeletedIds) {
         persistedAttachments.filterNot { it._id in stagedDeletedIds }
     }
@@ -673,8 +754,9 @@ internal fun NoteEditorPanel(
                             return@onPreviewKeyEvent true
                         }
                         viewMode != NoteViewMode.READ && ev.key == Key.V &&
-                            (WindowsMedia.hasClipboardMedia() || (ev.isShiftPressed && WindowsMedia.hasClipboardText())) -> {
+                            (WindowsMedia.hasClipboardMedia() || (ev.isShiftPressed && bodyFocused && WindowsMedia.hasClipboardText())) -> {
                             if (ev.isShiftPressed) {
+                                if (!bodyFocused) return@onPreviewKeyEvent false
                                 val text = WindowsMedia.readClipboardText()
                                 if (!text.isNullOrEmpty()) {
                                     pasteTextAtCursor(text)
@@ -682,6 +764,8 @@ internal fun NoteEditorPanel(
                                 }
                             }
                             if (WindowsMedia.preferClipboardText()) {
+                                // 焦点在标题栏等非正文输入框时交还系统原生粘贴
+                                if (!bodyFocused) return@onPreviewKeyEvent false
                                 WindowsMedia.readClipboardText()?.let { pasteTextAtCursor(it) }
                             } else {
                                 pasteMediaFromClipboard()
@@ -883,13 +967,7 @@ internal fun NoteEditorPanel(
                                     color = Pal.dangerColor(darkSurface),
                                 ) {
                                     headerMoreOpen = false
-                                    val delId = currentNoteId!!
-                                    val now = System.currentTimeMillis()
-                                    db.yiqi.notesQueries.softDeleteNote(now, now, delId)
-                                    discardStagedAddedFiles()
-                                    DesktopApp.bump()
-                                    onDeleted(delId)
-                                    if (!embedded) onClose()
+                                    confirmDelete = true
                                 }
                             }
                         }
@@ -1046,6 +1124,9 @@ internal fun NoteEditorPanel(
                             ToolbarChip("引用") { applyEditResult(MarkdownEditorLogic.toggleLinePrefix(bodyValue.text, bodyValue.selection.min, bodyValue.selection.max, MarkdownEditorLogic.LinePrefixKind.QUOTE)) }
                             ToolbarChip("链接") { applyEditResult(MarkdownEditorLogic.insertLink(bodyValue.text, bodyValue.selection.min, bodyValue.selection.max)) }
                         }
+                        if (bodyFormat == Markdown.FORMAT && headings.isNotEmpty()) {
+                            ToolbarChip(if (showOutline) "大纲 ▾" else "大纲 (${headings.size})") { showOutline = !showOutline }
+                        }
                         Box {
                             ToolbarChip("更多 ▾") { moreMdMenuOpen = true }
                             DropdownMenu(expanded = moreMdMenuOpen, onDismissRequest = { moreMdMenuOpen = false }) {
@@ -1076,6 +1157,31 @@ internal fun NoteEditorPanel(
                     Spacer(Modifier.height(8.dp))
                 }
 
+                if (showOutline && headings.isNotEmpty() && viewMode != NoteViewMode.READ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(bottom = 6.dp),
+                    ) {
+                        val totalLines = body.lines().size.coerceAtLeast(1)
+                        headings.forEach { (lineIdx, level, text) ->
+                            val prefix = "#".repeat(level)
+                            QuickDatePill(
+                                label = "$prefix $text",
+                                selected = false,
+                                dark = darkSurface,
+                                onClick = {
+                                    val frac = (lineIdx.toFloat() / totalLines.toFloat()).coerceIn(0f, 1f)
+                                    scope.launch {
+                                        editScrollState.animateScrollTo((frac * editScrollState.maxValue).toInt())
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+
                 // 主内容区（编辑 / 左右分栏实时预览 / 阅读；专注模式单栏居中限制舒适阅读宽度）
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                 Row(
@@ -1090,7 +1196,7 @@ internal fun NoteEditorPanel(
                             ) {
                                 OutlinedTextField(
                                     value = bodyValue,
-                                    onValueChange = { bodyValue = it },
+                                    onValueChange = { updateBodyValue(it) },
                                     textStyle = LocalTextStyle.current.copy(fontSize = 14.sp, lineHeight = 22.sp),
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
@@ -1103,6 +1209,9 @@ internal fun NoteEditorPanel(
                                         .onPreviewKeyEvent { ev ->
                                             if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                                             when {
+                                                ev.isCtrlPressed && ev.isShiftPressed && !ev.isAltPressed && ev.key == Key.Z -> redoBody()
+                                                ev.isCtrlPressed && !ev.isShiftPressed && !ev.isAltPressed && ev.key == Key.Y -> redoBody()
+                                                ev.isCtrlPressed && !ev.isShiftPressed && !ev.isAltPressed && ev.key == Key.Z -> undoBody()
                                                 ev.key == Key.Tab && !ev.isCtrlPressed && !ev.isAltPressed -> {
                                                     applyEditResult(
                                                         MarkdownEditorLogic.handleTab(
@@ -1177,35 +1286,6 @@ internal fun NoteEditorPanel(
                                             .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.45f))
                                             .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
                                     } else Modifier
-                                )
-                                .then(
-                                    if (isReadOnly) {
-                                        Modifier.pointerInput(Unit) {
-                                            var lastClickMs = 0L
-                                            var lastX = 0f
-                                            var lastY = 0f
-                                            awaitPointerEventScope {
-                                                while (true) {
-                                                    val ev = awaitPointerEvent()
-                                                    if (ev.type == PointerEventType.Press && ev.buttons.isPrimaryPressed) {
-                                                        val pos = ev.changes.firstOrNull()?.position
-                                                        val now = System.currentTimeMillis()
-                                                        if (pos != null) {
-                                                            val dist = hypot((pos.x - lastX).toDouble(), (pos.y - lastY).toDouble())
-                                                            if (now - lastClickMs in 1..320 && dist < 14.0) {
-                                                                lastClickMs = 0L
-                                                                viewMode = NoteViewMode.EDIT
-                                                            } else {
-                                                                lastClickMs = now
-                                                                lastX = pos.x
-                                                                lastY = pos.y
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    } else Modifier
                                 ),
                         ) {
                             Column(
@@ -1256,7 +1336,7 @@ internal fun NoteEditorPanel(
                                     }
                                 }
 
-                                if (isReadOnly && galleryAttachments.isNotEmpty()) {
+                                if ((isReadOnly || viewMode == NoteViewMode.SPLIT) && galleryAttachments.isNotEmpty()) {
                                     Text(
                                         "附件（${mediaSummaryLabel(galleryAttachments)}）",
                                         fontSize = 12.sp,
@@ -1342,10 +1422,12 @@ internal fun NoteEditorPanel(
                                 softWrap = false,
                             )
                         }
-                        Spacer(Modifier.weight(1f))
                         Text(
-                            statusHint.ifBlank { "支持拖拽文件到此窗口、Ctrl+V 贴图、Ctrl+S 保存" },
-                            fontSize = 11.5.sp,
+                            statusHint.ifBlank {
+                                if (charCount > 0) "$charCount 字 · 约 $readingMinutes 分钟阅读 · 1.8s 自动保存"
+                                else "支持拖拽文件到此窗口、Ctrl+V 贴图、Ctrl+S 保存"
+                            },
+                            fontSize = 12.sp,
                             color = if (audioRecorder.errorHint.isNotBlank() && statusHint == audioRecorder.errorHint) {
                                 MaterialTheme.colorScheme.error
                             } else if (statusHint.isNotBlank()) {
@@ -1358,74 +1440,57 @@ internal fun NoteEditorPanel(
                     }
                 } else if (statusHint.isNotBlank()) {
                     Spacer(Modifier.height(6.dp))
-                    Text(statusHint, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.primary)
+                    Text(statusHint, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                 }
 
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (currentNoteId != null) {
-                        TextButton(
-                            onClick = {
-                                val delId = currentNoteId!!
-                                val now = System.currentTimeMillis()
-                                db.yiqi.notesQueries.softDeleteNote(now, now, delId)
-                                discardStagedAddedFiles()
-                                DesktopApp.bump()
-                                onDeleted(delId)
-                                if (!embedded) onClose()
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        ) {
-                            Icon(Icons.Filled.Delete, null, tint = Pal.danger, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("删除", color = Pal.danger, maxLines = 1, softWrap = false)
-                        }
-                    }
-                    Spacer(Modifier.weight(1f))
-                    if (embedded) {
-                        if (hasChanges || currentNoteId == null) {
+                if (!embedded || viewMode != NoteViewMode.READ || hasChanges) {
+                    HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (embedded) {
+                            if (hasChanges || currentNoteId == null) {
+                                TextButton(
+                                    onClick = requestClose,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    Text(if (currentNoteId == null) "取消新建" else "还原修改", maxLines = 1, softWrap = false)
+                                }
+                            }
+                            if (viewMode != NoteViewMode.READ || hasChanges) {
+                                Button(
+                                    enabled = canSave,
+                                    onClick = { commitSave(closeAfter = false) },
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                ) {
+                                    Text("保存 (Ctrl+S)", maxLines = 1, softWrap = false)
+                                }
+                            }
+                        } else {
                             TextButton(
                                 onClick = requestClose,
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             ) {
-                                Text(if (currentNoteId == null) "取消新建" else "还原修改", maxLines = 1, softWrap = false)
+                                Text(if (viewMode == NoteViewMode.READ && !hasChanges) "关闭" else "取消", maxLines = 1, softWrap = false)
                             }
-                        }
-                        if (viewMode != NoteViewMode.READ || hasChanges) {
-                            Button(
-                                enabled = canSave,
-                                onClick = { commitSave(closeAfter = false) },
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                            ) {
-                                Text("保存 (Ctrl+S)", maxLines = 1, softWrap = false)
-                            }
-                        }
-                    } else {
-                        TextButton(
-                            onClick = requestClose,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        ) {
-                            Text(if (viewMode == NoteViewMode.READ && !hasChanges) "关闭" else "取消", maxLines = 1, softWrap = false)
-                        }
-                        if (viewMode != NoteViewMode.READ || hasChanges) {
-                            OutlinedButton(
-                                enabled = canSave,
-                                onClick = { commitSave(closeAfter = false) },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            ) {
-                                Text("暂存 (Ctrl+S)", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
-                            }
-                            Button(
-                                enabled = canSave,
-                                onClick = { commitSave(closeAfter = true) },
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                            ) {
-                                Text("保存", maxLines = 1, softWrap = false)
+                            if (viewMode != NoteViewMode.READ || hasChanges) {
+                                OutlinedButton(
+                                    enabled = canSave,
+                                    onClick = { commitSave(closeAfter = false) },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                ) {
+                                    Text("暂存 (Ctrl+S)", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+                                }
+                                Button(
+                                    enabled = canSave,
+                                    onClick = { commitSave(closeAfter = true) },
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                ) {
+                                    Text("保存", maxLines = 1, softWrap = false)
+                                }
                             }
                         }
                     }
@@ -1476,6 +1541,27 @@ internal fun NoteEditorPanel(
     }
 
     // 未保存退出/还原确认弹窗
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("删除记事？") },
+            text = { Text(if (hasChanges) "未保存的修改将丢失，原记事将移入回收站。" else "记事将移入回收站，可从中恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    val id = currentNoteId ?: return@TextButton
+                    val now = System.currentTimeMillis()
+                    db.yiqi.notesQueries.softDeleteNote(now, now, id)
+                    discardStagedAddedFiles()
+                    DesktopApp.bump()
+                    onDeleted(id)
+                    if (!embedded) onClose()
+                }) { Text("删除", color = Pal.dangerColor(darkSurface)) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } },
+        )
+    }
+
     if (confirmExit) {
         AlertDialog(
             onDismissRequest = { confirmExit = false },
@@ -1493,7 +1579,7 @@ internal fun NoteEditorPanel(
                         confirmExit = false
                         controller.discardStaged?.invoke()
                         onClose()
-                    }) { Text("放弃", color = Pal.danger, maxLines = 1, softWrap = false) }
+                    }) { Text("放弃", color = Pal.dangerColor(darkSurface), maxLines = 1, softWrap = false) }
                 }
             },
         )

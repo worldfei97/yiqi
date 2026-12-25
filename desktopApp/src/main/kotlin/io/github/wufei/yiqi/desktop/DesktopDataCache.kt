@@ -1,10 +1,13 @@
 package io.github.wufei.yiqi.desktop
 
 import io.github.wufei.yiqi.db.Db
+import io.github.wufei.yiqi.db.Habit_logs
+import io.github.wufei.yiqi.db.Habits
 import io.github.wufei.yiqi.db.Lists
 import io.github.wufei.yiqi.db.Projects
 import io.github.wufei.yiqi.db.Subs
 import io.github.wufei.yiqi.db.Tasks
+import io.github.wufei.yiqi.notes.IdeaActions
 import java.util.WeakHashMap
 
 /** 单一版本号下的共享只读数据快照：同一轮重组中多面板复用，避免重复 SQLite 全表查询。 */
@@ -20,6 +23,9 @@ data class DesktopTaskDataSnapshot(
     val subCountsByTask: Map<Long, Pair<Int, Int>>,
     val subtaskTaskIds: Set<Long>,
     val remindersByTask: Map<Long, List<Int>>,
+    val ideaCount: Int = 0,
+    val activeHabits: List<Habits> = emptyList(),
+    val habitLogsByHabit: Map<Long, List<Habit_logs>> = emptyMap(),
 )
 
 /**
@@ -48,6 +54,11 @@ object DesktopDataCache {
         val remindersByTask = aliveReminders
             .groupBy({ it.task }, { it.minutes.toInt() })
             .mapValues { (_, mins) -> mins.distinct().sorted() }
+        val ideaCount = IdeaActions.countIdeas(db)
+        val activeHabits = db.yiqi.habitsQueries.selectActiveHabits().executeAsList()
+        val habitLogsByHabit = db.yiqi.habit_logsQueries.selectAllLogs().executeAsList()
+            .filter { it.deleted == 0L }
+            .groupBy { it.habit }
         return DesktopTaskDataSnapshot(
             version = version,
             allProjects = allProjects,
@@ -60,6 +71,9 @@ object DesktopDataCache {
             subCountsByTask = subCountsByTask,
             subtaskTaskIds = subtaskTaskIds,
             remindersByTask = remindersByTask,
+            ideaCount = ideaCount,
+            activeHabits = activeHabits,
+            habitLogsByHabit = habitLogsByHabit,
         )
     }
 

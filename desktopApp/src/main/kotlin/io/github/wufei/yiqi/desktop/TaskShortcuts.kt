@@ -8,6 +8,7 @@ enum class TaskListShortcut {
     NONE,
     NEW_TASK,
     UNDO,
+    REDO,
     DUPLICATE,
     SELECT_ALL,
     DELETE,
@@ -28,6 +29,7 @@ data class TaskShortcutContext(
     val focusedTaskId: Long? = null,
     val selectedIds: Set<Long> = emptySet(),
     val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
 )
 
 /**
@@ -50,6 +52,7 @@ internal fun resolveTaskListShortcut(
     focusedTaskId: Long? = null,
     selectedIds: Set<Long> = emptySet(),
     canUndo: Boolean = false,
+    canRedo: Boolean = false,
 ): TaskListShortcut {
     val plain = !ctrl && !shift && !alt
     // IME 组合期间所有按键（包括 Esc）都交还给输入法确认候选/取消组合
@@ -66,10 +69,14 @@ internal fun resolveTaskListShortcut(
     if (key == Key.Escape && plain) {
         return if (hasSelectingMode || hasDrawerOpen) TaskListShortcut.ESCAPE else TaskListShortcut.NONE
     }
+    if (ctrl && shift && !alt && key == Key.Z) {
+        return if (canRedo) TaskListShortcut.REDO else TaskListShortcut.NONE
+    }
     if (ctrl && !shift && !alt) {
         return when (key) {
             Key.N -> TaskListShortcut.NEW_TASK
             Key.Z -> if (canUndo) TaskListShortcut.UNDO else TaskListShortcut.NONE
+            Key.Y -> if (canRedo) TaskListShortcut.REDO else TaskListShortcut.NONE
             Key.D -> if (hasTarget) TaskListShortcut.DUPLICATE else TaskListShortcut.NONE
             Key.A -> TaskListShortcut.SELECT_ALL
             else -> TaskListShortcut.NONE

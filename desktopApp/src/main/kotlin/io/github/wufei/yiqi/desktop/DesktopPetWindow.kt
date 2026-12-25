@@ -266,7 +266,7 @@ private fun PetStageContent(
         behaviorStartTime = animTime
     }
 
-    LaunchedEffect(dynamic) {
+    LaunchedEffect(dynamic, behavior, stageHovered, activeAlert != null, bubbleText != null, render3dOn) {
         if (!dynamic) {
             animTime = 0f
             behaviorStartTime = 0f
@@ -277,36 +277,56 @@ private fun PetStageContent(
         }
         val startNanos = withFrameNanos { it }
         var lastLookNanos = 0L
+        var lastCursor: Pair<Int, Int>? = null
         var lastPetX = DesktopPetController.windowX.value
+        val isIdleQuiet = !render3dOn &&
+            !stageHovered &&
+            (behavior == PetBehaviorState.IDLE || behavior == PetBehaviorState.SIT || behavior == PetBehaviorState.SLEEP) &&
+            abs(DesktopPetController.flingTilt.value) < 0.05f &&
+            activeAlert == null
         while (true) {
+            if (isIdleQuiet) {
+                // 空闲静止态降频至 ~12 FPS，显著降低透明分层窗持续重绘的 CPU 占用
+                kotlinx.coroutines.delay(80L)
+            }
             val now = withFrameNanos { it }
             animTime = ((now - startNanos) / 1_000_000_000.0).toFloat()
 
-            // 全局视线：鼠标在别的窗口里，角色也会转头看过去
-            if (!stageHovered && now - lastLookNanos > 33_000_000L) {
+            // 全局视线：鼠标移动时才更新朝向（静止时跳过 State 写入避免多余重绘）
+            val lookIntervalNanos = if (isIdleQuiet) 120_000_000L else 33_000_000L
+            if (!stageHovered && now - lastLookNanos > lookIntervalNanos) {
                 lastLookNanos = now
                 DesktopPetWin32.cursorScreenPoint()?.let { cursor ->
-                    val look = PetPointerMath.normalizedLook(
-                        cursorX = cursor.first.toDouble(),
-                        cursorY = cursor.second.toDouble(),
-                        centerX = DesktopPetController.windowX.value + DesktopPetController.windowWidthPx() / 2.0,
-                        centerY = DesktopPetController.windowY.value + DesktopPetController.windowHeightPx() * 0.62,
-                        radius = 420.0 * scale,
-                    )
-                    hoverNormX = look.first
-                    hoverNormY = look.second
+                    if (cursor != lastCursor) {
+                        lastCursor = cursor
+                        val look = PetPointerMath.normalizedLook(
+                            cursorX = cursor.first.toDouble(),
+                            cursorY = cursor.second.toDouble(),
+                            centerX = DesktopPetController.windowX.value + DesktopPetController.windowWidthPx() / 2.0,
+                            centerY = DesktopPetController.windowY.value + DesktopPetController.windowHeightPx() * 0.62,
+                            radius = 420.0 * scale,
+                        )
+                        if (abs(look.first - hoverNormX) > 0.01f) hoverNormX = look.first
+                        if (abs(look.second - hoverNormY) > 0.01f) hoverNormY = look.second
+                    }
                 }
             }
 
-            tiltY += (hoverNormX * 11f - tiltY) * 0.16f
-            tiltX += (-hoverNormY * 8f - tiltX) * 0.16f
-            flingTiltShown += (DesktopPetController.flingTilt.value - flingTiltShown) * 0.22f
+            val nextTiltY = tiltY + (hoverNormX * 11f - tiltY) * 0.16f
+            val nextTiltX = tiltX + (-hoverNormY * 8f - tiltX) * 0.16f
+            val nextFling = flingTiltShown + (DesktopPetController.flingTilt.value - flingTiltShown) * 0.22f
+            if (abs(nextTiltY - tiltY) > 0.02f) tiltY = nextTiltY
+            if (abs(nextTiltX - tiltX) > 0.02f) tiltX = nextTiltX
+            if (abs(nextFling - flingTiltShown) > 0.02f) flingTiltShown = nextFling
             if (DesktopPetController.render3d.value) {
+                Pet3dRenderer.setPaused(!DesktopPetController.enabled.value || !Pal.dynamicMotion)
                 Pet3dRenderer.setLook(hoverNormX, hoverNormY)
                 Pet3dRenderer.setBehavior(DesktopPetController.behavior.value)
                 val wx = DesktopPetController.windowX.value
                 Pet3dRenderer.setMotion((wx - lastPetX) * 30f)
                 lastPetX = wx
+            } else {
+                Pet3dRenderer.setPaused(true)
             }
         }
     }
@@ -897,7 +917,7 @@ private fun PetStageContent(
                     contextMenuOpen = false
                     DesktopPetController.resetToBottomRight()
                 }
-                DesktopMenuItem(label = "隐藏桌宠", color = Pal.danger) {
+                DesktopMenuItem(label = "隐藏桌宠", color = Pal.dangerColor(dark)) {
                     contextMenuOpen = false
                     DesktopPetController.setEnabled(false)
                 }
@@ -1104,7 +1124,7 @@ private fun PetSpeechBubble(
                         "${alert.source} · ${alert.title}",
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.Medium,
-                        color = if (alert.isError) Pal.danger else MaterialTheme.colorScheme.primary,
+                        color = if (alert.isError) Pal.dangerColor(dark) else MaterialTheme.colorScheme.primary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

@@ -320,6 +320,21 @@ object WindowsAudio {
         return bars
     }
 
+    /** 驱逐指定路径或文件名匹配的音频波形缓存（文件被删时调用）。 */
+    fun evictWaveformCache(relPath: String) {
+        val targetName = File(relPath).name
+        if (targetName.isBlank()) return
+        synchronized(waveformCache) {
+            val it = waveformCache.keys.iterator()
+            while (it.hasNext()) {
+                val key = it.next()
+                if (key.contains("\\${targetName}_") || key.contains("/${targetName}_") || key.startsWith("${targetName}_")) {
+                    it.remove()
+                }
+            }
+        }
+    }
+
     internal fun computeWaveformBars(pcm: DecodedPcm): List<Float> {
         val frameSize = (pcm.channels * 2).coerceAtLeast(2)
         val totalFrames = pcm.pcmBytes.size / frameSize
@@ -824,15 +839,29 @@ class WindowsAudioRecorder(
                             val elapsed = (pcmBytesWritten * 1000L) / (WindowsAudio.RECORD_SAMPLE_RATE * 2L)
                             val snap = rolling.toList()
                             javax.swing.SwingUtilities.invokeLater {
-                                currentLevel = norm
-                                elapsedMs = elapsed
-                                waveSamples = snap
+                                if (recording) {
+                                    currentLevel = norm
+                                    elapsedMs = elapsed
+                                    waveSamples = snap
+                                }
                             }
                         }
                     }
                 }
-            } catch (_: Throwable) {
-                // ignore when stopped/closed
+            } catch (err: Throwable) {
+                if (running) {
+                    running = false
+                    val failedLine = line
+                    line = null
+                    runCatching { failedLine?.stop() }
+                    runCatching { failedLine?.close() }
+                    active.remove(this)
+                    javax.swing.SwingUtilities.invokeLater {
+                        recording = false
+                        currentLevel = 0f
+                        errorHint = "录音中断：${err.message?.take(40) ?: "音频设备异常"}"
+                    }
+                }
             }
         }.apply {
             isDaemon = true
@@ -1008,11 +1037,11 @@ object DesktopAudioPlayer {
                 return@launch
             }
             val frames = (pcm.pcmBytes.size / (pcm.channels * 2)).toLong().coerceAtLeast(1L)
-            currentPcm = pcm
-            totalFrames = frames
-            currentFrame = 0L
             javax.swing.SwingUtilities.invokeLater {
                 if (token == playbackToken) {
+                    currentPcm = pcm
+                    totalFrames = frames
+                    currentFrame = 0L
                     durationMs = pcm.durationMs.takeIf { it > 0L } ?: knownDurationMs
                     startStreamingFromFrame(pcm, pathKey, 0L)
                 }
@@ -1024,7 +1053,38 @@ object DesktopAudioPlayer {
         val pathKey = file.absolutePath
         val clamped = fraction.coerceIn(0f, 1f)
         if (activePath != pathKey || currentPcm == null) {
-            toggle(file)
+            stopInternal(clearActive = false)
+            activePath = pathKey
+            positionMs = 0L
+            progress = clamped
+            playing = false
+            val token = ++playbackToken
+            loadJob = scope.launch {
+                val pcm = loadCachedPcm(file)
+                if (token != playbackToken) return@launch
+                if (pcm == null || pcm.pcmBytes.isEmpty()) {
+                    javax.swing.SwingUtilities.invokeLater {
+                        if (token == playbackToken) {
+                            error = "无法解码音频文件"
+                            playing = false
+                        }
+                    }
+                    return@launch
+                }
+                val frames = (pcm.pcmBytes.size / (pcm.channels * 2)).toLong().coerceAtLeast(1L)
+                val targetFrame = (frames * clamped).toLong().coerceIn(0L, (frames - 1L).coerceAtLeast(0L))
+                javax.swing.SwingUtilities.invokeLater {
+                    if (token == playbackToken) {
+                        currentPcm = pcm
+                        totalFrames = frames
+                        currentFrame = targetFrame
+                        durationMs = pcm.durationMs
+                        positionMs = if (frames > 0L) (pcm.durationMs * targetFrame) / frames else 0L
+                        progress = clamped
+                        startStreamingFromFrame(pcm, pathKey, targetFrame)
+                    }
+                }
+            }
             return
         }
         val pcm = currentPcm ?: return

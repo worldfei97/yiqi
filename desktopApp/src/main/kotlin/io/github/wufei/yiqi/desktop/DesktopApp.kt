@@ -26,6 +26,7 @@ import io.github.wufei.yiqi.db.Projects
 import io.github.wufei.yiqi.db.SchemaMigrations
 import io.github.wufei.yiqi.db.Tasks
 import io.github.wufei.yiqi.sync.SyncEngine
+import io.github.wufei.yiqi.sync.SyncErrorText
 import io.github.wufei.yiqi.sync.SyncResult
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.atTime
@@ -144,6 +145,9 @@ data class HotkeySpec(
             KeyEvent.VK_CLOSE_BRACKET -> 0xDD
             KeyEvent.VK_QUOTE -> 0xDE
             KeyEvent.VK_PRINTSCREEN -> 0x2C
+            KeyEvent.VK_INSERT -> 0x2D
+            KeyEvent.VK_DELETE -> 0x2E
+            KeyEvent.VK_ENTER -> 0x0D
             else -> code
         }
     }
@@ -304,19 +308,37 @@ object DesktopApp {
     private fun currentDateIso(nowMillis: Long = System.currentTimeMillis()): String =
         TaskTime.localDateOf(nowMillis, TimeZone.currentSystemDefault()).toString()
 
-    private fun persistTodayFocusLocked() {
+    private val prefsLock = Any()
+
+    private fun storePrefsAtomicLocked() {
         runCatching {
-            prefs.setProperty("today_focus_date", todayFocusDateIso)
-            prefs.setProperty("today_focus_ids", TodayFocusStore.serialize(todayFocusIds.value))
-            prefsFile().outputStream().use { prefs.store(it, null) }
+            val target = prefsFile()
+            target.parentFile?.mkdirs()
+            val tmp = File(target.parentFile, "${target.name}.tmp")
+            tmp.outputStream().use { prefs.store(it, null) }
+            if (target.exists() && !tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            } else if (!target.exists()) {
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+            }
         }
+    }
+
+    private fun persistTodayFocusLocked() {
+        prefs.setProperty("today_focus_date", todayFocusDateIso)
+        prefs.setProperty("today_focus_ids", TodayFocusStore.serialize(todayFocusIds.value))
+        storePrefsAtomicLocked()
     }
 
     /** 跨天检查：若自然日已变化，清空昨日重点并立即刷新界面。 */
     fun refreshFocusDateIfNeeded(nowMillis: Long = System.currentTimeMillis()): Boolean {
         val today = currentDateIso(nowMillis)
         if (today == todayFocusDateIso) return false
-        synchronized(prefs) {
+        synchronized(prefsLock) {
             todayFocusDateIso = today
             todayFocusIds.value = emptyList()
             persistTodayFocusLocked()
@@ -331,22 +353,23 @@ object DesktopApp {
         if (today != todayFocusDateIso) {
             refreshFocusDateIfNeeded(now)
         }
-        val current = synchronized(prefs) {
+        val (next, result) = synchronized(prefsLock) {
             if (today != todayFocusDateIso) {
                 todayFocusDateIso = today
                 todayFocusIds.value = emptyList()
             }
-            todayFocusIds.value
-        }
-        val (next, result) = TodayFocusStore.toggle(current, taskId)
-        synchronized(prefs) {
+            val pair = TodayFocusStore.toggle(todayFocusIds.value, taskId)
             todayFocusDateIso = today
-            todayFocusIds.value = next
+            todayFocusIds.value = pair.first
             persistTodayFocusLocked()
+            pair
         }
         runCatching { bump() }
         return result
     }
+
+    /** 分钟级心跳（供日历红线、相对时间徽标与跨天日期刷新使用）。 */
+    val minuteTick = mutableStateOf(System.currentTimeMillis() / 60_000L)
 
     /** 窗口从托盘/最小化恢复或托盘菜单进入今日待办时：校验跨天并刷新所有派生数据。 */
     fun onWindowRestored() {
@@ -354,6 +377,7 @@ object DesktopApp {
         val today = TaskTime.localDateOf(now, TimeZone.currentSystemDefault())
         if (today != lastRolloverDay) lastRolloverDay = today
         refreshFocusDateIfNeeded(now)
+        minuteTick.value = now / 60_000L
         try {
             bump()
         } catch (_: Throwable) {
@@ -366,11 +390,15 @@ object DesktopApp {
 
     /** 桌面强提醒弹窗状态（非空时弹出独立置顶提醒窗，即使主窗缩进托盘）。 */
     val activeAlert = mutableStateOf<ReminderAlert?>(null)
+    val pendingAlertCount = mutableStateOf(0)
+    val pendingReminderTaskId = mutableStateOf<Long?>(null)
+    var openTaskFromReminder: ((Long) -> Unit)? = null
 
     /** 右下角柔彩 Toast 浮窗状态（替代丑陋的 dorkbox Notify）。 */
     val activeToast = mutableStateOf<ReminderAlert?>(null)
 
     /** 托盘退出请求：由 MainRoot 先做未保存草稿确认，再执行真正退出。 */
+    val taskDraft = TaskDraftController()
     val exitRequested = mutableStateOf(false)
 
     /** 后台自动同步的最近错误（用于侧边栏红点与错误文案）。 */
@@ -704,8 +732,10 @@ object DesktopApp {
     }
 
     fun bump() {
-        dataVersion.value = dataVersion.value + 1
-        if (::db.isInitialized) DesktopDataCache.invalidate(db)
+        Snapshot.withMutableSnapshot {
+            if (::db.isInitialized) DesktopDataCache.invalidate(db)
+            dataVersion.value = dataVersion.value + 1
+        }
     }
 
     fun prefShowTitle(): Boolean = prefs.getProperty("show_title", "true").toBoolean()
@@ -718,6 +748,16 @@ object DesktopApp {
 
     fun prefNoteSort(): String = prefs.getProperty("note_sort", "updated")
         .takeIf { it in listOf("updated", "created", "title") } ?: "updated"
+    fun prefNoteSortAsc(): Boolean = prefs.getProperty("note_sort_asc", "false").toBoolean()
+    fun prefValue(key: String, default: String = ""): String = prefs.getProperty(key, default)
+    fun prefCalendarMode(): Int = (prefs.getProperty("calendar_mode", "1").toIntOrNull() ?: 1).coerceIn(0, 2)
+    fun setCalendarMode(mode: Int) = setPref("calendar_mode", mode.coerceIn(0, 2).toString())
+    fun prefTodayGroupMode(): String = prefs.getProperty("today_group_mode", "time")
+    fun setTodayGroupMode(mode: String) = setPref("today_group_mode", mode)
+    fun prefPlanBoardMode(): Boolean = prefs.getProperty("plan_board_mode", "true").toBoolean()
+    fun setPlanBoardMode(board: Boolean) = setPref("plan_board_mode", board.toString())
+    fun prefTaskSortMode(): String = prefs.getProperty("task_sort_mode", "default")
+    fun setTaskSortMode(mode: String) = setPref("task_sort_mode", mode)
 
     fun prefAutoBackupEnabled(): Boolean = prefs.getProperty("auto_backup_enabled", "true").toBoolean()
     fun prefTrashAutoPurge(): Boolean = prefs.getProperty("trash_auto_purge", "true").toBoolean()
@@ -768,12 +808,13 @@ object DesktopApp {
     }
 
     /** 单次清除左右栏宽度覆盖并把侧栏恢复展开，然后统一落盘。 */
-    @Synchronized
     fun resetLayoutDefaults() {
-        prefs.remove("sidebar_width_dp")
-        prefs.remove("drawer_width_dp")
-        prefs.setProperty("sidebar_collapsed", "false")
-        runCatching { prefsFile().outputStream().use { prefs.store(it, null) } }
+        synchronized(prefsLock) {
+            prefs.remove("sidebar_width_dp")
+            prefs.remove("drawer_width_dp")
+            prefs.setProperty("sidebar_collapsed", "false")
+            storePrefsAtomicLocked()
+        }
         sidebarWidthOverrideDp.value = null
         drawerWidthOverrideDp.value = null
         sidebarCollapsedState.value = false
@@ -849,7 +890,7 @@ object DesktopApp {
                             syncUiTick.value = syncUiTick.value + 1L
                         }
                     }.onFailure { err ->
-                        autoSyncError.value = err.message?.take(120) ?: "同步失败"
+                        autoSyncError.value = SyncErrorText.sync(err).take(120)
                         syncUiTick.value = syncUiTick.value + 1L
                     }
                     onDone(finished)
@@ -882,9 +923,32 @@ object DesktopApp {
     }
 
     fun updateHotkey(spec: HotkeySpec) {
-        setPref("hotkey_mods", spec.modifiers.toString())
-        setPref("hotkey_vk", spec.vk.toString())
-        startHotkey(spec)
+        val previous = prefHotkeySpec()
+        startHotkey(spec) { ok ->
+            if (ok) {
+                setPref("hotkey_mods", spec.modifiers.toString())
+                setPref("hotkey_vk", spec.vk.toString())
+            } else if (previous != spec) {
+                // 新热键注册失败时自动恢复旧热键，不覆盖仍可用的持久化配置
+                startHotkey(previous) { prevOk ->
+                    val errMsg = "注册失败：${spec.label()} 可能已被其他程序占用" +
+                        if (prevOk) "（已保留原热键 ${previous.label()}）" else ""
+                    SwingUtilities.invokeLater {
+                        Snapshot.withMutableSnapshot {
+                            hotkeyStatus.value = HotkeyStatus(previous, prevOk, errMsg)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun pauseHotkeyForCapture() {
+        stopHotkey()
+    }
+
+    fun resumeHotkeyAfterCapture() {
+        startHotkey(prefHotkeySpec())
     }
 
     fun resetHotkeyToDefault() {
@@ -930,27 +994,29 @@ object DesktopApp {
 
     fun listAutoBackups(): List<File> = AutoBackup.list(backupsDir)
 
-    @Synchronized
-    fun exportStylePrefs(): JsonObject = buildJsonObject {
-        prefs.stringPropertyNames()
-            .filter { it.startsWith("list_color:") || it.startsWith("list_icon:") }
-            .forEach { k ->
-                prefs.getProperty(k)?.toIntOrNull()?.let { put(k, it) }
-            }
+    fun exportStylePrefs(): JsonObject = synchronized(prefsLock) {
+        buildJsonObject {
+            prefs.stringPropertyNames()
+                .filter { it.startsWith("list_color:") || it.startsWith("list_icon:") }
+                .forEach { k ->
+                    prefs.getProperty(k)?.toIntOrNull()?.let { put(k, it) }
+                }
+        }
     }
 
-    @Synchronized
     fun importStylePrefs(settings: JsonObject?) {
         if (settings == null) return
-        var changed = false
-        settings.forEach { (k, v) ->
-            if (k.startsWith("list_color:") || k.startsWith("list_icon:")) {
-                val iv = (v as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: return@forEach
-                prefs.setProperty(k, iv.toString())
-                changed = true
+        synchronized(prefsLock) {
+            var changed = false
+            settings.forEach { (k, v) ->
+                if (k.startsWith("list_color:") || k.startsWith("list_icon:")) {
+                    val iv = (v as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: return@forEach
+                    prefs.setProperty(k, iv.toString())
+                    changed = true
+                }
             }
+            if (changed) storePrefsAtomicLocked()
         }
-        if (changed) runCatching { prefsFile().outputStream().use { prefs.store(it, null) } }
     }
 
     fun prefWindowBounds(): SavedWindowBounds {
@@ -968,37 +1034,47 @@ object DesktopApp {
         return runCatching {
             val ge = GraphicsEnvironment.getLocalGraphicsEnvironment()
             ge.screenDevices.any { dev ->
-                val b = dev.defaultConfiguration.bounds
-                x + w > b.x + 80 && x < b.x + b.width - 80 &&
-                    y + h > b.y + 80 && y < b.y + b.height - 80
+                val gc = dev.defaultConfiguration
+                val b = gc.bounds
+                val insets = Toolkit.getDefaultToolkit().getScreenInsets(gc)
+                val workTop = b.y + insets.top
+                val workBottom = b.y + b.height - insets.bottom
+                val workLeft = b.x + insets.left
+                val workRight = b.x + b.width - insets.right
+                val overlapX = minOf(x + w, workRight) - maxOf(x, workLeft)
+                // 标题栏必须位于可用工作区内，且水平可见至少 120px，防止拔掉副屏后窗口无法拖动
+                overlapX >= 120 && y >= workTop - 8 && y < workBottom - 40
             }
         }.getOrDefault(true)
     }
 
-    @Synchronized
     fun saveWindowBounds(x: Int?, y: Int?, width: Int, height: Int, maximized: Boolean) {
-        if (!maximized) {
-            if (x != null && y != null && x > -10_000 && y > -10_000) {
-                prefs.setProperty("win_x", x.toString())
-                prefs.setProperty("win_y", y.toString())
+        synchronized(prefsLock) {
+            if (!maximized) {
+                if (x != null && y != null && x > -10_000 && y > -10_000) {
+                    prefs.setProperty("win_x", x.toString())
+                    prefs.setProperty("win_y", y.toString())
+                }
+                prefs.setProperty("win_w", width.coerceIn(840, 3840).toString())
+                prefs.setProperty("win_h", height.coerceIn(580, 2160).toString())
             }
-            prefs.setProperty("win_w", width.coerceIn(840, 3840).toString())
-            prefs.setProperty("win_h", height.coerceIn(580, 2160).toString())
+            prefs.setProperty("win_max", maximized.toString())
+            storePrefsAtomicLocked()
         }
-        prefs.setProperty("win_max", maximized.toString())
-        runCatching { prefsFile().outputStream().use { prefs.store(it, null) } }
     }
 
-    @Synchronized
     fun setPref(key: String, value: String) {
-        prefs.setProperty(key, value)
-        prefsFile().outputStream().use { prefs.store(it, null) }
+        synchronized(prefsLock) {
+            prefs.setProperty(key, value)
+            storePrefsAtomicLocked()
+        }
     }
 
-    @Synchronized
     private fun clearPref(key: String) {
-        prefs.remove(key)
-        runCatching { prefsFile().outputStream().use { prefs.store(it, null) } }
+        synchronized(prefsLock) {
+            prefs.remove(key)
+            storePrefsAtomicLocked()
+        }
     }
 
     fun querySystemDark(): Boolean = runCatching {
@@ -1226,20 +1302,22 @@ object DesktopApp {
             }
     }
 
-    @Synchronized
     private fun markHabitFired(habitId: Long, fireKey: String) {
-        firedHabits[habitId] = fireKey
-        prefs.setProperty("habit_fired:$habitId", fireKey)
-        runCatching { prefsFile().outputStream().use { prefs.store(it, null) } }
+        synchronized(prefsLock) {
+            firedHabits[habitId] = fireKey
+            prefs.setProperty("habit_fired:$habitId", fireKey)
+            storePrefsAtomicLocked()
+        }
     }
 
-    @Synchronized
     private fun clearFiredHabitsPrefs() {
-        firedHabits.clear()
-        val keys = prefs.stringPropertyNames().filter { it.startsWith("habit_fired:") }
-        if (keys.isNotEmpty()) {
-            keys.forEach { prefs.remove(it) }
-            runCatching { prefsFile().outputStream().use { prefs.store(it, null) } }
+        synchronized(prefsLock) {
+            firedHabits.clear()
+            val keys = prefs.stringPropertyNames().filter { it.startsWith("habit_fired:") }
+            if (keys.isNotEmpty()) {
+                keys.forEach { prefs.remove(it) }
+                storePrefsAtomicLocked()
+            }
         }
     }
 
@@ -1291,6 +1369,7 @@ object DesktopApp {
         }
         SwingUtilities.invokeLater {
             reminderQueue.enqueue(alert.copy(title = displayTitle))
+            pendingAlertCount.value = reminderQueue.pendingCount()
             showNextQueuedReminder()
         }
     }
@@ -1299,6 +1378,7 @@ object DesktopApp {
     private fun showNextQueuedReminder() {
         val hasActive = activeAlert.value != null || activeToast.value != null || DesktopPetController.hasActiveYiqiReminder()
         val next = reminderQueue.pollNextIfIdle(hasActive) ?: return
+        pendingAlertCount.value = reminderQueue.pendingCount()
         if (next.isSummary) {
             // 错过汇总保持原本的轻提示呈现（强提醒模式下也不弹置顶闹钟窗）
             audioAlertExecutor.execute { runCatching { WindowsAudio.playAlertTone() } }
@@ -1335,7 +1415,6 @@ object DesktopApp {
     }
 
     fun snoozeYiqiAlertFromPet(alert: ReminderAlert, minutes: Int) {
-        clearReminderAndShowNext { activeAlert.value = null; activeToast.value = null }
         if (!alert.isTest && alert.reminderId > 0L) {
             val now = System.currentTimeMillis()
             val snoozeAt = now + minutes * 60_000L
@@ -1343,7 +1422,11 @@ object DesktopApp {
             fired.remove(alert.reminderId)
             bump()
         }
-        DesktopPetController.showBubble("好的，${minutes} 分钟后再提醒你~", 2200L)
+        val hadPending = reminderQueue.pendingCount() > 0
+        clearReminderAndShowNext { activeAlert.value = null; activeToast.value = null }
+        if (!hadPending) {
+            DesktopPetController.showBubble("好的，${minutes} 分钟后再提醒你~", 2200L)
+        }
     }
 
     fun checkInHabitFromPet(alert: ReminderAlert) {
@@ -1541,9 +1624,11 @@ object DesktopApp {
         }
     }
 
-    /** 托盘「退出」入口：有未保存记事草稿时先请求 MainRoot 弹确认，否则直接安全退出。 */
+    internal fun hasUnsavedDrafts() = taskDraft.hasChanges || NoteDraftRegistry.anyChanges()
+
+    /** 托盘「退出」入口：有未保存的待办或记事草稿时先请求 MainRoot 弹确认，否则直接安全退出。 */
     fun exitApp() {
-        if (NoteDraftRegistry.anyChanges()) {
+        if (hasUnsavedDrafts()) {
             Snapshot.withMutableSnapshot { exitRequested.value = true }
             SwingUtilities.invokeLater { showWindow() }
         } else {
@@ -1559,26 +1644,37 @@ object DesktopApp {
      * 4) 关闭 IPC 监听与数据库连接；
      * 5) 释放热键/托盘/单实例锁后退出。
      */
+    @Volatile private var exitStarted = false
+
     fun exitAfterCleanup() {
+        if (exitStarted) return
+        exitStarted = true
         exiting = true
-        DesktopPetController.shutdown()
-        WindowsAudioRecorder.cancelAll()
-        DesktopAudioPlayer.stop()
-        stopAlarmSoundLoop()
-        val deadline = System.currentTimeMillis() + 12_000L
-        while ((autoBackupRunning || isSyncRunning()) && System.currentTimeMillis() < deadline) {
-            runCatching { Thread.sleep(50L) }
+        val cleanup: () -> Unit = {
+            DesktopPetController.shutdown()
+            WindowsAudioRecorder.cancelAll()
+            DesktopAudioPlayer.stop()
+            stopAlarmSoundLoop()
+            val deadline = System.currentTimeMillis() + 12_000L
+            while ((autoBackupRunning || isSyncRunning()) && System.currentTimeMillis() < deadline) {
+                runCatching { Thread.sleep(50L) }
+            }
+            runCatching { syncExecutor.shutdown() }
+            runCatching { syncExecutor.awaitTermination(3, TimeUnit.SECONDS) }
+            runCatching { scheduler.shutdownNow() }
+            runCatching { ipcServer?.close() }
+            runCatching { db.driver.close() }
+            stopHotkey()
+            removeTrayIcon()
+            runCatching { lock?.release() }
+            runCatching { lockChannel?.close() }
+            exitProcess(0)
         }
-        runCatching { syncExecutor.shutdown() }
-        runCatching { syncExecutor.awaitTermination(3, TimeUnit.SECONDS) }
-        runCatching { scheduler.shutdownNow() }
-        runCatching { ipcServer?.close() }
-        runCatching { db.driver.close() }
-        stopHotkey()
-        removeTrayIcon()
-        runCatching { lock?.release() }
-        runCatching { lockChannel?.close() }
-        exitProcess(0)
+        if (javax.swing.SwingUtilities.isEventDispatchThread()) {
+            Thread(cleanup, "yiqi-exit-cleanup").apply { isDaemon = true }.start()
+        } else {
+            cleanup()
+        }
     }
 
     private fun removeTrayIcon() {
@@ -1634,7 +1730,7 @@ object DesktopApp {
     }
 
     @Synchronized
-    private fun startHotkey(spec: HotkeySpec) {
+    private fun startHotkey(spec: HotkeySpec, onResult: ((Boolean) -> Unit)? = null) {
         stopHotkey()
         val t = Thread {
             val u = User32.INSTANCE
@@ -1649,6 +1745,7 @@ object DesktopApp {
                         hotkeyStatus.value = HotkeyStatus(spec, false, msg)
                     }
                 }
+                onResult?.invoke(false)
                 return@Thread
             }
             SwingUtilities.invokeLater {
@@ -1656,6 +1753,7 @@ object DesktopApp {
                     hotkeyStatus.value = HotkeyStatus(spec, true, "已生效")
                 }
             }
+            onResult?.invoke(true)
             val msg = WinUser.MSG()
             while (true) {
                 val r = u.GetMessage(msg, null, 0, 0)
