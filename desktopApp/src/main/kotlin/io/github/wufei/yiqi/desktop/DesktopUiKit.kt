@@ -763,12 +763,7 @@ fun DesktopQuickCaptureWindow(
                 ) {
                     // 顶部紧凑状态栏
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Box(
-                            Modifier.size(22.dp).clip(RoundedCornerShape(6.dp)).background(BrandTileBrush),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Image(painter = rememberVectorPainter(IcBrandMark), contentDescription = null, modifier = Modifier.size(22.dp))
-                        }
+                        BrandIconTile(size = 22.dp)
                         Spacer(Modifier.width(8.dp))
                         Text(
                             "意栖 · 快速记想法",

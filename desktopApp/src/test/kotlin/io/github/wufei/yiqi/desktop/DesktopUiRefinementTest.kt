@@ -481,4 +481,24 @@ class DesktopUiRefinementTest {
             driver.close()
         }
     }
+
+    @Test
+    fun brandWindowIconsAndVectorMatchOfficialIconSpec() {
+        val expectedSizes = listOf(16, 20, 24, 32, 48, 64)
+        val icons = renderBrandWindowIcons()
+        assertEquals(expectedSizes.size, icons.size)
+        icons.zip(expectedSizes).forEach { (img, size) ->
+            val bi = img as java.awt.image.BufferedImage
+            assertEquals(size, bi.width)
+            assertEquals(size, bi.height)
+            val topCenter = bi.getRGB(size / 2, 1)
+            val r = (topCenter shr 16) and 0xFF
+            val g = (topCenter shr 8) and 0xFF
+            val b = topCenter and 0xFF
+            assertTrue(b > r && b > 180, "size=$size topCenter rgb=($r,$g,$b) should be official brand blue")
+            assertTrue(g in 110..150, "size=$size topCenter rgb=($r,$g,$b) should match #4F83F2 gradient")
+        }
+        assertEquals(1024f, IcBrandMark.viewportWidth)
+        assertEquals(1024f, IcBrandMark.viewportHeight)
+    }
 }

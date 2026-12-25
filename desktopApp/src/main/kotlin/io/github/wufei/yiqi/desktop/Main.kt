@@ -152,6 +152,31 @@ fun loadWindowIcon(): ImageBitmap? = runCatching {
         ?.decodeToImageBitmap()
 }.getOrNull()
 
+/** 按 design/icon.svg / GenIcon.java 同一几何生成多尺寸窗口图标，确保标题栏 16px 等小尺寸锐利清晰。 */
+fun renderBrandWindowIcons(sizes: List<Int> = listOf(16, 20, 24, 32, 48, 64)): List<java.awt.Image> =
+    sizes.map { size ->
+        java.awt.image.BufferedImage(size, size, java.awt.image.BufferedImage.TYPE_INT_ARGB).also { img ->
+            val g = img.createGraphics()
+            g.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
+            g.setRenderingHint(java.awt.RenderingHints.KEY_RENDERING, java.awt.RenderingHints.VALUE_RENDER_QUALITY)
+            g.setRenderingHint(java.awt.RenderingHints.KEY_STROKE_CONTROL, java.awt.RenderingHints.VALUE_STROKE_PURE)
+            g.scale(size / 1024.0, size / 1024.0)
+            g.paint = java.awt.GradientPaint(0f, 0f, java.awt.Color(0x4F83F2), 0f, 1024f, java.awt.Color(0x3E68DE))
+            g.fill(java.awt.geom.RoundRectangle2D.Double(0.0, 0.0, 1024.0, 1024.0, 464.0, 464.0))
+            val check = java.awt.geom.Path2D.Double().apply {
+                moveTo(240.0, 578.0)
+                lineTo(400.0, 720.0)
+                curveTo(490.0, 650.0, 600.0, 520.0, 758.0, 504.0)
+            }
+            g.color = java.awt.Color.WHITE
+            g.stroke = java.awt.BasicStroke(90f, java.awt.BasicStroke.CAP_ROUND, java.awt.BasicStroke.JOIN_ROUND)
+            g.draw(check)
+            g.color = java.awt.Color(0xF2C94C)
+            g.fill(java.awt.geom.Ellipse2D.Double(690.0 - 62.0, 414.0 - 62.0, 124.0, 124.0))
+            g.dispose()
+        }
+    }
+
 fun local(millis: Long) = Instant.fromEpochMilliseconds(millis).toLocalDateTime(desktopZone)
 
 fun timeOf(millis: Long): String {
@@ -323,13 +348,16 @@ fun main(args: Array<String>) {
     val startInTray = args.any { it.equals("--tray", ignoreCase = true) || it.equals("--minimized", ignoreCase = true) }
     application {
         remember { DesktopApp.init() }
+        val windowIcons = remember { renderBrandWindowIcons() }
         val startupError = DesktopApp.startupError.value
         if (startupError != null) {
             Window(
                 onCloseRequest = ::exitApplication,
                 title = "意栖 · 启动失败",
+                icon = null,
                 state = rememberWindowState(size = DpSize(620.dp, 360.dp)),
             ) {
+                LaunchedEffect(Unit) { window.iconImages = windowIcons }
                 MaterialTheme(colorScheme = Pal.colorScheme(false)) {
                     Surface(Modifier.fillMaxSize()) {
                         Column(
@@ -369,7 +397,6 @@ fun main(args: Array<String>) {
         var shellEscapeHandler by remember { mutableStateOf<(() -> Boolean)?>(null) }
         var taskShortcutContext by remember { mutableStateOf(TaskShortcutContext()) }
         var taskShortcutExecutor by remember { mutableStateOf<((TaskListShortcut) -> Boolean)?>(null) }
-        val windowIcon = remember { loadWindowIcon() }
         val searchFocus = remember { FocusRequester() }
         val saved = remember { DesktopApp.prefWindowBounds() }
         val windowState = rememberWindowState(
@@ -435,7 +462,7 @@ fun main(args: Array<String>) {
             visible = visible,
             onCloseRequest = { visible = false },
             title = "意栖",
-            icon = windowIcon?.let { BitmapPainter(it) },
+            icon = null,
             state = windowState,
             onPreviewKeyEvent = { ev ->
                 if (ev.type != KeyEventType.KeyDown) {
@@ -560,6 +587,7 @@ fun main(args: Array<String>) {
                 bringToFront(window)
             }
             DesktopApp.showWindow = ::reopenWindow
+            LaunchedEffect(Unit) { window.iconImages = windowIcons }
             LaunchedEffect(dark, visible) {
                 // 840×580：兼容 1080p@150% 缩放笔记本（可用逻辑高仅 ~672）与 Win11 左右半屏贴靠
                 window.minimumSize = Dimension(840, 580)
@@ -616,7 +644,7 @@ fun main(args: Array<String>) {
             Window(
                 onCloseRequest = { DesktopApp.dismissActiveAlert() },
                 title = "意栖 · 提醒",
-                icon = windowIcon?.let { BitmapPainter(it) },
+                icon = null,
                 alwaysOnTop = true,
                 resizable = false,
                 state = rememberWindowState(
@@ -625,6 +653,7 @@ fun main(args: Array<String>) {
                     position = WindowPosition.Aligned(Alignment.Center),
                 ),
             ) {
+                LaunchedEffect(Unit) { window.iconImages = windowIcons }
                 LaunchedEffect(alert) { bringToFront(window) }
                 MaterialTheme(colorScheme = Pal.colorScheme(dark, activeSeedColor)) {
                     ReminderAlertContent(alert)
@@ -1893,13 +1922,6 @@ private fun Sidebar(
                 .background(Pal.sidebarColor(dark))
                 .padding(horizontal = 8.dp, vertical = 10.dp),
         ) {
-            Box(
-                Modifier.size(30.dp).clip(RoundedCornerShape(DesignTokens.button)).background(BrandTileBrush),
-                contentAlignment = Alignment.Center,
-            ) {
-                Image(painter = rememberVectorPainter(IcBrandMark), contentDescription = "意栖", modifier = Modifier.size(30.dp))
-            }
-            Spacer(Modifier.height(6.dp))
             DesktopTooltip("展开侧边栏 (Ctrl+\\)") {
                 IconButton(onClick = onToggleCollapsed, modifier = Modifier.size(28.dp)) {
                     Icon(Icons.Filled.KeyboardArrowRight, "展开侧边栏", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2038,12 +2060,7 @@ private fun Sidebar(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
         ) {
-            Box(
-                Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(BrandTileBrush),
-                contentAlignment = Alignment.Center,
-            ) {
-                Image(painter = rememberVectorPainter(IcBrandMark), contentDescription = null, modifier = Modifier.size(28.dp))
-            }
+            BrandIconTile(size = 28.dp)
             Spacer(Modifier.width(8.dp))
             Text(
                 "意栖",

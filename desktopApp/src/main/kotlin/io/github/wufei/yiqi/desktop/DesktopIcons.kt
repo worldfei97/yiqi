@@ -1,5 +1,10 @@
 package io.github.wufei.yiqi.desktop
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Create
@@ -21,6 +26,10 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathFillType
@@ -29,26 +38,36 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathBuilder
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-/** 品牌图标底色渐变：随当前强调色实时同步（与 Android 端 BrandTileBrush 同源）。 */
-val BrandTileBrush: Brush
-    get() {
-        val base = Pal.accent
-        val top = Color(
-            red = (base.red * 0.88f + 0.12f).coerceIn(0f, 1f),
-            green = (base.green * 0.88f + 0.12f).coerceIn(0f, 1f),
-            blue = (base.blue * 0.88f + 0.12f).coerceIn(0f, 1f),
-            alpha = 1f,
+/** 品牌图标底色渐变：与 design/icon.svg 正式稿「落点」保持固定品牌蓝，不随主题强调色变化。 */
+val BrandTileBrush: Brush = Brush.verticalGradient(
+    listOf(Color(0xFF4F83F2), Color(0xFF3E68DE)),
+)
+
+/** 统一品牌图标块：固定品牌蓝渐变 + 23% 圆角（232/1024）+ design/icon.svg 同坐标矢量。 */
+@Composable
+fun BrandIconTile(
+    size: Dp,
+    contentDescription: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(percent = 23))
+            .background(BrandTileBrush),
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            painter = rememberVectorPainter(IcBrandMark),
+            contentDescription = contentDescription,
+            modifier = Modifier.size(size),
         )
-        val bottom = Color(
-            red = (base.red * 0.82f).coerceIn(0f, 1f),
-            green = (base.green * 0.82f).coerceIn(0f, 1f),
-            blue = (base.blue * 0.82f).coerceIn(0f, 1f),
-            alpha = 1f,
-        )
-        return Brush.verticalGradient(listOf(top, bottom))
     }
+}
 
 private val SolidColorBlack = SolidColor(Color.Black)
 
@@ -193,18 +212,18 @@ val IcPushPin: ImageVector = smartVector("IcPushPin").apply {
 
 val IcBrandMark: ImageVector = ImageVector.Builder(
     name = "IcBrandMark", defaultWidth = 24.dp, defaultHeight = 24.dp,
-    viewportWidth = 72.12f, viewportHeight = 72.12f,
+    viewportWidth = 1024f, viewportHeight = 1024f,
 ).apply {
     addPath(
         pathData = PathBuilder().apply {
-            moveTo(8.746f, 38.121f)
-            lineTo(25.621f, 53.098f)
-            curveTo(35.113f, 45.715f, 46.714f, 32.004f, 63.378f, 30.316f)
+            moveTo(240f, 578f)
+            lineTo(400f, 720f)
+            curveTo(490f, 650f, 600f, 520f, 758f, 504f)
         }.nodes,
-        stroke = SolidColor(Color.White), strokeLineWidth = 9.492f,
+        stroke = SolidColor(Color.White), strokeLineWidth = 90f,
         strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
     )
-    addPath(pathData = PathBuilder().apply { circle(56.206f, 20.824f, 6.539f) }.nodes, fill = SolidColor(Color(0xFFF2C94C)))
+    addPath(pathData = PathBuilder().apply { circle(690f, 414f, 62f) }.nodes, fill = SolidColor(Color(0xFFF2C94C)))
 }.build()
 
 val IcPower: ImageVector = smartVector("IcPower").apply {

@@ -775,12 +775,7 @@ fun SettingsPane(
                 SettingsGroupCard {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(BrandTileBrush),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Image(painter = rememberVectorPainter(IcBrandMark), contentDescription = null, modifier = Modifier.size(40.dp))
-                            }
+                            BrandIconTile(size = 40.dp)
                             Spacer(Modifier.width(12.dp))
                             Column {
                                 Text(AppInfo.appName, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
