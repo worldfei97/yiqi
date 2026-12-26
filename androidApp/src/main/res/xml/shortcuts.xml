@@ -12,4 +12,16 @@
             <extra android:name="io.github.wufei.yiqi.QUICK_ADD" android:value="true" />
         </intent>
     </shortcut>
+    <shortcut
+        android:shortcutId="new_task"
+        android:enabled="true"
+        android:icon="@drawable/ic_launcher_foreground"
+        android:shortcutShortLabel="@string/shortcut_new_task">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="io.github.wufei.yiqi"
+            android:targetClass="io.github.wufei.yiqi.android.MainActivity">
+            <extra android:name="io.github.wufei.yiqi.NEW_TASK" android:value="true" />
+        </intent>
+    </shortcut>
 </shortcuts>

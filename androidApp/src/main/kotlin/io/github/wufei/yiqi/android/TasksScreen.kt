@@ -32,6 +32,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
@@ -41,17 +43,29 @@ import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
@@ -60,7 +74,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -80,18 +96,22 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.atTime
+import kotlinx.datetime.plus
 import kotlinx.datetime.toInstant
 import io.github.wufei.yiqi.core.ProjectActions
+import io.github.wufei.yiqi.core.ProjectMath
 import io.github.wufei.yiqi.core.TaskGrouper
 import io.github.wufei.yiqi.core.TaskReschedule
 import io.github.wufei.yiqi.db.Tasks
+import io.github.wufei.yiqi.notes.IdeaActions
 
 /** 待办页：列表⇄日历双态。FAB 新建（与记事页一致）+ 分组列表 + 批量操作 + 搜索。项目视图路由到 ProjectsScreen。 */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun TasksScreen(
     dark: Boolean,
@@ -102,6 +122,7 @@ fun TasksScreen(
     onBump: () -> Unit,
     onOpenList: (String) -> Unit,
     onOpenGlobalSearch: () -> Unit,
+    onOpenNote: (Long) -> Unit = {},
     onEdit: (Long, Long?, Long?, Long?) -> Unit,
 ) {
     // 「项目」是待办域内的一级结构化视图：总览与详情独立成屏，不复用分组列表
@@ -124,23 +145,20 @@ fun TasksScreen(
             drawerState = drawerState,
             onBump = onBump,
             onOpenList = onOpenList,
+            onOpenNote = onOpenNote,
             onEdit = onEdit,
         )
         return
     }
     val app = LocalContext.current.app
     val scope = rememberCoroutineScope()
-    val all = remember(dataVersion) { app.db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L } }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val listState = rememberLazyListState()
+    val snapshot = remember(dataVersion) { AndroidDataCache.getOrLoad(app.db, dataVersion) }
+    val all = snapshot.aliveTasks
     // 项目胶囊：project_id != null 的任务卡显示所属项目（点按回跳项目详情）
-    val projectsById = remember(dataVersion) {
-        app.db.yiqi.projectsQueries.selectAliveProjects().executeAsList().associateBy { it._id }
-    }
-    val subCountsByTask = remember(dataVersion) {
-        app.db.yiqi.subsQueries.selectAllSubs().executeAsList()
-            .filter { it.deleted == 0L }
-            .groupBy { it.task }
-            .mapValues { (_, list) -> list.count { it.done != 0L } to list.size }
-    }
+    val projectsById = snapshot.projectsById
+    val subCountsByTask = snapshot.subCountsByTask
 
     var selected by remember { mutableStateOf(setOf<Long>()) }
     var manualCollapsed by remember { mutableStateOf(mapOf<String, Boolean>()) }
@@ -148,6 +166,9 @@ fun TasksScreen(
     var calendarMode by remember { mutableStateOf(false) }
     var planQuadrantMode by remember { mutableStateOf(true) }
     var focusedQuadrant by remember { mutableStateOf<TaskGrouper.PlanQuadrant?>(null) }
+    var filterSpec by remember { mutableStateOf(TaskGrouper.TaskFilterSpec()) }
+    var showFilterSheet by remember { mutableStateOf(false) }
+    var todayFocusIds by remember(dataVersion) { mutableStateOf(AndroidTodayFocus.load(app)) }
     // 日历选中日期提升到页面层：FAB 新建时按它预填开始日期
     var calendarSelected by remember { mutableStateOf(Ui.local(System.currentTimeMillis()).date) }
     // 左滑删除的确认对象；与想法页同构：滑到底弹确认框，软删进回收站
@@ -156,6 +177,23 @@ fun TasksScreen(
     LaunchedEffect(listKey) {
         calendarMode = false
         focusedQuadrant = null
+        filterSpec = TaskGrouper.TaskFilterSpec()
+    }
+
+    fun showUndo(entry: TaskUndoEntry) {
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val res = snackbarHostState.showSnackbar(
+                message = entry.message,
+                actionLabel = "撤销",
+                duration = SnackbarDuration.Short,
+            )
+            if (res == SnackbarResult.ActionPerformed) {
+                entry.restore(app.db, System.currentTimeMillis())
+                Reminders.rescheduleAll(app)
+                onBump()
+            }
+        }
     }
 
     val selecting = selected.isNotEmpty()
@@ -188,18 +226,54 @@ fun TasksScreen(
         onBump()
     }
 
-    // 点行首圆圈：直接切换完成态，不进编辑器
+    // 点行首圆圈：直接切换完成态并支持撤销，不进编辑器
     fun toggleDone(t: Tasks) {
+        val undo = undoCompleteEntry(t)
         val now = System.currentTimeMillis()
         if (t.done == 0L) app.db.yiqi.tasksQueries.markCompleted(now, now, t._id)
         else app.db.yiqi.tasksQueries.unmarkTask(now, t._id)
         Reminders.rescheduleAll(app)
         onBump()
+        showUndo(undo)
     }
+
+    fun quickReschedule(t: Tasks, due: Long, label: String) {
+        val undo = undoScheduleEntry(t, label)
+        val now = System.currentTimeMillis()
+        ProjectActions.scheduleMainTask(app.db, t._id, due, null, now)
+        Reminders.rescheduleAll(app)
+        onBump()
+        showUndo(undo)
+    }
+
+    fun quickPriority(t: Tasks, prio: Long) {
+        val undo = undoPriorityEntry(t, prio)
+        val now = System.currentTimeMillis()
+        app.db.yiqi.tasksQueries.updateOneOff(t.title, t.note, prio, t.due, t.end?.takeIf { it > 0L }, t.list_id, now, t._id)
+        onBump()
+        showUndo(undo)
+    }
+
+    fun quickExecStatus(t: Tasks, st: Long) {
+        val undo = undoExecStatusEntry(t, st)
+        val now = System.currentTimeMillis()
+        ProjectActions.setTaskExecStatus(app.db, t._id, st, now)
+        Reminders.rescheduleAll(app)
+        onBump()
+        showUndo(undo)
+    }
+
+    val activeFilterCount = listOf(
+        filterSpec.projectId != null || filterSpec.onlyNoProject,
+        filterSpec.priority != null,
+        filterSpec.onlyWithReminders,
+        filterSpec.onlyWithSubtasks,
+    ).count { it }
 
     Scaffold(
         // 外层 Scaffold 已消费系统栏 inset，这里关掉避免双重状态栏留白
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
             if (!selecting) {
                 ToyFab(
@@ -235,6 +309,11 @@ fun TasksScreen(
                     if (listKey == "plan" && !calendarMode) {
                         TextButton(onClick = { planQuadrantMode = !planQuadrantMode; selected = setOf() }) {
                             Text(if (planQuadrantMode) "列表" else "三象限")
+                        }
+                    }
+                    if (!calendarMode && listKey in setOf("today", "week", "plan")) {
+                        TextButton(onClick = { showFilterSheet = true }) {
+                            Text(if (activeFilterCount > 0) "筛选 $activeFilterCount" else "筛选", maxLines = 1)
                         }
                     }
                     IconButton(onClick = { calendarMode = !calendarMode; selected = setOf() }) {
@@ -288,7 +367,116 @@ fun TasksScreen(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             } else {
-            val groups = remember(all, listKey, dataVersion) { TaskGrouper.group(all, listKey, Ui.zone, System.currentTimeMillis()) }
+            val filteredAll = remember(all, filterSpec, snapshot) {
+                if (filterSpec.isDefault) all
+                else TaskGrouper.filterTasks(all, filterSpec, snapshot.reminderTaskIds, snapshot.subtaskTaskIds)
+            }
+            val groups = remember(filteredAll, listKey, dataVersion) {
+                TaskGrouper.group(filteredAll, listKey, Ui.zone, System.currentTimeMillis())
+            }
+            val focusTasks = remember(groups, todayFocusIds, listKey) {
+                if (listKey != "today") emptyList()
+                else {
+                    val flat = groups.flatMap { it.second }
+                    val byId = flat.associateBy { it._id }
+                    todayFocusIds.mapNotNull { byId[it] }.filter { it.done == 0L }
+                }
+            }
+            val focusIdSet = remember(focusTasks) { focusTasks.map { it._id }.toSet() }
+            val visibleGroups = remember(groups, focusIdSet) {
+                if (focusIdSet.isEmpty()) groups
+                else groups.mapNotNull { (name, rows) ->
+                    val rest = rows.filterNot { it._id in focusIdSet }
+                    if (rest.isEmpty()) null else name to rest
+                }
+            }
+            // 今日轻量概览条：显示今日已完成/待办总数，含逾期时可点直达逾期分组
+            if (listKey == "today" && !selecting) {
+                val anchors = remember(dataVersion) {
+                    io.github.wufei.yiqi.core.TaskTime.dayAnchors(Ui.zone, System.currentTimeMillis())
+                }
+                val todayDoneCount = remember(all, anchors) {
+                    all.count { t ->
+                        t.done != 0L && (t.completed ?: 0L) in anchors.todayStart until anchors.tomorrowStart
+                    }
+                }
+                val todayPendingCount = remember(groups) {
+                    groups.sumOf { it.second.size }
+                }
+                val overdueCount = remember(groups) {
+                    groups.firstOrNull { it.first == "逾期" }?.second?.size ?: 0
+                }
+                val totalToday = todayDoneCount + todayPendingCount
+                if (totalToday > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = Pal.softCardBorder(MaterialTheme.colorScheme),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    "今日进度 $todayDoneCount/$totalToday",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (overdueCount > 0) {
+                                    Text(
+                                        "逾期 $overdueCount",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = if (dark) 0.55f else 0.85f))
+                                            .clickable {
+                                                manualCollapsed = manualCollapsed + ("$listKey|逾期" to false)
+                                                scope.launch { listState.animateScrollToItem(0) }
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                            LinearProgressIndicator(
+                                progress = { todayDoneCount.toFloat() / totalToday.coerceAtLeast(1) },
+                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50)),
+                            )
+                        }
+                    }
+                }
+            }
+            // 已生效筛选可关闭胶囊条
+            if (!filterSpec.isDefault && listKey in setOf("today", "week", "plan")) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                ) {
+                    if (filterSpec.onlyNoProject) {
+                        RemovableFilterChip("无项目") { filterSpec = filterSpec.copy(onlyNoProject = false) }
+                    } else filterSpec.projectId?.let { pid ->
+                        val pname = projectsById[pid]?.title ?: "项目"
+                        RemovableFilterChip("项目·$pname") { filterSpec = filterSpec.copy(projectId = null) }
+                    }
+                    filterSpec.priority?.let { p ->
+                        val pl = when (p) { 3L -> "高"; 2L -> "中"; else -> "低/无" }
+                        RemovableFilterChip("优先级·$pl") { filterSpec = filterSpec.copy(priority = null) }
+                    }
+                    if (filterSpec.onlyWithReminders) {
+                        RemovableFilterChip("有提醒") { filterSpec = filterSpec.copy(onlyWithReminders = false) }
+                    }
+                    if (filterSpec.onlyWithSubtasks) {
+                        RemovableFilterChip("有子任务") { filterSpec = filterSpec.copy(onlyWithSubtasks = false) }
+                    }
+                    TextButton(
+                        onClick = { filterSpec = TaskGrouper.TaskFilterSpec() },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    ) { Text("清空", fontSize = 12.sp) }
+                }
+            }
 
             if (groups.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -298,23 +486,75 @@ fun TasksScreen(
                             TaskMascot(size = 104.dp, dark = dark)
                             Spacer(Modifier.height(12.dp))
                             Text(
-                                if (listKey == "today") "今天没任务，小云朵也放假啦～" else "暂无待办",
+                                when {
+                                    !filterSpec.isDefault -> "当前筛选条件下没有待办"
+                                    listKey == "today" -> "今天没任务，小云朵也放假啦～"
+                                    else -> "暂无待办"
+                                },
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Spacer(Modifier.height(4.dp))
-                            Text(
-                                if (listKey == "today") "点右下角 + 给今天安排件小事" else "轻点右下角 + 添加新计划",
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            if (!filterSpec.isDefault) {
+                                TextButton(onClick = { filterSpec = TaskGrouper.TaskFilterSpec() }) { Text("清除筛选") }
+                            } else {
+                                Text(
+                                    if (listKey == "today") "点右下角 + 给今天安排件小事" else "轻点右下角 + 添加新计划",
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                 }
             } else {
-            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 84.dp)) {
-                groups.forEach { (name, rows) ->
+            LazyColumn(state = listState, modifier = Modifier.weight(1f), contentPadding = PaddingValues(bottom = 84.dp)) {
+                if (focusTasks.isNotEmpty()) {
+                    item(key = "head-focus") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp),
+                        ) {
+                            Icon(Icons.Filled.Star, null, Modifier.size(15.dp), tint = Toy.sunnyDeep)
+                            Spacer(Modifier.width(5.dp))
+                            Text("今日重点 ${focusTasks.size}/${AndroidTodayFocus.MAX_COUNT}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    items(focusTasks.size, key = { "focus-${focusTasks[it]._id}" }) { i ->
+                        val t = focusTasks[i]
+                        TaskRow(
+                            dark = dark,
+                            t = t,
+                            subProgress = subCountsByTask[t._id],
+                            project = t.project_id?.let { projectsById[it] },
+                            isTodayView = true,
+                            isFocused = true,
+                            selecting = selecting,
+                            isSelected = t._id in selected,
+                            onToggle = { toggleSelect(t._id) },
+                            onToggleDone = { toggleDone(t) },
+                            onToggleFocus = {
+                                val (_, next) = AndroidTodayFocus.toggle(app, t._id)
+                                todayFocusIds = next
+                            },
+                            onQuickReschedule = { due, lbl -> quickReschedule(t, due, lbl) },
+                            onQuickPriority = { prio -> quickPriority(t, prio) },
+                            onQuickExecStatus = { st -> quickExecStatus(t, st) },
+                            onReturnToIdea = {
+                                IdeaActions.returnTaskToIdea(app.db, t._id, System.currentTimeMillis())
+                                Reminders.rescheduleAll(app)
+                                onBump()
+                                scope.launch { snackbarHostState.showSnackbar("已退回想法") }
+                            },
+                            onDelete = { deleteFor = t },
+                            onBump = onBump,
+                            onEdit = onEdit,
+                            onOpenProject = { id -> onOpenList("project:$id") },
+                        )
+                    }
+                }
+                visibleGroups.forEach { (name, rows) ->
                     val key = "$listKey|$name"
                     val collapsed = manualCollapsed[key] ?: (name == "逾期" && rows.size >= 5)
                     item(key = "head-$name") {
@@ -352,16 +592,35 @@ fun TasksScreen(
                     }
                     if (!collapsed) {
                         items(rows.size, key = { "task-${rows[it]._id}" }) { i ->
+                            val t = rows[i]
                             TaskRow(
                                 dark = dark,
-                                t = rows[i],
-                                subProgress = subCountsByTask[rows[i]._id],
-                                project = rows[i].project_id?.let { projectsById[it] },
+                                t = t,
+                                subProgress = subCountsByTask[t._id],
+                                project = t.project_id?.let { projectsById[it] },
+                                isTodayView = listKey == "today",
+                                isFocused = t._id in todayFocusIds,
                                 selecting = selecting,
-                                isSelected = rows[i]._id in selected,
-                                onToggle = { toggleSelect(rows[i]._id) },
-                                onToggleDone = { toggleDone(rows[i]) },
-                                onDelete = { deleteFor = rows[i] },
+                                isSelected = t._id in selected,
+                                onToggle = { toggleSelect(t._id) },
+                                onToggleDone = { toggleDone(t) },
+                                onToggleFocus = {
+                                    val (ok, next) = AndroidTodayFocus.toggle(app, t._id)
+                                    todayFocusIds = next
+                                    if (!ok) {
+                                        scope.launch { snackbarHostState.showSnackbar("今日重点最多标记 3 项") }
+                                    }
+                                },
+                                onQuickReschedule = { due, lbl -> quickReschedule(t, due, lbl) },
+                                onQuickPriority = { prio -> quickPriority(t, prio) },
+                                onQuickExecStatus = { st -> quickExecStatus(t, st) },
+                                onReturnToIdea = {
+                                    IdeaActions.returnTaskToIdea(app.db, t._id, System.currentTimeMillis())
+                                    Reminders.rescheduleAll(app)
+                                    onBump()
+                                    scope.launch { snackbarHostState.showSnackbar("已退回想法") }
+                                },
+                                onDelete = { deleteFor = t },
                                 onBump = onBump,
                                 onEdit = onEdit,
                                 onOpenProject = { id -> onOpenList("project:$id") },
@@ -419,7 +678,131 @@ fun TasksScreen(
         ) { DatePicker(state) }
     }
 
-    deleteFor?.let { DeleteTaskDialog(it, onBump = onBump, onDismiss = { deleteFor = null }) }
+    deleteFor?.let { target ->
+        DeleteTaskDialog(
+            t = target,
+            onBump = {
+                onBump()
+                showUndo(undoDeleteEntry(target))
+            },
+            onDismiss = { deleteFor = null },
+        )
+    }
+
+    if (showFilterSheet) {
+        TaskFilterSheet(
+            dark = dark,
+            spec = filterSpec,
+            projects = snapshot.activeProjects,
+            onChange = { filterSpec = it },
+            onDismiss = { showFilterSheet = false },
+        )
+    }
+}
+
+@Composable
+private fun RemovableFilterChip(label: String, onRemove: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f))
+            .clickable(onClick = onRemove)
+            .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+    ) {
+        Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onPrimaryContainer)
+        Icon(Icons.Filled.Close, "移除筛选", Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun TaskFilterSheet(
+    dark: Boolean,
+    spec: TaskGrouper.TaskFilterSpec,
+    projects: List<io.github.wufei.yiqi.db.Projects>,
+    onChange: (TaskGrouper.TaskFilterSpec) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
+        dragHandle = { ToySheetDragHandle() },
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 20.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text("筛选待办", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                if (!spec.isDefault) {
+                    TextButton(onClick = { onChange(TaskGrouper.TaskFilterSpec()) }) { Text("重置") }
+                }
+            }
+            Text("优先级", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(null to "全部", 3L to "高", 2L to "中", 0L to "低/无").forEach { (p, label) ->
+                    ToyChoicePill(
+                        label = label,
+                        selected = spec.priority == p,
+                        onClick = { onChange(spec.copy(priority = p)) },
+                        selectedFill = Toy.macaronBlue,
+                        selectedText = Toy.macaronBlueDeep,
+                    )
+                }
+            }
+            Text("项目归属", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ToyChoicePill(
+                    label = "全部",
+                    selected = spec.projectId == null && !spec.onlyNoProject,
+                    onClick = { onChange(spec.copy(projectId = null, onlyNoProject = false)) },
+                    selectedFill = Toy.macaronBlue,
+                    selectedText = Toy.macaronBlueDeep,
+                )
+                ToyChoicePill(
+                    label = "无项目",
+                    selected = spec.onlyNoProject,
+                    onClick = { onChange(spec.copy(projectId = null, onlyNoProject = true)) },
+                    selectedFill = Toy.macaronBlue,
+                    selectedText = Toy.macaronBlueDeep,
+                )
+                projects.forEach { proj ->
+                    ToyChoicePill(
+                        label = proj.title,
+                        selected = spec.projectId == proj._id && !spec.onlyNoProject,
+                        onClick = { onChange(spec.copy(projectId = proj._id, onlyNoProject = false)) },
+                        selectedFill = Toy.macaronBlue,
+                        selectedText = Toy.macaronBlueDeep,
+                    )
+                }
+            }
+            Text("附加条件", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ToyChoicePill(
+                    label = "有提醒",
+                    selected = spec.onlyWithReminders,
+                    onClick = { onChange(spec.copy(onlyWithReminders = !spec.onlyWithReminders)) },
+                    selectedFill = Toy.macaronBlue,
+                    selectedText = Toy.macaronBlueDeep,
+                )
+                ToyChoicePill(
+                    label = "有子任务",
+                    selected = spec.onlyWithSubtasks,
+                    onClick = { onChange(spec.copy(onlyWithSubtasks = !spec.onlyWithSubtasks)) },
+                    selectedFill = Toy.macaronBlue,
+                    selectedText = Toy.macaronBlueDeep,
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                ToySavePill(enabled = true, label = "完成", onClick = onDismiss)
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
@@ -429,10 +812,17 @@ private fun TaskRow(
     t: Tasks,
     subProgress: Pair<Int, Int>?,
     project: io.github.wufei.yiqi.db.Projects?,
+    isTodayView: Boolean = false,
+    isFocused: Boolean = false,
     selecting: Boolean,
     isSelected: Boolean,
     onToggle: () -> Unit,
     onToggleDone: () -> Unit,
+    onToggleFocus: () -> Unit = {},
+    onQuickReschedule: (Long, String) -> Unit = { _, _ -> },
+    onQuickPriority: (Long) -> Unit = {},
+    onQuickExecStatus: (Long) -> Unit = {},
+    onReturnToIdea: () -> Unit = {},
     onDelete: () -> Unit,
     onBump: () -> Unit,
     onEdit: (Long, Long?, Long?, Long?) -> Unit,
@@ -541,9 +931,12 @@ private fun TaskRow(
                     )
                     val hasDuePill = t.due != null && !done
                     val hasPriorityTag = !done && t.priority >= 2L
+                    val hasExecTag = !done && ProjectMath.TaskExecStatus.normalize(t.exec_status, t.done).let {
+                        it == ProjectMath.TaskExecStatus.IN_PROGRESS || it == ProjectMath.TaskExecStatus.WAITING
+                    }
                     val hasSubPill = subProgress != null && subProgress.second > 0
                     val hasProjectPill = project != null
-                    if (hasDuePill || hasPriorityTag || hasSubPill || hasProjectPill) {
+                    if (hasDuePill || hasPriorityTag || hasExecTag || hasSubPill || hasProjectPill) {
                         FlowRow(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -563,6 +956,14 @@ private fun TaskRow(
                                         color = Pal.priorityInk(t.priority, dark),
                                     )
                                 }
+                            }
+                            if (hasExecTag) {
+                                ExecStatusBadge(
+                                    execStatus = t.exec_status,
+                                    done = t.done,
+                                    followUpDate = t.follow_up_date,
+                                    dark = dark,
+                                )
                             }
                             // 彩色项目胶囊：项目色圆点 + 项目名，点按跳回项目详情
                             if (project != null) {
@@ -632,6 +1033,69 @@ private fun TaskRow(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+                if (!selecting) {
+                    var menuOpen by remember { mutableStateOf(false) }
+                    Box {
+                        IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Filled.MoreVert, "更多操作", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.outline)
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            if (isTodayView && !done) {
+                                DropdownMenuItem(
+                                    text = { Text(if (isFocused) "取消今日重点" else "设为今日重点") },
+                                    onClick = { menuOpen = false; onToggleFocus() },
+                                )
+                                HorizontalDivider()
+                            }
+                            if (!done) {
+                                val now = System.currentTimeMillis()
+                                val todayDate = Ui.local(now).date
+                                DropdownMenuItem(
+                                    text = { Text("改期到今天") },
+                                    onClick = { menuOpen = false; onQuickReschedule(defaultTodayDueMillis(now), "今天") },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("改期到明天 09:00") },
+                                    onClick = { menuOpen = false; onQuickReschedule(androidTomorrow9amMillis(), "明天") },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("延后 1 小时") },
+                                    onClick = {
+                                        menuOpen = false
+                                        val base = maxOf(t.due ?: now, now)
+                                        onQuickReschedule(base + 3_600_000L, "1 小时后")
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("改期到下周") },
+                                    onClick = {
+                                        menuOpen = false
+                                        val nextWeek = todayDate.plus(DatePeriod(days = 7)).atTime(9, 0).toInstant(Ui.zone).toEpochMilliseconds()
+                                        onQuickReschedule(nextWeek, "下周")
+                                    },
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(text = { Text("优先级：高") }, onClick = { menuOpen = false; onQuickPriority(3L) })
+                                DropdownMenuItem(text = { Text("优先级：中") }, onClick = { menuOpen = false; onQuickPriority(2L) })
+                                DropdownMenuItem(text = { Text("优先级：无") }, onClick = { menuOpen = false; onQuickPriority(0L) })
+                                HorizontalDivider()
+                                val curStatus = ProjectMath.TaskExecStatus.normalize(t.exec_status, t.done)
+                                if (curStatus != ProjectMath.TaskExecStatus.IN_PROGRESS) {
+                                    DropdownMenuItem(text = { Text("标为进行中") }, onClick = { menuOpen = false; onQuickExecStatus(ProjectMath.TaskExecStatus.IN_PROGRESS) })
+                                }
+                                if (curStatus != ProjectMath.TaskExecStatus.WAITING) {
+                                    DropdownMenuItem(text = { Text("标为等待反馈") }, onClick = { menuOpen = false; onQuickExecStatus(ProjectMath.TaskExecStatus.WAITING) })
+                                }
+                                DropdownMenuItem(text = { Text("退回想法") }, onClick = { menuOpen = false; onReturnToIdea() })
+                                HorizontalDivider()
+                            }
+                            DropdownMenuItem(
+                                text = { Text("删除", color = MaterialTheme.colorScheme.error) },
+                                onClick = { menuOpen = false; onDelete() },
+                            )
                         }
                     }
                 }

@@ -59,7 +59,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.wufei.yiqi.notes.Markdown
 import io.github.wufei.yiqi.notes.NoteUtils
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /**
  * 跨「想法 / 待办 / 习惯 / 记事」四域全局搜索页（与桌面端 Ctrl+K 口径一致）。
@@ -85,8 +87,18 @@ fun GlobalSearchDialog(
         runCatching { focus.requestFocus() }
     }
 
-    val result = remember(query, dataVersion) {
-        NoteUtils.searchAcrossDomains(app.db, query)
+    var result by remember { mutableStateOf(NoteUtils.GlobalSearchResult()) }
+    LaunchedEffect(query, dataVersion) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            result = NoteUtils.GlobalSearchResult()
+            return@LaunchedEffect
+        }
+        delay(150)
+        val fetched = withContext(Dispatchers.IO) {
+            NoteUtils.searchAcrossDomains(app.db, trimmed)
+        }
+        result = fetched
     }
 
     val showIdeas = scopeFilter == 0 || scopeFilter == 1

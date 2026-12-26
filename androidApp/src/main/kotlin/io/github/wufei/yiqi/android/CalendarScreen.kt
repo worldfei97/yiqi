@@ -37,11 +37,16 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,7 +60,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.wufei.yiqi.core.TimelineDragMath
 import io.github.wufei.yiqi.db.Tasks
+import kotlinx.coroutines.delay
 import kotlinx.datetime.DatePeriod
+import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.atTime
@@ -74,7 +81,24 @@ fun CalendarScreen(
     onEdit: (Long, Long?) -> Unit,
 ) {
     val app = LocalContext.current.app
-    val today = Ui.local(System.currentTimeMillis()).date
+    // 跨零点 / 回到前台时自动刷新「今天」，避免常驻跨日高亮停在昨天
+    var dayTick by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START || event == Lifecycle.Event.ON_RESUME) {
+                dayTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val today = remember(dataVersion, dayTick) { Ui.local(System.currentTimeMillis()).date }
+    LaunchedEffect(today) {
+        val nextMidnight = today.plus(1, DateTimeUnit.DAY).atStartOfDayIn(Ui.zone).toEpochMilliseconds()
+        delay((nextMidnight - System.currentTimeMillis()).coerceAtLeast(1_000L) + 1_000L)
+        dayTick++
+    }
     var year by remember { mutableIntStateOf(today.year) }
     var month by remember { mutableIntStateOf(today.month.number) }
     val selected = selectedDate

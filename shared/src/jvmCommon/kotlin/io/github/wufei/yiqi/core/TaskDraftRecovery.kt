@@ -22,6 +22,7 @@ class TaskDraftRecovery private constructor(
                 val row = value.jsonObject
                 SubtaskEdit(
                     key = row.string("uid") ?: row.string("uuid") ?: UUID.randomUUID().toString(),
+                    parentKey = row.string("parentKey"),
                     existingId = row.id("existingId"),
                     title = row.string("title").orEmpty(),
                     done = row["done"]?.jsonPrimitive?.booleanOrNull ?: false,

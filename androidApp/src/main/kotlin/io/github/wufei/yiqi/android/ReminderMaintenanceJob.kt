@@ -36,11 +36,11 @@ class ReminderMaintenanceJob : JobService() {
                 val windowStart = maxOf(lastCheck, now - CATCH_UP_WINDOW_MS)
 
                 runCatching {
-                    val rows = app.db.yiqi.remindersQueries.selectAllReminders().executeAsList()
-                    for (r in rows) {
+                    val activeRows = app.db.yiqi.remindersQueries.selectActiveRemindersWithTask().executeAsList()
+                    for (r in activeRows) {
                         if (stopped || Thread.currentThread().isInterrupted) return@runCatching
-                        val task = app.db.yiqi.tasksQueries.selectTaskById(r.task).executeAsOneOrNull() ?: continue
-                        val trigger = ReminderScanner.triggerOf(task, r) ?: continue
+                        val due = r.task_due ?: continue
+                        val trigger = r.snooze ?: (due - r.minutes * 60_000L)
                         if (trigger in (windowStart + 1)..now) {
                             Reminders.post(applicationContext, r._id)
                         }
@@ -67,16 +67,15 @@ class ReminderMaintenanceJob : JobService() {
                     }
 
                     if (stopped || Thread.currentThread().isInterrupted) return@runCatching
-                    Reminders.rescheduleAll(applicationContext)
+                    Reminders.rescheduleAllSync(applicationContext)
 
-                    // 后台增量云同步（登录且开启自动同步时；离线失败静默等下一轮重试）
+                    // 后台增量云同步（复用并发锁、失败退避与 UI 状态刷新）
                     if (!stopped && !Thread.currentThread().isInterrupted &&
                         app.isAutoSyncEnabled() && app.syncEngine.currentSession() != null
                     ) {
-                        runCatching {
-                            app.syncEngine.syncNow(preSyncBackupDir = app.autoBackupDir)
-                            app.ensureUnfiledList()
-                            Reminders.rescheduleAll(applicationContext)
+                        val syncRes = app.runAutoSyncIfDue(minIntervalMs = 0L)
+                        if (syncRes?.isSuccess == true) {
+                            Reminders.rescheduleAllSync(applicationContext)
                         }
                     }
 

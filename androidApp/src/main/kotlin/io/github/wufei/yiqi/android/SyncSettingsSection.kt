@@ -66,11 +66,16 @@ import kotlinx.coroutines.withContext
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun SyncSettingsSection(dataVersion: Int, onBump: () -> Unit) {
+internal fun SyncSettingsSection(
+    dataVersion: Int,
+    onBump: () -> Unit,
+    initialExpanded: Boolean = false,
+) {
     val context = LocalContext.current
     val app = context.app
-    var session by remember(dataVersion) { mutableStateOf(app.syncEngine.currentSession()) }
-    var syncState by remember(dataVersion) { mutableStateOf(app.syncEngine.currentState()) }
+    val syncVer = app.syncVersion.intValue
+    var session by remember(dataVersion, syncVer) { mutableStateOf(app.syncEngine.currentSession()) }
+    var syncState by remember(dataVersion, syncVer) { mutableStateOf(app.syncEngine.currentState()) }
     var serverUrl by remember {
         mutableStateOf(session?.serverUrl ?: app.prefs.getString(App.PREF_SYNC_SERVER_URL, "http://127.0.0.1:8742") ?: "http://127.0.0.1:8742")
     }
@@ -80,7 +85,10 @@ internal fun SyncSettingsSection(dataVersion: Int, onBump: () -> Unit) {
     var notice by remember { mutableStateOf<String?>(null) }
     var showDevices by remember { mutableStateOf(false) }
     var autoSync by remember { mutableStateOf(app.isAutoSyncEnabled()) }
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(initialExpanded) }
+    LaunchedEffect(initialExpanded) {
+        if (initialExpanded) expanded = true
+    }
     val scope = rememberCoroutineScope()
     val divColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
 
@@ -93,6 +101,7 @@ internal fun SyncSettingsSection(dataVersion: Int, onBump: () -> Unit) {
     fun reloginIfNeeded() {
         session = app.syncEngine.currentSession()
         syncState = app.syncEngine.currentState()
+        app.notifySyncStateChanged()
     }
 
     fun authenticate(register: Boolean) {
@@ -129,11 +138,10 @@ internal fun SyncSettingsSection(dataVersion: Int, onBump: () -> Unit) {
         notice = null
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { app.syncEngine.syncNow(preSyncBackupDir = app.autoBackupDir) }
+                app.runAutoSyncIfDue(minIntervalMs = 0L, ignoreAutoToggle = true)
+                    ?: runCatching { error("正在同步中，请稍候") }
             }
             result.onSuccess {
-                app.ensureUnfiledList()
-                Reminders.rescheduleAll(context)
                 onBump()
                 notice = "同步完成：${it.lastSyncResult}" + (it.preSyncBackup?.let { b -> "\n首次同步本地备份：$b" } ?: "")
             }.onFailure { notice = "同步失败：${SyncErrorText.sync(it)}" }

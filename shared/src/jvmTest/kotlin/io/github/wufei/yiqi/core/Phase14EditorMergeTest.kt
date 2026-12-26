@@ -442,4 +442,31 @@ class Phase14EditorMergeTest {
             db.driver.close()
         }
     }
+
+    @Test
+    fun androidDraftRecoveryPreservesParentKeyForNewNestedSubtasks() {
+        val db = memDb()
+        try {
+            val (_, tid, ids) = setupTree(db)
+            val (root, child) = ids
+            val base = """[{"id":$root,"uuid":"sub-root-u","title":"父","priority":3,"sort":1},
+                {"id":$child,"uuid":"sub-child-u","parentId":$root,"title":"子","priority":2,"sort":1}]"""
+            val raw = """{"subsBase":$base,"subs":[
+                {"uid":"sub-root-u","existingId":$root,"title":"父","priority":3,"done":false},
+                {"uid":"sub-child-u","existingId":$child,"parentId":$root,"parentKey":"sub-root-u","title":"子","priority":2,"done":false},
+                {"uid":"new-parent-k","title":"新父级","priority":0,"done":false},
+                {"uid":"new-child-k","parentKey":"new-parent-k","title":"新下级","priority":2,"done":false}
+            ]}"""
+            val recovered = TaskDraftRecovery.restore(raw, SubtaskEditing.capture(db, tid))
+            assertEquals("new-parent-k", recovered.edits.single { it.key == "new-child-k" }.parentKey)
+            SubtaskEditing.saveEditor(db, tid, recovered.baseline, recovered.edits, 3000L)
+            val after = db.yiqi.subsQueries.selectForTask(tid).executeAsList()
+            val newParent = after.single { it.title == "新父级" }
+            val newChild = after.single { it.title == "新下级" }
+            assertEquals(newParent._id, newChild.parent_id)
+            assertEquals(2L, newChild.priority)
+        } finally {
+            db.driver.close()
+        }
+    }
 }

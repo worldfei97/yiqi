@@ -29,10 +29,20 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.Checkbox
+import io.github.wufei.yiqi.core.ProjectActions
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -165,17 +175,38 @@ fun NoteEditorSheet(
         aliveListId(existing?.list_id ?: prefillListId ?: app.unfiledListId())
     }
     var toolsExpanded by rememberSaveable(noteId) { mutableStateOf(false) }
+    var fullScreen by rememberSaveable(noteId) { mutableStateOf(false) }
+    var showFind by rememberSaveable(noteId) { mutableStateOf(false) }
+    var findQuery by rememberSaveable(noteId) { mutableStateOf("") }
+    var findIndex by remember(noteId) { mutableStateOf(0) }
     var showListPick by remember { mutableStateOf(false) }
+    var showProjectPick by remember { mutableStateOf(false) }
     var showNewList by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
     var confirmDelete by remember(noteId) { mutableStateOf(false) }
     var recordHint by remember(noteId) { mutableStateOf("") }
+    val aliveProjects = remember(dataVersion) {
+        AndroidDataCache.getOrLoad(app.db, dataVersion).aliveProjects
+    }
+    val initialLinkedProjectIds = remember(noteId, dataVersion) {
+        existing?.let { n ->
+            AndroidDataCache.getOrLoad(app.db, dataVersion).linkedProjectsByNote[n._id].orEmpty().map { it._id }.toSet()
+        } ?: emptySet()
+    }
+    var linkedProjectIds by remember(noteId) { mutableStateOf(initialLinkedProjectIds) }
     val titleFocus = remember { FocusRequester() }
     val bodyFocus = remember { FocusRequester() }
+    val findFocus = remember { FocusRequester() }
     LaunchedEffect(noteId) {
         if (noteId == null) {
             kotlinx.coroutines.delay(150)
             titleFocus.requestFocus()
+        }
+    }
+    LaunchedEffect(showFind) {
+        if (showFind) {
+            kotlinx.coroutines.delay(50)
+            runCatching { findFocus.requestFocus() }
         }
     }
     val originalAttachments = remember(noteId, dataVersion) {
@@ -303,6 +334,14 @@ fun NoteEditorSheet(
                         uuid = UUID.randomUUID().toString(),
                         updated_at = now,
                     )
+                }
+                val currentLinks = app.db.yiqi.project_notesQueries.selectAliveProjectNotesForNote(targetId)
+                    .executeAsList().map { it.project_id }.toSet()
+                (linkedProjectIds - currentLinks).forEach { pid ->
+                    ProjectActions.linkNoteToProject(app.db, pid, targetId, now)
+                }
+                (currentLinks - linkedProjectIds).forEach { pid ->
+                    ProjectActions.unlinkNoteFromProject(app.db, pid, targetId, now)
                 }
             }
         }
@@ -468,7 +507,8 @@ fun NoteEditorSheet(
     val canSave = existing != null || title.isNotBlank() || body.isNotBlank() || attachments.isEmpty().not() || staged.isNotEmpty() || recording
     val hasDraft = title != existing?.title.orEmpty() || body != existing?.body.orEmpty() ||
         bodyFormat != (existing?.body_format ?: Markdown.FORMAT) ||
-        (listId != originalListId) || staged.isNotEmpty() || recording ||
+        (listId != originalListId) || linkedProjectIds != initialLinkedProjectIds ||
+        staged.isNotEmpty() || recording ||
         removedIds.isNotEmpty() || pinned != ((existing?.pin ?: 0L) != 0L)
     val draftValue = draftPayload()
     SideEffect { draft.write(if (hasDraft) draftValue else null) }
@@ -480,15 +520,21 @@ fun NoteEditorSheet(
             false
         } else true
     })
-    ModalBottomSheet(
-        onDismissRequest = {
-            if (currentHasDraft) confirmExit = true else onClose()
-        },
-        sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = MaterialTheme.colorScheme.surface,
-        dragHandle = { ToySheetDragHandle() },
-    ) {
+    val findMatches = remember(body, findQuery) {
+        if (findQuery.isBlank()) emptyList()
+        else buildList {
+            var idx = 0
+            while (idx <= body.length - findQuery.length) {
+                val found = body.indexOf(findQuery, idx, ignoreCase = true)
+                if (found < 0) break
+                add(found)
+                idx = found + findQuery.length
+            }
+        }
+    }
+    val safeFindIndex = if (findMatches.isEmpty()) 0 else findIndex.coerceIn(0, findMatches.lastIndex)
+
+    val editorBodyContent: @Composable () -> Unit = {
         val sheetScroll = rememberScrollState()
         val consumeSheetScroll = remember {
             object : NestedScrollConnection {
@@ -508,15 +554,90 @@ fun NoteEditorSheet(
             }
             prevAttachmentCount = total
         }
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+        Column(
+            Modifier.fillMaxWidth()
+                .then(if (fullScreen) Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding() else Modifier)
+                .padding(horizontal = 20.dp),
+        ) {
             BackHandler {
-                if (currentHasDraft) confirmExit = true else onClose()
+                when {
+                    showFind -> showFind = false
+                    fullScreen && !currentHasDraft -> fullScreen = false
+                    currentHasDraft -> confirmExit = true
+                    else -> onClose()
+                }
             }
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = if (fullScreen) 8.dp else 0.dp)) {
                 Box(Modifier.weight(1f)) {
                     EditorHeading(if (existing == null) "新建记事" else "编辑记事")
                 }
-                SheetPeekMascot(kind = ToyKind.CORAL)
+                TextButton(onClick = { fullScreen = !fullScreen }) {
+                    Text(if (fullScreen) "收起" else "全屏", fontSize = 13.sp)
+                }
+                if (!fullScreen) SheetPeekMascot(kind = ToyKind.CORAL)
+            }
+            if (showFind) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Search, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.width(6.dp))
+                            BasicTextField(
+                                value = findQuery,
+                                onValueChange = { findQuery = it; findIndex = 0 },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f).focusRequester(findFocus),
+                                textStyle = TextStyle(fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                decorationBox = { inner ->
+                                    if (findQuery.isEmpty()) Text("查找正文…", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    inner()
+                                },
+                            )
+                            Text(
+                                if (findMatches.isEmpty()) "0" else "${safeFindIndex + 1}/${findMatches.size}",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                            )
+                            IconButton(
+                                enabled = findMatches.isNotEmpty(),
+                                onClick = {
+                                    findIndex = if (safeFindIndex == 0) findMatches.lastIndex else safeFindIndex - 1
+                                },
+                                modifier = Modifier.size(30.dp),
+                            ) { Icon(Icons.Filled.KeyboardArrowUp, "上一处", Modifier.size(18.dp)) }
+                            IconButton(
+                                enabled = findMatches.isNotEmpty(),
+                                onClick = {
+                                    findIndex = if (safeFindIndex >= findMatches.lastIndex) 0 else safeFindIndex + 1
+                                },
+                                modifier = Modifier.size(30.dp),
+                            ) { Icon(Icons.Filled.KeyboardArrowDown, "下一处", Modifier.size(18.dp)) }
+                            IconButton(onClick = { showFind = false }, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Filled.Close, "关闭查找", Modifier.size(16.dp))
+                            }
+                        }
+                        if (findMatches.isNotEmpty()) {
+                            val start = findMatches[safeFindIndex]
+                            val from = (start - 16).coerceAtLeast(0)
+                            val to = (start + findQuery.length + 24).coerceAtMost(body.length)
+                            val snippet = body.substring(from, to).replace('\n', ' ')
+                            Text(
+                                (if (from > 0) "…" else "") + snippet + (if (to < body.length) "…" else ""),
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                    }
+                }
             }
             if (restored != null) Text(
                 "已恢复上次草稿", style = MaterialTheme.typography.bodySmall,
@@ -524,7 +645,7 @@ fun NoteEditorSheet(
                 modifier = Modifier.padding(bottom = 8.dp),
             )
             Column(
-                Modifier.weight(1f, fill = false)
+                Modifier.weight(1f, fill = fullScreen)
                     .nestedScroll(consumeSheetScroll)
                     .verticalScroll(sheetScroll),
             ) {
@@ -596,8 +717,8 @@ fun NoteEditorSheet(
                             lineHeight = 22.sp,
                             color = MaterialTheme.colorScheme.onSurface,
                         ),
-                        minLines = 6,
-                        maxLines = 12,
+                        minLines = if (fullScreen) 16 else 6,
+                        maxLines = if (fullScreen) Int.MAX_VALUE else 12,
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         decorationBox = { inner ->
                             Box(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
@@ -614,9 +735,9 @@ fun NoteEditorSheet(
                     )
                 }
                 Spacer(Modifier.height(10.dp))
-                Row(
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     NoteToolPill(
@@ -628,6 +749,11 @@ fun NoteEditorSheet(
                     if (bodyFormat == Markdown.FORMAT) {
                         MarkdownReadingPill(reading = reading) { reading = !reading }
                     }
+                    NoteToolPill(
+                        label = "查找",
+                        active = showFind,
+                        icon = Icons.Filled.Search,
+                    ) { showFind = !showFind }
                 }
                 if (toolsExpanded) {
                     if (bodyFormat == Markdown.FORMAT) MarkdownQuickBar(
@@ -702,18 +828,52 @@ fun NoteEditorSheet(
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                     ) {
                         Text("清单", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.weight(1f))
-                        Icon(
-                            listIcon(selectedList?.icon ?: 0L), null, Modifier.size(16.dp),
-                            tint = selectedList?.let { Pal.paint(Color(it.color.toInt()), dark) } ?: MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            listName, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
+                        Row(
+                            modifier = Modifier.weight(1f).padding(start = 12.dp),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                listIcon(selectedList?.icon ?: 0L), null, Modifier.size(16.dp),
+                                tint = selectedList?.let { Pal.paint(Color(it.color.toInt()), dark) } ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                listName, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         Spacer(Modifier.width(4.dp))
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "选择清单", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                if (aliveProjects.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = Pal.softCardBorder(MaterialTheme.colorScheme),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                                .clickable { showProjectPick = true }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                        ) {
+                            Text("关联项目", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            val linkedNames = aliveProjects.filter { it._id in linkedProjectIds }.joinToString("、") { it.title }
+                            Text(
+                                linkedNames.ifBlank { "未关联" },
+                                fontSize = 14.sp,
+                                color = if (linkedNames.isBlank()) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                                modifier = Modifier.weight(1f).padding(start = 12.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "关联项目", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -787,6 +947,60 @@ fun NoteEditorSheet(
             }
             Spacer(Modifier.height(12.dp))
         }
+    }
+
+    if (fullScreen) {
+        Dialog(
+            onDismissRequest = { if (currentHasDraft) confirmExit = true else onClose() },
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        ) {
+            DialogSystemBars(darkBackground = dark)
+            Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                editorBodyContent()
+            }
+        }
+    } else {
+        ModalBottomSheet(
+            onDismissRequest = {
+                if (currentHasDraft) confirmExit = true else onClose()
+            },
+            sheetState = sheetState,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            containerColor = MaterialTheme.colorScheme.surface,
+            dragHandle = { ToySheetDragHandle() },
+        ) {
+            editorBodyContent()
+        }
+    }
+
+    if (showProjectPick) {
+        AlertDialog(
+            onDismissRequest = { showProjectPick = false },
+            title = { Text("关联项目") },
+            text = {
+                Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                    aliveProjects.forEach { p ->
+                        val checked = p._id in linkedProjectIds
+                        val pc = Pal.paint(Color(p.color.toInt()), dark)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    linkedProjectIds = if (checked) linkedProjectIds - p._id else linkedProjectIds + p._id
+                                }
+                                .padding(vertical = 4.dp),
+                        ) {
+                            Checkbox(checked = checked, onCheckedChange = null)
+                            Spacer(Modifier.width(6.dp))
+                            Box(Modifier.size(10.dp).background(pc, CircleShape))
+                            Spacer(Modifier.width(8.dp))
+                            Text(p.title, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            },
+            confirmButton = { ToyDialogConfirm { showProjectPick = false } },
+        )
     }
 
     saveError?.let { message ->

@@ -31,12 +31,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -118,6 +122,7 @@ fun NotesScreen(
     drawerState: DrawerState,
     onBump: () -> Unit,
     onOpenGlobalSearch: () -> Unit,
+    onOpenProject: (Long) -> Unit = {},
     onEdit: (Long) -> Unit,
 ) {
     val app = LocalContext.current.app
@@ -130,11 +135,15 @@ fun NotesScreen(
         onEdit(id)
     }
     var sortMode by remember { mutableStateOf(app.prefs.getString("note_sort", NoteUtils.SORT_UPDATED) ?: NoteUtils.SORT_UPDATED) }
+    var gridMode by remember { mutableStateOf(app.prefs.getBoolean("note_grid_mode", false)) }
     var showSortMenu by remember { mutableStateOf(false) }
+    val snapshot = remember(dataVersion) { AndroidDataCache.getOrLoad(app.db, dataVersion) }
+    val linkedProjectsByNote = snapshot.linkedProjectsByNote
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.4f
     // 记事 tab 只呈现已归清单的记事，按置顶优先 + 所选排序规则排列
-    val notes = remember(dataVersion, listId, sortMode) {
-        val raw = app.db.yiqi.notesQueries.selectAllNotes().executeAsList()
-            .filter { it.deleted == 0L && it.list_id != null && (listId == null || it.list_id == listId) }
+    val notes = remember(snapshot, listId, sortMode) {
+        val raw = snapshot.aliveNotes
+            .filter { it.list_id != null && (listId == null || it.list_id == listId) }
         NoteUtils.sortNotes(raw, sortMode)
     }
     val atts = remember(dataVersion) {
@@ -219,6 +228,15 @@ fun NotesScreen(
                             }
                         }
                     }
+                    IconButton(onClick = {
+                        gridMode = !gridMode
+                        app.prefs.edit().putBoolean("note_grid_mode", gridMode).apply()
+                    }) {
+                        Icon(
+                            if (gridMode) Icons.AutoMirrored.Filled.List else IcGrid,
+                            if (gridMode) "单列视图" else "双列视图",
+                        )
+                    }
                     IconButton(onClick = onOpenGlobalSearch) {
                         Icon(Icons.Filled.Search, "全局搜索")
                     }
@@ -234,6 +252,44 @@ fun NotesScreen(
                         Text("支持图文、录音和视频附件", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(4.dp))
                         Text("点右下角 + 新建第一篇记事", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            } else if (gridMode) {
+                LazyVerticalStaggeredGrid(
+                    columns = StaggeredGridCells.Fixed(2),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 84.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalItemSpacing = 8.dp,
+                ) {
+                    items(notes.size, key = { "note-g-${notes[it]._id}" }) { i ->
+                        val n = notes[i]
+                        val attachments = atts[n._id].orEmpty()
+                        val images = remember(attachments) {
+                            orderedMediaAttachments(attachments, "image/").map { File(app.mediaDir, it.path) }
+                        }
+                        val recordings = remember(attachments) { orderedMediaAttachments(attachments, "audio/") }
+                        val videos = remember(attachments) { orderedMediaAttachments(attachments, "video/") }
+                        NoteCard(
+                            n,
+                            meta = mediaCounts(attachments),
+                            images = images,
+                            recordings = recordings,
+                            playback = playback,
+                            videos = videos,
+                            linkedProjects = linkedProjectsByNote[n._id].orEmpty(),
+                            dark = dark,
+                            compact = true,
+                            onOpenProject = onOpenProject,
+                            onOpenVideo = {
+                                playback.stop()
+                                videoPreview = n._id to it
+                            },
+                            onOpenImage = { imagePreview = n._id to it },
+                            onOpen = { openNote(n._id) },
+                            onDelete = { deleteFor = n },
+                            onLongMenu = { menuFor = n },
+                        )
                     }
                 }
             } else {
@@ -253,6 +309,10 @@ fun NotesScreen(
                         recordings = recordings,
                         playback = playback,
                         videos = videos,
+                        linkedProjects = linkedProjectsByNote[n._id].orEmpty(),
+                        dark = dark,
+                        compact = false,
+                        onOpenProject = onOpenProject,
                         onOpenVideo = {
                             playback.stop()
                             videoPreview = n._id to it
@@ -390,6 +450,7 @@ private fun DeleteNoteDialog(n: Notes, onBump: () -> Unit, onDismiss: () -> Unit
 }
 
 /** 记事卡片：标题/正文摘要 + 附件元信息；卡片左滑露出删除区（滑到底弹确认框），点卡片进编辑，长按快捷删除。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun NoteCard(
     n: Notes,
@@ -398,6 +459,10 @@ private fun NoteCard(
     recordings: List<Attachments>,
     playback: AudioPlayback,
     videos: List<Attachments>,
+    linkedProjects: List<io.github.wufei.yiqi.db.Projects> = emptyList(),
+    dark: Boolean = false,
+    compact: Boolean = false,
+    onOpenProject: (Long) -> Unit = {},
     onOpenVideo: (File) -> Unit,
     onOpenImage: (Int) -> Unit,
     onOpen: () -> Unit,
@@ -415,7 +480,8 @@ private fun NoteCard(
     SwipeToDismissBox(
         state = dismissState,
         enableDismissFromStartToEnd = false,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp),
+        enableDismissFromEndToStart = !compact,
+        modifier = if (compact) Modifier else Modifier.padding(horizontal = 16.dp, vertical = 5.dp),
         backgroundContent = {
             if (LocalDissolveController.current?.isHidden("note-${n._id}") != true) {
                 Box(
@@ -493,6 +559,29 @@ private fun NoteCard(
                                     .clickable(onClick = onOpen)
                                     .padding(horizontal = 6.dp, vertical = 4.dp),
                             )
+                        }
+                    }
+                }
+                if (linkedProjects.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(top = 6.dp),
+                    ) {
+                        linkedProjects.forEach { p ->
+                            val pc = Pal.paint(Color(p.color.toInt()), dark)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(pc.copy(alpha = if (dark) 0.24f else 0.14f))
+                                    .clickable { onOpenProject(p._id) }
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Box(Modifier.size(6.dp).background(pc, CircleShape))
+                                Spacer(Modifier.width(4.dp))
+                                Text(p.title, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = pc, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                 }

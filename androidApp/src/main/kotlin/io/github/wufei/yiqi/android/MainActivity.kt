@@ -8,6 +8,10 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
+import android.widget.Toast
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -126,8 +130,10 @@ private data class HabitEditorRequest(
 /** 四个标签页共用抽屉。清单区可滚动，新建清单和设置固定在底部。 */
 class MainActivity : ComponentActivity() {
     private var quickAddSignal by mutableIntStateOf(0)
+    private var newTaskSignal by mutableIntStateOf(0)
     private var openTasksSignal by mutableIntStateOf(0)
     private var openHabitsSignal by mutableIntStateOf(0)
+    private var sharedImportedSignal by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -141,36 +147,82 @@ class MainActivity : ComponentActivity() {
             }
         }
         super.onCreate(savedInstanceState)
-        if (intent.getBooleanExtra(EXTRA_QUICK_ADD, false)) {
-            quickAddSignal = 1
-            intent.removeExtra(EXTRA_QUICK_ADD)
-        }
-        if (intent.getBooleanExtra(EXTRA_OPEN_TASKS, false)) openTasksSignal = 1
-        if (intent.getBooleanExtra(EXTRA_OPEN_HABITS, false)) openHabitsSignal = 1
-        setContent { Root(quickAddSignal, openTasksSignal, openHabitsSignal) }
+        consumeIntent(intent, isCreate = true)
+        setContent { Root(quickAddSignal, newTaskSignal, openTasksSignal, openHabitsSignal, sharedImportedSignal) }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        consumeIntent(intent, isCreate = false)
+    }
+
+    private fun consumeIntent(intent: Intent?, isCreate: Boolean) {
+        if (intent == null) return
+        val shared = ShareIntake.extractPayload(intent)
+        if (shared != null) {
+            ShareIntake.clearIntent(intent)
+            val app = applicationContext.app
+            lifecycleScope.launch {
+                val created = withContext(Dispatchers.IO) {
+                    runCatching { ShareIntake.commitSharedIdea(applicationContext, app, shared) }.getOrNull()
+                }
+                if (created != null) {
+                    AndroidDataCache.invalidate(app.db)
+                    sharedImportedSignal++
+                    Toast.makeText(this@MainActivity, "已存入想法", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
         if (intent.getBooleanExtra(EXTRA_QUICK_ADD, false)) {
-            quickAddSignal++
+            if (isCreate) quickAddSignal = 1 else quickAddSignal++
             intent.removeExtra(EXTRA_QUICK_ADD)
         }
-        if (intent.getBooleanExtra(EXTRA_OPEN_TASKS, false)) openTasksSignal++
-        if (intent.getBooleanExtra(EXTRA_OPEN_HABITS, false)) openHabitsSignal++
+        if (intent.getBooleanExtra(EXTRA_NEW_TASK, false)) {
+            if (isCreate) newTaskSignal = 1 else newTaskSignal++
+            intent.removeExtra(EXTRA_NEW_TASK)
+        }
+        if (intent.getBooleanExtra(EXTRA_OPEN_TASKS, false)) {
+            if (isCreate) openTasksSignal = 1 else openTasksSignal++
+        }
+        if (intent.getBooleanExtra(EXTRA_OPEN_HABITS, false)) {
+            if (isCreate) openHabitsSignal = 1 else openHabitsSignal++
+        }
     }
 
     companion object {
         const val EXTRA_QUICK_ADD = "io.github.wufei.yiqi.QUICK_ADD"
+        const val EXTRA_NEW_TASK = "io.github.wufei.yiqi.NEW_TASK"
         const val EXTRA_OPEN_TASKS = "io.github.wufei.yiqi.OPEN_TASKS"
         const val EXTRA_OPEN_HABITS = "io.github.wufei.yiqi.OPEN_HABITS"
     }
 }
 
 @Composable
-fun Root(quickAddSignal: Int = 0, openTasksSignal: Int = 0, openHabitsSignal: Int = 0) {
+fun Root(
+    quickAddSignal: Int = 0,
+    newTaskSignal: Int = 0,
+    openTasksSignal: Int = 0,
+    openHabitsSignal: Int = 0,
+    sharedImportedSignal: Int = 0,
+) {
     val app = LocalContext.current.app
     var dataVersion by remember { mutableIntStateOf(0) }
+    val bump: () -> Unit = {
+        AndroidDataCache.invalidate(app.db)
+        dataVersion++
+    }
+    LaunchedEffect(app.syncVersion.intValue) {
+        if (app.syncVersion.intValue > 0) {
+            AndroidDataCache.invalidate(app.db)
+            dataVersion++
+        }
+    }
+    LaunchedEffect(sharedImportedSignal) {
+        if (sharedImportedSignal > 0) {
+            AndroidDataCache.invalidate(app.db)
+            dataVersion++
+        }
+    }
     // 主题/强调色/动效经全局状态即时生效；此处从 prefs 同步一次以覆盖冷启动与外部变更
     Pal.themeMode = app.prefs.getInt("theme_mode", 0)
     Pal.dynamicMotion = app.prefs.getBoolean("dynamic_motion", true)
@@ -196,7 +248,7 @@ fun Root(quickAddSignal: Int = 0, openTasksSignal: Int = 0, openHabitsSignal: In
         }
     }
     MaterialTheme(colorScheme = Pal.colorScheme(dark)) {
-        MainScaffold(dark, dataVersion, quickAddSignal, openTasksSignal, openHabitsSignal) { dataVersion++ }
+        MainScaffold(dark, dataVersion, quickAddSignal, newTaskSignal, openTasksSignal, openHabitsSignal, sharedImportedSignal, bump)
     }
     // 回到前台即触发节流增量同步（30 秒冷却 + 并发互斥，避免与冷启动轮询重复）
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -260,8 +312,10 @@ fun MainScaffold(
     dark: Boolean,
     dataVersion: Int,
     quickAddSignal: Int,
+    newTaskSignal: Int = 0,
     openTasksSignal: Int = 0,
     openHabitsSignal: Int = 0,
+    sharedImportedSignal: Int = 0,
     bump: () -> Unit,
 ) {
     val app = LocalContext.current.app
@@ -269,16 +323,28 @@ fun MainScaffold(
         mutableIntStateOf(
             when {
                 openHabitsSignal > 0 -> 2
-                openTasksSignal > 0 -> 1
+                openTasksSignal > 0 || newTaskSignal > 0 -> 1
                 else -> 0
             },
         )
     } // 0 想法 1 待办 2 习惯 3 记事
     var focusSignal by remember { mutableIntStateOf(0) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    var expandSyncInSettings by remember { mutableStateOf(false) }
+    var showTrash by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(quickAddSignal) {
         if (quickAddSignal > 0) {
             tab = 0
+            showSettings = false
+            showTrash = false
             focusSignal = quickAddSignal
+        }
+    }
+    LaunchedEffect(sharedImportedSignal) {
+        if (sharedImportedSignal > 0) {
+            tab = 0
+            showSettings = false
+            showTrash = false
         }
     }
     var listKey by rememberSaveable { mutableStateOf("today") }
@@ -287,14 +353,23 @@ fun MainScaffold(
     var editorPrefillDue by rememberSaveable { mutableStateOf<Long?>(null) }
     var editorPrefillPriority by rememberSaveable { mutableStateOf<Long?>(null) }
     var editorPrefillProjectId by rememberSaveable { mutableStateOf<Long?>(null) }
+    LaunchedEffect(newTaskSignal) {
+        if (newTaskSignal > 0) {
+            tab = 1
+            showSettings = false
+            showTrash = false
+            editorTaskId = -1L
+            editorPrefillDue = null
+            editorPrefillPriority = null
+            editorPrefillProjectId = null
+        }
+    }
     var noteId by rememberSaveable { mutableStateOf<Long?>(null) } // -1 = 新建
     var notePrefillListId by rememberSaveable { mutableStateOf<Long?>(null) }
     var openIdeaId by remember { mutableStateOf<Long?>(null) }
     var habitEditor by remember { mutableStateOf<HabitEditorRequest?>(null) }
     var habitDetailId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showGlobalSearch by remember { mutableStateOf(false) }
-    var showSettings by rememberSaveable { mutableStateOf(false) }
-    var showTrash by rememberSaveable { mutableStateOf(false) }
     var showNewList by remember { mutableStateOf(false) }
     var tasksCollapsed by remember { mutableStateOf(app.prefs.getBoolean("drawer_sec_tasks_collapsed", false)) }
     var habitsCollapsed by remember { mutableStateOf(app.prefs.getBoolean("drawer_sec_habits_collapsed", false)) }
@@ -352,23 +427,17 @@ fun MainScaffold(
         }
     }
 
-    val lists = remember(dataVersion) {
-        app.db.yiqi.listsQueries.selectAllLists().executeAsList().filter { it.deleted == 0L }
-    }
+    val snapshot = remember(dataVersion) { AndroidDataCache.getOrLoad(app.db, dataVersion) }
+    val lists = snapshot.aliveLists
     val noteSorted = lists.filter { it.default_kind == 2L && it.uuid != UNFILED_LIST_UUID }
         .sortedWith(compareByDescending<io.github.wufei.yiqi.db.Lists> { it.pin }.thenBy { it.sort })
     val unfiledId = remember(dataVersion) { app.unfiledListId() }
-    val ideaCount = remember(dataVersion) {
-        IdeaActions.countIdeas(app.db)
-    }
-    val habitPendingCount = remember(dataVersion) {
+    val ideaCount = snapshot.ideaCount
+    val habitPendingCount = remember(snapshot) {
         val now = System.currentTimeMillis()
         val today = HabitMath.todayDate(now, Ui.zone)
-        val logsByHabit = app.db.yiqi.habit_logsQueries.selectAllLogs().executeAsList()
-            .filter { it.deleted == 0L }
-            .groupBy { it.habit }
-        app.db.yiqi.habitsQueries.selectActiveHabits().executeAsList().count { h ->
-            HabitMath.statusOnDate(h, logsByHabit[h._id].orEmpty(), today).bucket == HabitMath.TodayBucket.DUE_PENDING
+        snapshot.activeHabits.count { h ->
+            HabitMath.statusOnDate(h, snapshot.habitLogsByHabit[h._id].orEmpty(), today).bucket == HabitMath.TodayBucket.DUE_PENDING
         }
     }
     var menuList by remember { mutableStateOf<io.github.wufei.yiqi.db.Lists?>(null) }
@@ -436,23 +505,17 @@ fun MainScaffold(
                             }
                         }
                     }
-                    val smartCounts = remember(dataVersion) {
-                        TaskGrouper.counts(
-                            app.db.yiqi.tasksQueries.selectAllTasks().executeAsList().filter { it.deleted == 0L },
-                            Ui.zone, System.currentTimeMillis(),
-                        )
+                    val smartCounts = remember(snapshot) {
+                        TaskGrouper.counts(snapshot.aliveTasks, Ui.zone, System.currentTimeMillis())
                     }
                     // 项目入口徽标 + 活跃项目快捷列表（彩色圆点 + 未完成主任务数）
-                    val projectCount = remember(dataVersion) {
-                        app.db.yiqi.projectsQueries.countActiveProjects().executeAsOne().toInt()
-                    }
-                    val quickProjects = remember(dataVersion) {
-                        val aliveProjectTasks = app.db.yiqi.tasksQueries.selectAllTasks().executeAsList()
-                            .filter { it.deleted == 0L && it.project_id != null }
-                        val undoneByProject = aliveProjectTasks.groupBy { it.project_id!! }
+                    val projectCount = snapshot.activeProjects.size
+                    val quickProjects = remember(snapshot) {
+                        val undoneByProject = snapshot.aliveTasks
+                            .filter { it.project_id != null }
+                            .groupBy { it.project_id!! }
                             .mapValues { (_, list) -> list.count { it.done == 0L } }
-                        ProjectMath.sortProjects(app.db.yiqi.projectsQueries.selectActiveProjects().executeAsList())
-                            .map { it to (undoneByProject[it._id] ?: 0) }
+                        snapshot.activeProjects.map { it to (undoneByProject[it._id] ?: 0) }
                     }
                     val drawerAnimDuration = if (Pal.dynamicMotion) 180 else 0
                     DrawerSectionLabel(
@@ -657,6 +720,21 @@ fun MainScaffold(
                         }
                     }
                 }
+                DrawerSyncStatusRow(
+                    dataVersion = dataVersion,
+                    dark = dark,
+                    onOpenSyncSettings = {
+                        expandSyncInSettings = true
+                        showSettings = true
+                        showTrash = false
+                        scope.launch { drawerState.close() }
+                    },
+                    onQuickSync = {
+                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            app.runAutoSyncIfDue(minIntervalMs = 0L, ignoreAutoToggle = true)
+                        }
+                    },
+                )
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -678,7 +756,7 @@ fun MainScaffold(
                     Box(
                         Modifier.size(48.dp).clip(CircleShape)
                             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f))
-                            .clickable { showSettings = true; scope.launch { drawerState.close() } },
+                            .clickable { expandSyncInSettings = false; showSettings = true; scope.launch { drawerState.close() } },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(Icons.Filled.Settings, "设置", modifier = Modifier.size(25.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -714,7 +792,14 @@ fun MainScaffold(
                 ) { key ->
                     screenStateHolder.SaveableStateProvider(key) {
                     when (key) {
-                        "settings" -> SettingsScreen(dark, dataVersion, onBump = bump, onOpenTrash = { showSettings = false; showTrash = true }, onClose = { showSettings = false })
+                        "settings" -> SettingsScreen(
+                            dark = dark,
+                            dataVersion = dataVersion,
+                            expandSyncInitially = expandSyncInSettings,
+                            onBump = bump,
+                            onOpenTrash = { showSettings = false; showTrash = true },
+                            onClose = { expandSyncInSettings = false; showSettings = false },
+                        )
                         "trash" -> TrashScreen(dataVersion, onBump = bump, onClose = { showTrash = false; showSettings = true })
                         "tab:0" -> IdeasScreen(
                             dark = dark,
@@ -743,6 +828,10 @@ fun MainScaffold(
                             onBump = bump,
                             onOpenList = { open(it) },
                             onOpenGlobalSearch = { showGlobalSearch = true },
+                            onOpenNote = { id ->
+                                notePrefillListId = noteListId
+                                noteId = id
+                            },
                             onEdit = { id, prefill, prio, projectId ->
                                 editorTaskId = id
                                 editorPrefillDue = prefill
@@ -769,6 +858,7 @@ fun MainScaffold(
                                 drawerState = drawerState,
                                 onBump = bump,
                                 onOpenGlobalSearch = { showGlobalSearch = true },
+                                onOpenProject = { pid -> open("project:$pid") },
                                 onEdit = { id ->
                                     notePrefillListId = noteListId
                                     noteId = id
@@ -1040,6 +1130,69 @@ private fun FloatingPillBottomBar(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DrawerSyncStatusRow(
+    dataVersion: Int,
+    dark: Boolean,
+    onOpenSyncSettings: () -> Unit,
+    onQuickSync: () -> Unit,
+) {
+    val app = LocalContext.current.app
+    val syncVer = app.syncVersion.intValue
+    val running = app.syncRunning.value
+    val session = remember(dataVersion, syncVer) { app.syncEngine.currentSession() }
+    val state = remember(dataVersion, syncVer) { app.syncEngine.currentState() }
+    val failed = session != null && !running && state.consecutiveFailures > 0 && state.lastError.isNotBlank()
+    val dotColor = when {
+        running -> MaterialTheme.colorScheme.primary
+        session == null -> MaterialTheme.colorScheme.outline
+        failed -> MaterialTheme.colorScheme.error
+        state.lastSyncAt > 0L -> if (dark) Color(0xFF6FCF97) else Color(0xFF10B981)
+        else -> MaterialTheme.colorScheme.primary
+    }
+    val text = when {
+        running -> "正在同步…"
+        session == null -> "本地模式 · 离线可用"
+        failed -> "同步失败 · 点按查看"
+        state.lastSyncAt > 0L -> "已同步 ${Ui.time(state.lastSyncAt)}"
+        else -> "已登录 · 点按同步"
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 4.dp)
+            .heightIn(min = 42.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                if (failed) MaterialTheme.colorScheme.errorContainer.copy(alpha = if (dark) 0.35f else 0.65f)
+                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+            )
+            .clickable(onClick = onOpenSyncSettings)
+            .padding(start = 12.dp, end = if (session != null && !running) 6.dp else 12.dp),
+    ) {
+        Box(Modifier.size(8.dp).background(dotColor, CircleShape))
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = text,
+            fontSize = 12.5.sp,
+            fontWeight = if (failed) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            modifier = Modifier.weight(1f),
+        )
+        if (session != null && !running) {
+            TextButton(
+                onClick = onQuickSync,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                modifier = Modifier.heightIn(min = 32.dp),
+            ) {
+                Text("同步", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }

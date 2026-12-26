@@ -121,9 +121,64 @@ private data class SubDraft(
     val done: Boolean = false,
     val existingId: Long? = null,
     val parentId: Long? = null,
+    val parentUid: String? = null,
     val priority: Long = 0L,
     val uuid: String? = null,
 )
+
+/** 纯迭代防环扁平化编辑器子任务草稿树。 */
+private fun flattenSubDrafts(drafts: List<SubDraft>): List<Pair<SubDraft, Int>> {
+    if (drafts.isEmpty()) return emptyList()
+    val byUid = drafts.associateBy { it.uid }
+    val idToUid = drafts.mapNotNull { d -> d.existingId?.let { it to d.uid } }.toMap()
+    val children = HashMap<String?, MutableList<SubDraft>>()
+    for (d in drafts) {
+        val rawParent = d.parentUid?.takeIf { it != d.uid && it in byUid }
+            ?: d.parentId?.let { idToUid[it] }?.takeIf { it != d.uid && it in byUid }
+        children.getOrPut(rawParent) { ArrayList() }.add(d)
+    }
+    val out = ArrayList<Pair<SubDraft, Int>>(drafts.size)
+    val visited = HashSet<String>(drafts.size)
+    val stack = ArrayDeque<Pair<SubDraft, Int>>()
+    val roots = children[null].orEmpty()
+    for (i in roots.indices.reversed()) {
+        stack.addLast(roots[i] to 0)
+    }
+    while (stack.isNotEmpty()) {
+        val (node, depth) = stack.removeLast()
+        if (!visited.add(node.uid)) continue
+        out.add(node to depth)
+        val kids = children[node.uid].orEmpty()
+        for (i in kids.indices.reversed()) {
+            if (kids[i].uid !in visited) stack.addLast(kids[i] to (depth + 1))
+        }
+    }
+    for (d in drafts) {
+        if (visited.add(d.uid)) out.add(d to 0)
+    }
+    return out
+}
+
+/** 收集某草稿及其全部后代 uid（迭代式防环）。 */
+private fun collectSubDraftSubtreeUids(drafts: List<SubDraft>, rootUid: String): Set<String> {
+    val idToUid = drafts.mapNotNull { d -> d.existingId?.let { it to d.uid } }.toMap()
+    val children = HashMap<String?, MutableList<SubDraft>>()
+    for (d in drafts) {
+        val pUid = d.parentUid ?: d.parentId?.let { idToUid[it] }
+        children.getOrPut(pUid) { ArrayList() }.add(d)
+    }
+    val doomed = HashSet<String>()
+    val q = ArrayDeque<String>()
+    q.addLast(rootUid)
+    doomed.add(rootUid)
+    while (q.isNotEmpty()) {
+        val cur = q.removeFirst()
+        for (c in children[cur].orEmpty()) {
+            if (doomed.add(c.uid)) q.addLast(c.uid)
+        }
+    }
+    return doomed
+}
 
 /** 默认今天排期时间戳（今天下一个整点，至少 09:00、至多 23:00）。 */
 internal fun defaultTodayDueMillis(nowMillis: Long = System.currentTimeMillis()): Long {
@@ -163,18 +218,22 @@ fun EditorSheet(
     }
     val originalSubs = remember(taskId) {
         existing?.let {
-            app.db.yiqi.subsQueries.selectForTask(it._id).executeAsList()
-                .map { sub ->
-                    SubDraft(
-                        uid = sub.uuid?.takeIf { u -> u.isNotBlank() } ?: "sub-${sub._id}",
-                        title = sub.title,
-                        done = sub.done != 0L,
-                        existingId = sub._id,
-                        parentId = sub.parent_id,
-                        priority = sub.priority,
-                        uuid = sub.uuid,
-                    )
-                }
+            val rows = app.db.yiqi.subsQueries.selectForTask(it._id).executeAsList()
+            val idToUid = rows.associate { sub ->
+                sub._id to (sub.uuid?.takeIf { u -> u.isNotBlank() } ?: "sub-${sub._id}")
+            }
+            rows.map { sub ->
+                SubDraft(
+                    uid = idToUid[sub._id]!!,
+                    title = sub.title,
+                    done = sub.done != 0L,
+                    existingId = sub._id,
+                    parentId = sub.parent_id,
+                    parentUid = sub.parent_id?.let { pid -> idToUid[pid] },
+                    priority = sub.priority,
+                    uuid = sub.uuid,
+                )
+            }
         } ?: emptyList()
     }
     val liveSubsBaseline = remember(taskId) {
@@ -226,20 +285,25 @@ fun EditorSheet(
     }
     var subs by remember(taskId) {
         mutableStateOf(
-            recovered?.edits?.map { step ->
-                SubDraft(
-                    uid = step.key,
-                    title = step.title,
-                    done = step.done,
-                    existingId = step.existingId,
-                    parentId = step.parentId,
-                    priority = step.priority,
-                    uuid = step.existingId?.let { liveSubsBaseline?.rows?.get(it)?.uuid },
-                )
+            recovered?.edits?.let { edits ->
+                val idToUid = edits.mapNotNull { e -> e.existingId?.let { it to e.key } }.toMap()
+                edits.map { step ->
+                    SubDraft(
+                        uid = step.key,
+                        title = step.title,
+                        done = step.done,
+                        existingId = step.existingId,
+                        parentId = step.parentId,
+                        parentUid = step.parentKey ?: step.parentId?.let { idToUid[it] },
+                        priority = step.priority,
+                        uuid = step.existingId?.let { liveSubsBaseline?.rows?.get(it)?.uuid },
+                    )
+                }
             } ?: originalSubs,
         )
     }
     var newSubTitle by remember(taskId) { mutableStateOf(restored?.optString("newSubTitle").orEmpty()) }
+    var newSubParentUid by remember(taskId) { mutableStateOf<String?>(null) }
     // 恢复草稿时优先使用草稿保存的编辑起点；老草稿没有 base 时退回打开时快照
     val baseTitle = restored?.optString("baseTitle", initialTaskSnapshot?.title.orEmpty())
         ?: initialTaskSnapshot?.title.orEmpty()
@@ -253,20 +317,33 @@ fun EditorSheet(
         List(values.length()) { values.getInt(it) }
     } ?: originalReminders
     val baseDone = if (restored != null) restored.optBoolean("baseDone", false) else (initialTaskSnapshot?.done ?: 0L) != 0L
-    val baseExecStatus = restored?.optLong("baseExecStatus") ?: initialTaskSnapshot?.exec_status
+    val baseExecStatus = restored?.takeIf { it.has("baseExecStatus") && !it.isNull("baseExecStatus") }?.optLong("baseExecStatus")
+        ?: ProjectMath.TaskExecStatus.normalize(initialTaskSnapshot?.exec_status ?: 0L, initialTaskSnapshot?.done ?: 0L)
     val baseFollowUpDate = draftLong("baseFollowUpDate", initialTaskSnapshot?.follow_up_date)
+    var execStatus by remember(taskId) {
+        mutableStateOf(
+            restored?.takeIf { it.has("execStatus") && !it.isNull("execStatus") }?.optLong("execStatus")
+                ?: baseExecStatus,
+        )
+    }
+    var followUpDate by remember(taskId) {
+        mutableStateOf(draftLong("followUpDate", baseFollowUpDate))
+    }
     // 用户显式触碰标记：重新选回原值/「无项目」也算主动意图
     var projectTouchedFlag by remember(taskId) { mutableStateOf(false) }
     var dueTouchedFlag by remember(taskId) { mutableStateOf(false) }
     var endTouchedFlag by remember(taskId) { mutableStateOf(false) }
     var priorityTouchedFlag by remember(taskId) { mutableStateOf(false) }
     var remindersTouchedFlag by remember(taskId) { mutableStateOf(false) }
+    var execTouchedFlag by remember(taskId) { mutableStateOf(false) }
+    var followUpTouchedFlag by remember(taskId) { mutableStateOf(false) }
     val hasDraft = title != baseTitle || note != baseNote ||
         due != baseDue || end != baseEnd || priority != basePriority ||
         projectId != baseProjectId ||
+        execStatus != baseExecStatus || followUpDate != baseFollowUpDate ||
         reminders != baseReminders || newSubTitle.isNotEmpty() ||
-        subs.map { listOf(it.uid, it.existingId, it.parentId, it.title, it.done, it.priority, it.uuid) } !=
-        originalSubs.map { listOf(it.uid, it.existingId, it.parentId, it.title, it.done, it.priority, it.uuid) }
+        subs.map { listOf(it.uid, it.existingId, it.parentId, it.parentUid, it.title, it.done, it.priority, it.uuid) } !=
+        originalSubs.map { listOf(it.uid, it.existingId, it.parentId, it.parentUid, it.title, it.done, it.priority, it.uuid) }
     fun subsBaseJson(): JSONArray = JSONArray().apply {
         subsBaseline?.rows?.values?.sortedWith(compareBy({ it.sort }, { it.id }))?.forEach { row ->
             put(
@@ -285,6 +362,8 @@ fun EditorSheet(
         .put("due", due ?: JSONObject.NULL).put("end", end ?: JSONObject.NULL)
         .put("priority", priority).put("reminders", JSONArray(reminders))
         .put("projectId", projectId ?: JSONObject.NULL)
+        .put("execStatus", execStatus)
+        .put("followUpDate", followUpDate ?: JSONObject.NULL)
         .put("newSubTitle", newSubTitle)
         .put("baseTitle", baseTitle).put("baseNote", baseNote)
         .put("baseDue", baseDue ?: JSONObject.NULL).put("baseEnd", baseEnd ?: JSONObject.NULL)
@@ -292,7 +371,7 @@ fun EditorSheet(
         .put("baseProjectId", baseProjectId ?: JSONObject.NULL)
         .put("baseReminders", JSONArray(baseReminders))
         .put("baseDone", baseDone)
-        .put("baseExecStatus", baseExecStatus ?: JSONObject.NULL)
+        .put("baseExecStatus", baseExecStatus)
         .put("baseFollowUpDate", baseFollowUpDate ?: JSONObject.NULL)
         .put("subsBase", subsBaseJson())
         .put("subs", JSONArray().apply {
@@ -304,6 +383,7 @@ fun EditorSheet(
                         .put("done", it.done)
                         .put("existingId", it.existingId ?: JSONObject.NULL)
                         .put("parentId", it.parentId ?: JSONObject.NULL)
+                        .put("parentKey", it.parentUid ?: JSONObject.NULL)
                         .put("priority", it.priority)
                         .put("uuid", it.uuid ?: JSONObject.NULL),
                 )
@@ -311,6 +391,7 @@ fun EditorSheet(
         })
     SideEffect { draft.write(if (hasDraft) payload else null) }
     var confirmExit by remember { mutableStateOf(false) }
+    var confirmReturnIdea by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
     val currentHasDraft by rememberUpdatedState(hasDraft)
     var noteExpanded by rememberSaveable(taskId) { mutableStateOf(note.isNotBlank()) }
@@ -321,6 +402,8 @@ fun EditorSheet(
     var showEndPick by remember { mutableStateOf(false) }
     var showPriority by remember { mutableStateOf(false) }
     var showReminders by remember { mutableStateOf(false) }
+    var showExecStatus by remember { mutableStateOf(false) }
+    var showFollowUp by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     // 新建时标题里带日期/优先级但没点「应用」：保存前先确认，避免解析结果被静默丢弃
     var confirmParse by remember { mutableStateOf(false) }
@@ -337,19 +420,24 @@ fun EditorSheet(
     fun addSubDraft() {
         val clean = newSubTitle.trim()
         if (clean.isNotEmpty()) {
-            subs = subs + SubDraft(title = clean, done = false)
+            val parent = newSubParentUid?.takeIf { p -> subs.any { it.uid == p } }
+            subs = subs + SubDraft(title = clean, done = false, parentUid = parent)
             newSubTitle = ""
+            newSubParentUid = null
         }
     }
 
-    fun performSave() {
+    fun persistCurrentTask(): Boolean {
         val finalSubs = buildList {
             subs.forEach { s ->
                 val t = s.title.trim()
                 if (t.isNotEmpty()) add(s.copy(title = t))
             }
             val pending = newSubTitle.trim()
-            if (pending.isNotEmpty()) add(SubDraft(title = pending, done = false))
+            if (pending.isNotEmpty()) {
+                val parent = newSubParentUid?.takeIf { p -> subs.any { it.uid == p } }
+                add(SubDraft(title = pending, done = false, parentUid = parent))
+            }
         }
         // 无项目普通待办维持四域口径：必须排期；项目主任务允许待排期（due=null 不写提醒）
         val effectiveDue = when {
@@ -357,6 +445,7 @@ fun EditorSheet(
             projectId == null -> defaultTodayDueMillis()
             else -> null
         }
+        val execChanged = execTouchedFlag || execStatus != baseExecStatus
         val outcome = runCatching {
             val patch = if (existing != null) {
                 TaskEditPatch(
@@ -374,12 +463,12 @@ fun EditorSheet(
                     listTouched = false,
                     projectId = projectId,
                     projectTouched = projectTouchedFlag || projectId != baseProjectId,
-                    done = baseDone,
-                    doneTouched = false,
-                    execStatus = baseExecStatus ?: ProjectMath.TaskExecStatus.TODO,
-                    execTouched = false,
-                    followUpDate = baseFollowUpDate,
-                    followUpTouched = false,
+                    done = if (execChanged) execStatus == ProjectMath.TaskExecStatus.DONE else baseDone,
+                    doneTouched = execChanged,
+                    execStatus = execStatus,
+                    execTouched = execChanged,
+                    followUpDate = followUpDate,
+                    followUpTouched = followUpTouchedFlag || followUpDate != baseFollowUpDate,
                     reminders = reminders,
                     remindersTouched = remindersTouchedFlag || reminders != baseReminders,
                 )
@@ -398,17 +487,33 @@ fun EditorSheet(
                 subs = finalSubs,
                 patch = patch,
                 subsBaseline = if (existing != null) subsBaseline else null,
+                execStatus = execStatus,
+                followUpDate = followUpDate,
             )
             reschedule()
         }
-        outcome.onSuccess {
+        return outcome.onSuccess {
             saveError = null
+        }.onFailure {
+            saveError = "保存失败，请重试"
+        }.isSuccess
+    }
+
+    fun performSave() {
+        if (persistCurrentTask()) {
             onBump()
             draft.clear()
             onClose()
-        }.onFailure {
-            saveError = "保存失败，请重试"
         }
+    }
+
+    fun executeReturnToIdea() {
+        if (existing == null) return
+        IdeaActions.returnTaskToIdea(app.db, existing._id, System.currentTimeMillis())
+        reschedule()
+        onBump()
+        draft.clear()
+        onClose()
     }
 
     ModalBottomSheet(
@@ -478,10 +583,20 @@ fun EditorSheet(
                         },
                     )
                 }
-                val parsed = remember(title, existing) {
-                    if (existing == null && title.isNotBlank()) QuickAdd.parse(title, System.currentTimeMillis(), Ui.zone) else null
+                val projectOptions = remember(activeProjects) {
+                    activeProjects.map { QuickAdd.ProjectOption(it._id, it.title) }
                 }
-                if (parsed != null && (parsed.due > 0L || parsed.priority > 0) && parsed.title.isNotBlank()) {
+                val parsed = remember(title, existing, projectOptions) {
+                    if (existing == null && title.isNotBlank()) {
+                        QuickAdd.parseRich(title, System.currentTimeMillis(), Ui.zone, projects = projectOptions)
+                    } else null
+                }
+                val hasMatchedProject = parsed?.projectMention?.state == QuickAdd.ProjectMatchState.MATCHED
+                if (parsed != null && (parsed.due > 0L || parsed.priority > 0 || hasMatchedProject) && parsed.title.isNotBlank()) {
+                    val hintParts = buildList {
+                        if (parsed.summary.isNotBlank()) add(parsed.summary)
+                        if (hasMatchedProject) add("#${parsed.projectMention.matchedProjectTitle}")
+                    }.joinToString(" · ")
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(top = 8.dp).fillMaxWidth()
@@ -493,11 +608,15 @@ fun EditorSheet(
                                 if (parsed.end > 0L) { end = parsed.end; endTouchedFlag = true }
                                 else if (parsed.due > 0L) { end = null; endTouchedFlag = true }
                                 if (parsed.priority > 0) { priority = parsed.priority.toLong(); priorityTouchedFlag = true }
+                                if (hasMatchedProject) {
+                                    projectId = parsed.projectMention.matchedProjectId
+                                    projectTouchedFlag = true
+                                }
                             }
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                     ) {
                         Text(
-                            "识别：${parsed.summary}",
+                            "识别：$hintParts",
                             fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.weight(1f),
@@ -602,6 +721,19 @@ fun EditorSheet(
                         icon = Icons.Filled.Notifications,
                         onClick = { showReminders = true },
                     )
+                    EditorToolPill(
+                        label = "状态 · ${execStatusLabel(execStatus)}",
+                        active = execStatus != ProjectMath.TaskExecStatus.TODO,
+                        iconTint = execStatusTint(execStatus, dark).second,
+                        onClick = { showExecStatus = true },
+                    )
+                    if (execStatus == ProjectMath.TaskExecStatus.WAITING || followUpDate != null) {
+                        EditorToolPill(
+                            label = followUpDate?.let { "跟进 · ${followUpDateText(it)}" } ?: "设跟进日",
+                            active = followUpDate != null,
+                            onClick = { showFollowUp = true },
+                        )
+                    }
                 }
                 if (noteExpanded) {
                     Spacer(Modifier.height(8.dp))
@@ -650,35 +782,75 @@ fun EditorSheet(
                             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            subs.forEachIndexed { idx, sub ->
+                            val flatSubs = remember(subs) { flattenSubDrafts(subs) }
+                            flatSubs.forEach { (sub, depth) ->
+                                val idx = subs.indexOfFirst { it.uid == sub.uid }
+                                if (idx < 0) return@forEach
                                 key(sub.uid) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Checkbox(
-                                        checked = sub.done,
-                                        onCheckedChange = { checked ->
-                                            subs = subs.toMutableList().apply { this[idx] = sub.copy(done = checked) }
-                                        },
-                                    )
-                                    OutlinedTextField(
-                                        value = sub.title,
-                                        onValueChange = { v ->
-                                            subs = subs.toMutableList().apply { this[idx] = sub.copy(title = v) }
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(12.dp),
-                                        singleLine = true,
-                                        placeholder = { Text("子任务内容", fontSize = 13.sp) },
-                                    )
-                                }
-                                Row(
-                                    horizontalArrangement = Arrangement.End,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    if (subs.size > 1) {
-                                        Row {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth()
+                                            .padding(start = (depth.coerceAtMost(4) * 16).dp),
+                                    ) {
+                                        if (depth > 0) {
+                                            Box(
+                                                Modifier.width(2.dp).height(28.dp)
+                                                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), RoundedCornerShape(1.dp)),
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                        }
+                                        Checkbox(
+                                            checked = sub.done,
+                                            onCheckedChange = { checked ->
+                                                subs = subs.toMutableList().apply { this[idx] = sub.copy(done = checked) }
+                                            },
+                                        )
+                                        OutlinedTextField(
+                                            value = sub.title,
+                                            onValueChange = { v ->
+                                                subs = subs.toMutableList().apply { this[idx] = sub.copy(title = v) }
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(12.dp),
+                                            singleLine = true,
+                                            placeholder = { Text("子任务内容", fontSize = 13.sp) },
+                                        )
+                                    }
+                                    Row(
+                                        horizontalArrangement = Arrangement.End,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        if (depth > 4) {
+                                            Text(
+                                                "L${depth + 1}",
+                                                fontSize = 10.5.sp,
+                                                color = MaterialTheme.colorScheme.outline,
+                                                modifier = Modifier.padding(end = 4.dp),
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                val nextPrio = when (sub.priority) {
+                                                    0L -> 2L
+                                                    2L -> 3L
+                                                    else -> 0L
+                                                }
+                                                subs = subs.toMutableList().apply { this[idx] = sub.copy(priority = nextPrio) }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                        ) {
+                                            Text(
+                                                when (sub.priority) { 3L -> "高"; 2L -> "中"; else -> "优先级" },
+                                                fontSize = 11.5.sp,
+                                                color = if (sub.priority > 0L) Pal.priorityInk(sub.priority, dark) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = { newSubParentUid = sub.uid },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                        ) { Text("+下级", fontSize = 11.5.sp) }
+                                        if (subs.size > 1) {
                                             IconButton(
                                                 onClick = {
                                                     if (idx > 0) {
@@ -690,7 +862,7 @@ fun EditorSheet(
                                                     }
                                                 },
                                                 enabled = idx > 0,
-                                                modifier = Modifier.size(48.dp),
+                                                modifier = Modifier.size(36.dp),
                                             ) { Icon(Icons.Filled.KeyboardArrowUp, "上移", Modifier.size(16.dp)) }
                                             IconButton(
                                                 onClick = {
@@ -703,17 +875,37 @@ fun EditorSheet(
                                                     }
                                                 },
                                                 enabled = idx < subs.lastIndex,
-                                                modifier = Modifier.size(48.dp),
+                                                modifier = Modifier.size(36.dp),
                                             ) { Icon(Icons.Filled.KeyboardArrowDown, "下移", Modifier.size(16.dp)) }
                                         }
-                                    }
-                                    IconButton(
-                                        onClick = { subs = subs.toMutableList().apply { removeAt(idx) } },
-                                        modifier = Modifier.size(48.dp),
-                                    ) {
-                                        Icon(Icons.Filled.Close, "删除子任务", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        IconButton(
+                                            onClick = {
+                                                val doomed = collectSubDraftSubtreeUids(subs, sub.uid)
+                                                subs = subs.filterNot { it.uid in doomed }
+                                                if (newSubParentUid in doomed) newSubParentUid = null
+                                            },
+                                            modifier = Modifier.size(36.dp),
+                                        ) {
+                                            Icon(Icons.Filled.Close, "删除子任务", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
                                     }
                                 }
+                            }
+                            newSubParentUid?.let { pUid ->
+                                val parentName = subs.firstOrNull { it.uid == pUid }?.title.orEmpty()
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                                ) {
+                                    Text(
+                                        "作为「${parentName.take(14)}」的下级添加",
+                                        fontSize = 11.5.sp,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(onClick = { newSubParentUid = null }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                                        Text("取消", fontSize = 11.5.sp)
+                                    }
                                 }
                             }
                             Row(
@@ -727,7 +919,7 @@ fun EditorSheet(
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(12.dp),
                                     singleLine = true,
-                                    placeholder = { Text("添加子任务…", fontSize = 13.sp) },
+                                    placeholder = { Text(if (newSubParentUid != null) "添加下级子任务…" else "添加子任务…", fontSize = 13.sp) },
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                                     keyboardActions = KeyboardActions(onDone = { addSubDraft() }),
                                 )
@@ -752,12 +944,7 @@ fun EditorSheet(
                     }
                     if (existing.done == 0L) {
                         TextButton(onClick = {
-                            val now = System.currentTimeMillis()
-                            IdeaActions.returnTaskToIdea(app.db, existing._id, now)
-                            reschedule()
-                            onBump()
-                            draft.clear()
-                            onClose()
+                            if (currentHasDraft) confirmReturnIdea = true else executeReturnToIdea()
                         }) {
                             Text("退回想法")
                         }
@@ -776,11 +963,17 @@ fun EditorSheet(
                 ToySavePill(
                     enabled = title.isNotBlank(),
                     onClick = {
-                        // 标题里仍能解析出日期/优先级 = 识别条没被应用：先问一次再落库
+                        // 标题里仍能解析出日期/优先级/#项目 = 识别条没被应用：先问一次再落库
                         val quickParsed = if (existing == null && title.isNotBlank()) {
-                            QuickAdd.parse(title, System.currentTimeMillis(), Ui.zone)
+                            QuickAdd.parseRich(
+                                title,
+                                System.currentTimeMillis(),
+                                Ui.zone,
+                                projects = activeProjects.map { QuickAdd.ProjectOption(it._id, it.title) },
+                            )
                         } else null
-                        if (quickParsed != null && (quickParsed.due > 0L || quickParsed.priority > 0) && quickParsed.title.isNotBlank()) {
+                        val parsedProjectHit = quickParsed?.projectMention?.state == QuickAdd.ProjectMatchState.MATCHED
+                        if (quickParsed != null && (quickParsed.due > 0L || quickParsed.priority > 0 || parsedProjectHit) && quickParsed.title.isNotBlank()) {
                             confirmParse = true
                         } else {
                             performSave()
@@ -797,6 +990,53 @@ fun EditorSheet(
         onDiscard = { draft.clear(); onClose() },
         onContinue = { confirmExit = false },
     )
+
+    if (confirmReturnIdea && existing != null) {
+        AlertDialog(
+            onDismissRequest = { confirmReturnIdea = false },
+            title = { Text("有未保存修改") },
+            text = { Text("退回想法前，如何处理当前修改的标题、备注或子任务？") },
+            confirmButton = {
+                Row {
+                    TextButton(onClick = {
+                        confirmReturnIdea = false
+                        executeReturnToIdea()
+                    }) { Text("放弃修改并退回") }
+                    TextButton(onClick = {
+                        confirmReturnIdea = false
+                        if (persistCurrentTask()) executeReturnToIdea()
+                    }) { Text("保存并退回", fontWeight = FontWeight.Bold) }
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirmReturnIdea = false }) { Text("继续编辑") } },
+        )
+    }
+
+    if (showExecStatus) {
+        ExecStatusPickerDialog(
+            current = execStatus,
+            dark = dark,
+            onSelect = { next ->
+                execStatus = next
+                execTouchedFlag = true
+                if (next == ProjectMath.TaskExecStatus.WAITING && followUpDate == null) {
+                    showFollowUp = true
+                }
+            },
+            onDismiss = { showExecStatus = false },
+        )
+    }
+
+    if (showFollowUp) {
+        FollowUpDatePickerDialog(
+            currentMillis = followUpDate,
+            onSelect = { next ->
+                followUpDate = next
+                followUpTouchedFlag = true
+            },
+            onDismiss = { showFollowUp = false },
+        )
+    }
 
     if (confirmDelete && existing != null) {
         AlertDialog(
@@ -819,14 +1059,26 @@ fun EditorSheet(
     }
 
     if (confirmParse) {
-        val quickParsed = if (title.isNotBlank()) QuickAdd.parse(title, System.currentTimeMillis(), Ui.zone) else null
+        val quickParsed = if (title.isNotBlank()) {
+            QuickAdd.parseRich(
+                title,
+                System.currentTimeMillis(),
+                Ui.zone,
+                projects = activeProjects.map { QuickAdd.ProjectOption(it._id, it.title) },
+            )
+        } else null
+        val matchedProj = quickParsed?.projectMention?.takeIf { it.state == QuickAdd.ProjectMatchState.MATCHED }
+        val descParts = buildList {
+            if (!quickParsed?.summary.isNullOrBlank()) add(quickParsed!!.summary)
+            if (matchedProj != null) add("#${matchedProj.matchedProjectTitle}")
+        }.joinToString(" · ")
         AlertDialog(
             onDismissRequest = { confirmParse = false },
             title = { Text("应用识别结果？") },
             text = {
                 Text(
                     quickParsed?.let {
-                        "标题里识别到「${it.summary}」。应用并保存会把标题精简为「${it.title}」并设置对应日期与优先级；按原样保存则保留整句、日期不变。"
+                        "标题里识别到「$descParts」。应用并保存会把标题精简为「${it.title}」并设置对应日期、优先级与项目；按原样保存则保留整句、日期不变。"
                     } ?: "标题里识别到日期或优先级。"
                 )
             },
@@ -840,6 +1092,7 @@ fun EditorSheet(
                             if (p.end > 0L) { end = p.end; endTouchedFlag = true }
                             else if (p.due > 0L) { end = null; endTouchedFlag = true }
                             if (p.priority > 0) { priority = p.priority.toLong(); priorityTouchedFlag = true }
+                            if (matchedProj != null) { projectId = matchedProj.matchedProjectId; projectTouchedFlag = true }
                         }
                         confirmParse = false
                         performSave()
@@ -1126,12 +1379,15 @@ private fun saveTask(
     subs: List<SubDraft>,
     patch: TaskEditPatch?,
     subsBaseline: SubtaskBaseline?,
+    execStatus: Long = ProjectMath.TaskExecStatus.TODO,
+    followUpDate: Long? = null,
 ) {
     val now = System.currentTimeMillis()
     fun saveSubs(taskId: Long, baseline: SubtaskBaseline?) {
         val edits = subs.map { sub ->
             SubtaskEdit(
                 key = sub.uid,
+                parentKey = sub.parentUid,
                 existingId = sub.existingId,
                 title = sub.title,
                 done = sub.done,
@@ -1153,6 +1409,11 @@ private fun saveTask(
             if (due != null && reminders != listOf(0)) {
                 Reminds.replace(app.db, id, reminders, now)
             }
+            if (execStatus != ProjectMath.TaskExecStatus.TODO) {
+                ProjectActions.setTaskExecStatus(app.db, id, execStatus, now, followUpDate, updateFollowUp = followUpDate != null)
+            } else if (followUpDate != null) {
+                ProjectActions.setTaskFollowUpDate(app.db, id, followUpDate, now)
+            }
         }
     } else {
         val uuid = UUID.randomUUID().toString()
@@ -1164,6 +1425,11 @@ private fun saveTask(
             val id = app.db.yiqi.tasksQueries.selectTaskIdByUuid(uuid).executeAsOne()
             saveSubs(id, null)
             if (reminders.isNotEmpty()) Reminds.replace(app.db, id, reminders, now)
+            if (execStatus != ProjectMath.TaskExecStatus.TODO) {
+                ProjectActions.setTaskExecStatus(app.db, id, execStatus, now, followUpDate, updateFollowUp = followUpDate != null)
+            } else if (followUpDate != null) {
+                ProjectActions.setTaskFollowUpDate(app.db, id, followUpDate, now)
+            }
         }
     }
 }

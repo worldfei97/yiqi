@@ -12,7 +12,10 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import io.github.wufei.yiqi.core.HabitMath
 import io.github.wufei.yiqi.core.ReminderScanner
+import io.github.wufei.yiqi.core.TaskTime
 import io.github.wufei.yiqi.db.Habits
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 提醒链路：
@@ -28,13 +31,37 @@ object Reminders {
     internal fun habitAlarmRequestCode(habitId: Long): Int = (HABIT_REQ_OFFSET + habitId).toInt()
     internal fun habitSnoozeRequestCode(habitId: Long): Int = (HABIT_SNOOZE_REQ_OFFSET + habitId).toInt()
 
+    private val rescheduleExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "yiqi-reminders").apply { isDaemon = true }
+    }
+    private val reschedulePending = AtomicBoolean(false)
+
+    /**
+     * 异步合并重排全部提醒闹钟（主线程零阻塞）。
+     * 若短时间内连续触发多次保存/同步，自动合并为最少一次实际重排。
+     */
     fun rescheduleAll(context: Context) {
+        val appCtx = context.applicationContext
+        if (!reschedulePending.compareAndSet(false, true)) return
+        rescheduleExecutor.execute {
+            try {
+                while (reschedulePending.compareAndSet(true, false)) {
+                    runCatching { rescheduleAllSync(appCtx) }
+                }
+            } finally {
+                reschedulePending.set(false)
+            }
+        }
+    }
+
+    /** 同步执行全量重排（仅在后台线程/维护任务中调用），待办调度采用单 JOIN 查询消除 N+1。 */
+    fun rescheduleAllSync(context: Context) {
         val app = context.app
         val am = context.getSystemService(AlarmManager::class.java)
-        val rows = app.db.yiqi.remindersQueries.selectAllReminders().executeAsList()
+        val allRows = app.db.yiqi.remindersQueries.selectAllReminders().executeAsList()
         val now = System.currentTimeMillis()
         // 先全量取消，避免已删提醒的旧闹钟残留
-        for (r in rows) alarmPendingIntent(context, r._id)?.let { am.cancel(it) }
+        for (r in allRows) alarmPendingIntent(context, r._id)?.let { am.cancel(it) }
         val taskShowIntent = PendingIntent.getActivity(
             context,
             0,
@@ -44,9 +71,10 @@ object Reminders {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         var scheduledCount = 0
-        for (r in rows) {
-            val task = app.db.yiqi.tasksQueries.selectTaskById(r.task).executeAsOneOrNull() ?: continue
-            val trigger = ReminderScanner.triggerOf(task, r) ?: continue
+        val activeRows = app.db.yiqi.remindersQueries.selectActiveRemindersWithTask().executeAsList()
+        for (r in activeRows) {
+            val due = r.task_due ?: continue
+            val trigger = r.snooze ?: (due - r.minutes * 60_000L)
             if (trigger <= now) continue
             val pi = alarmPendingIntent(context, r._id) ?: continue
             scheduleAlarm(am, trigger, taskShowIntent, pi)

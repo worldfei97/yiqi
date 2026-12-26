@@ -297,6 +297,19 @@ val IcFile: ImageVector = smartVector("IcFile").apply {
     )
 }.build()
 
+/** 双列网格视图图标：四枚圆角小方块。 */
+val IcGrid: ImageVector = smartVector("IcGrid").apply {
+    addPath(
+        pathData = PathBuilder().apply {
+            roundRect(3.5f, 3.5f, 10.5f, 10.5f, 2f)
+            roundRect(13.5f, 3.5f, 20.5f, 10.5f, 2f)
+            roundRect(3.5f, 13.5f, 10.5f, 20.5f, 2f)
+            roundRect(13.5f, 13.5f, 20.5f, 20.5f, 2f)
+        }.nodes,
+        fill = SolidColorBlack,
+    )
+}.build()
+
 /** 品牌标「落点」：launcher 前景白线 + 黄点，按内容裁边距重绘（72.12 视图，几何来自 design/icon.svg ×108/1024）。 */
 val IcBrandMark: ImageVector = ImageVector.Builder(
     name = "IcBrandMark", defaultWidth = 24.dp, defaultHeight = 24.dp,

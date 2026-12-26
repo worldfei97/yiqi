@@ -1,9 +1,11 @@
 package io.github.wufei.yiqi.android
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -74,8 +76,11 @@ import io.github.wufei.yiqi.core.HabitMath
 import io.github.wufei.yiqi.db.Habit_logs
 import io.github.wufei.yiqi.db.Habits
 import kotlinx.coroutines.delay
+import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.atStartOfDayIn
+import kotlinx.datetime.minus
 import kotlinx.datetime.plus
 import kotlinx.coroutines.launch
 
@@ -83,6 +88,7 @@ private data class HabitUiEntry(
     val habit: Habits,
     val status: HabitMath.TodayHabitStatus,
     val stats: HabitMath.HabitStats,
+    val weekCounts: List<Int>,
 )
 
 /**
@@ -105,6 +111,7 @@ fun HabitsScreen(
     var quotaExpanded by rememberSaveable { mutableStateOf(false) }
     var archivedExpanded by rememberSaveable { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<Habits?>(null) }
+    var menuTarget by remember { mutableStateOf<Habits?>(null) }
 
     // 跨零点 / 从后台回到前台时刷新“今天”，避免停留在昨天的打卡状态。
     var dayTick by remember { mutableIntStateOf(0) }
@@ -128,17 +135,22 @@ fun HabitsScreen(
         dayTick++
     }
 
-    val entries = remember(dataVersion, today) {
-        val habits = app.db.yiqi.habitsQueries.selectAliveHabits().executeAsList()
-        val logsByHabit = app.db.yiqi.habit_logsQueries.selectAllLogs().executeAsList()
-            .filter { it.deleted == 0L }
-            .groupBy { it.habit }
+    val snapshot = remember(dataVersion) { AndroidDataCache.getOrLoad(app.db, dataVersion) }
+    val entries = remember(snapshot, today) {
+        val habits = snapshot.aliveHabits
+        val logsByHabit = snapshot.habitLogsByHabit
+        val monday = today.minus(DatePeriod(days = today.dayOfWeek.ordinal))
         habits.map { h ->
             val hLogs = logsByHabit[h._id].orEmpty()
+            val byYmd = hLogs.associate { it.log_date.toInt() to it.count.toInt() }
+            val weekCounts = (0..6).map { d ->
+                byYmd[HabitMath.toYmd(monday.plus(DatePeriod(days = d)))] ?: 0
+            }
             HabitUiEntry(
                 habit = h,
                 status = HabitMath.statusOnDate(h, hLogs, today),
                 stats = HabitMath.computeStats(h, hLogs, today),
+                weekCounts = weekCounts,
             )
         }
     }
@@ -260,7 +272,9 @@ fun HabitsScreen(
                                     HabitCard(
                                         dark = dark,
                                         entry = entry,
+                                        todayIdx = today.dayOfWeek.ordinal,
                                         onOpenDetail = { onOpenDetail(entry.habit._id) },
+                                        onLongClick = { menuTarget = entry.habit },
                                         onCheckIn = { checkIn(entry.habit) },
                                         onDecrement = { checkIn(entry.habit, -1) },
                                         onDelete = { deleteTarget = entry.habit },
@@ -305,7 +319,9 @@ fun HabitsScreen(
                                         dark = dark,
                                         entry = entry,
                                         extraTag = "本周已达标 · 可加练",
+                                        todayIdx = today.dayOfWeek.ordinal,
                                         onOpenDetail = { onOpenDetail(entry.habit._id) },
+                                        onLongClick = { menuTarget = entry.habit },
                                         onCheckIn = { checkIn(entry.habit) },
                                         onDecrement = { checkIn(entry.habit, -1) },
                                         onDelete = { deleteTarget = entry.habit },
@@ -344,7 +360,9 @@ fun HabitsScreen(
                                 dark = dark,
                                 entry = entry,
                                 extraTag = tag,
+                                todayIdx = today.dayOfWeek.ordinal,
                                 onOpenDetail = { onOpenDetail(entry.habit._id) },
+                                onLongClick = { menuTarget = entry.habit },
                                 onCheckIn = { checkIn(entry.habit) },
                                 onDecrement = { checkIn(entry.habit, -1) },
                                 onDelete = { deleteTarget = entry.habit },
@@ -391,6 +409,34 @@ fun HabitsScreen(
         }
     }
 
+    menuTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { menuTarget = null },
+            title = { Text(target.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                            .clickable { menuTarget = null; onEditHabit(target._id) }
+                            .padding(horizontal = 8.dp, vertical = 12.dp),
+                    ) { Text("编辑习惯", fontSize = 15.sp) }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                            .clickable { menuTarget = null; toggleArchive(target) }
+                            .padding(horizontal = 8.dp, vertical = 12.dp),
+                    ) { Text(if (target.archived == 0L) "暂停归档" else "恢复打卡", fontSize = 15.sp) }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                            .clickable { menuTarget = null; deleteTarget = target }
+                            .padding(horizontal = 8.dp, vertical = 12.dp),
+                    ) { Text("删除习惯", fontSize = 15.sp, color = MaterialTheme.colorScheme.error) }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { menuTarget = null }) { Text("取消") } },
+        )
+    }
+
     deleteTarget?.let { target ->
         val dissolve = LocalDissolveController.current
         AlertDialog(
@@ -414,12 +460,15 @@ fun HabitsScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HabitCard(
     dark: Boolean,
     entry: HabitUiEntry,
     extraTag: String? = null,
+    todayIdx: Int = 0,
     onOpenDetail: () -> Unit,
+    onLongClick: () -> Unit = {},
     onCheckIn: () -> Unit,
     onDecrement: () -> Unit,
     onDelete: () -> Unit,
@@ -465,7 +514,7 @@ private fun HabitCard(
                 .toyShadow(habitCardShape, 2.dp)
                 .dissolvable("habit-${h._id}")
                 .clip(habitCardShape)
-                .clickable(onClick = onOpenDetail),
+                .combinedClickable(onClick = onOpenDetail, onLongClick = onLongClick),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -518,6 +567,29 @@ private fun HabitCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val targetCount = status.targetCount.coerceAtLeast(1)
+                        entry.weekCounts.forEachIndexed { idx, cnt ->
+                            val isTodayDot = idx == todayIdx
+                            val isDone = cnt >= targetCount
+                            val dotBg = when {
+                                isDone -> habitColor
+                                cnt > 0 -> habitColor.copy(alpha = 0.42f)
+                                idx > todayIdx -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(dotBg)
+                                    .then(
+                                        if (isTodayDot) Modifier.border(1.3.dp, habitColor, CircleShape) else Modifier,
+                                    ),
+                            )
+                        }
+                    }
                 }
                 if (status.targetCount > 1 && status.todayCount > 0) {
                     TextButton(

@@ -100,7 +100,14 @@ import kotlinx.serialization.json.put
 /** 设置：主题、提醒、回收站、备份和关于信息。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTrash: () -> Unit, onClose: () -> Unit) {
+fun SettingsScreen(
+    dark: Boolean,
+    dataVersion: Int,
+    expandSyncInitially: Boolean = false,
+    onBump: () -> Unit,
+    onOpenTrash: () -> Unit,
+    onClose: () -> Unit,
+) {
     val context = LocalContext.current
     val app = context.app
     var showTheme by remember { mutableStateOf(false) }
@@ -349,7 +356,14 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
             title = { Text("设置", fontWeight = FontWeight.SemiBold) },
             colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
         )
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        val scrollState = rememberScrollState()
+        LaunchedEffect(expandSyncInitially) {
+            if (expandSyncInitially) {
+                kotlinx.coroutines.delay(80)
+                scrollState.animateScrollTo(scrollState.maxValue)
+            }
+        }
+        Column(Modifier.fillMaxSize().verticalScroll(scrollState).padding(horizontal = 16.dp, vertical = 8.dp)) {
             val divColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
             SettingsSectionTitle("外观与动效")
             SettingsGroupCard {
@@ -702,7 +716,8 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                         app.db.yiqi.ideasQueries.selectAllIdeas().executeAsList().count { it.deleted != 0L } +
                             app.db.yiqi.tasksQueries.selectAllTasks().executeAsList().count { it.deleted != 0L } +
                             app.db.yiqi.habitsQueries.selectAllHabits().executeAsList().count { it.deleted != 0L } +
-                            app.db.yiqi.notesQueries.selectAllNotes().executeAsList().count { it.deleted != 0L }
+                            app.db.yiqi.notesQueries.selectAllNotes().executeAsList().count { it.deleted != 0L } +
+                            app.db.yiqi.projectsQueries.selectAllProjects().executeAsList().count { it.deleted != 0L }
                     }
                     Text("$trashCount 项", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.width(6.dp))
@@ -837,7 +852,7 @@ fun SettingsScreen(dark: Boolean, dataVersion: Int, onBump: () -> Unit, onOpenTr
                 }
             }
 
-            SyncSettingsSection(dataVersion, onBump)
+            SyncSettingsSection(dataVersion, onBump, initialExpanded = expandSyncInitially)
 
             SettingsSectionTitle("关于")
             SettingsGroupCard {

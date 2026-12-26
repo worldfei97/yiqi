@@ -3,8 +3,16 @@ package io.github.wufei.yiqi.android
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Checkbox
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -384,8 +392,8 @@ internal fun AutoBackupManagerDialog(
     }
 }
 
-/** 回收站：四域（想法 / 待办 / 习惯 / 记事）软删行，支持分类筛选、恢复或永久删除。 */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+/** 回收站：四域 + 项目软删行，支持独立「项目」筛选、关键词搜索、批量多选恢复与永久删除。 */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
     val app = LocalContext.current.app
@@ -395,7 +403,10 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
     val habits = remember(dataVersion) { app.db.yiqi.habitsQueries.selectAllHabits().executeAsList().filter { it.deleted != 0L } }
     val notes = remember(dataVersion) { app.db.yiqi.notesQueries.selectAllNotes().executeAsList().filter { it.deleted != 0L } }
     val projects = remember(dataVersion) { app.db.yiqi.projectsQueries.selectAllProjects().executeAsList().filter { it.deleted != 0L } }
-    var filter by remember { mutableIntStateOf(0) } // 0=全部 1=想法 2=待办 3=习惯 4=记事
+    var filter by remember { mutableIntStateOf(0) } // 0=全部 1=想法 2=待办 3=习惯 4=记事 5=项目
+    var query by remember { mutableStateOf("") }
+    var selectedKeys by remember { mutableStateOf(setOf<String>()) }
+    var confirmBatchPurge by remember { mutableStateOf(false) }
     var confirmEmpty by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
     var purgeIdea by remember { mutableStateOf<Ideas?>(null) }
@@ -404,22 +415,102 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
     var purgeNote by remember { mutableStateOf<Notes?>(null) }
     var purgeProject by remember { mutableStateOf<io.github.wufei.yiqi.db.Projects?>(null) }
 
+    val q = query.trim()
+    fun matches(text: String) = q.isEmpty() || text.contains(q, ignoreCase = true)
+    val fIdeas = remember(ideas, q) { ideas.filter { matches(it.content) } }
+    val fTasks = remember(tasks, q) { tasks.filter { matches(it.title) || matches(it.note) } }
+    val fHabits = remember(habits, q) { habits.filter { matches(it.title) || matches(it.description) } }
+    val fNotes = remember(notes, q) { notes.filter { matches(it.title) || matches(it.body) } }
+    val fProjects = remember(projects, q) { projects.filter { matches(it.title) || matches(it.description) } }
+
     val totalCount = ideas.size + tasks.size + habits.size + notes.size + projects.size
     val trashBusy = clearing || dissolve?.hasBusy() == true
-    val showIdeas = (filter == 0 || filter == 1) && ideas.isNotEmpty()
-    val showTasks = (filter == 0 || filter == 2) && tasks.isNotEmpty()
-    val showHabits = (filter == 0 || filter == 3) && habits.isNotEmpty()
-    val showNotes = (filter == 0 || filter == 4) && notes.isNotEmpty()
-    // 软删项目归入「待办」Tab（项目是待办域内的结构化视图）
-    val showProjects = (filter == 0 || filter == 2) && projects.isNotEmpty()
+    val showIdeas = (filter == 0 || filter == 1) && fIdeas.isNotEmpty()
+    val showTasks = (filter == 0 || filter == 2) && fTasks.isNotEmpty()
+    val showHabits = (filter == 0 || filter == 3) && fHabits.isNotEmpty()
+    val showNotes = (filter == 0 || filter == 4) && fNotes.isNotEmpty()
+    val showProjects = (filter == 0 || filter == 5) && fProjects.isNotEmpty()
     val visibleAny = showIdeas || showTasks || showHabits || showNotes || showProjects
+    val selecting = selectedKeys.isNotEmpty()
+    val visibleKeys = buildList {
+        if (showIdeas) fIdeas.forEach { add("i:${it._id}") }
+        if (showTasks) fTasks.forEach { add("t:${it._id}") }
+        if (showHabits) fHabits.forEach { add("h:${it._id}") }
+        if (showNotes) fNotes.forEach { add("n:${it._id}") }
+        if (showProjects) fProjects.forEach { add("p:${it._id}") }
+    }
+    fun toggleKey(k: String) {
+        selectedKeys = if (k in selectedKeys) selectedKeys - k else selectedKeys + k
+    }
+    fun batchRestore() {
+        val now = System.currentTimeMillis()
+        app.db.yiqi.transaction {
+            selectedKeys.forEach { k ->
+                val id = k.substringAfter(':').toLongOrNull() ?: return@forEach
+                when (k.first()) {
+                    'i' -> {
+                        IdeaActions.restoreIdea(app.db, id, now)
+                        app.db.yiqi.attachmentsQueries.restoreForIdea(now, id)
+                    }
+                    't' -> ProjectActions.restoreMainTask(app.db, id, now)
+                    'h' -> app.db.yiqi.habitsQueries.restoreHabit(now, id)
+                    'n' -> app.db.yiqi.notesQueries.restoreNote(now, id)
+                    'p' -> ProjectActions.restoreProject(app.db, id, true, now)
+                }
+            }
+        }
+        selectedKeys = emptySet()
+        Reminders.rescheduleAll(app)
+        onBump()
+    }
+    fun batchPurge() {
+        val now = System.currentTimeMillis()
+        val ideaIds = selectedKeys.filter { it.startsWith("i:") }.mapNotNull { it.substringAfter(':').toLongOrNull() }.toSet()
+        val noteIds = selectedKeys.filter { it.startsWith("n:") }.mapNotNull { it.substringAfter(':').toLongOrNull() }.toSet()
+        val taskIds = selectedKeys.filter { it.startsWith("t:") }.mapNotNull { it.substringAfter(':').toLongOrNull() }.toSet()
+        val habitIds = selectedKeys.filter { it.startsWith("h:") }.mapNotNull { it.substringAfter(':').toLongOrNull() }.toSet()
+        val projectIds = selectedKeys.filter { it.startsWith("p:") }.mapNotNull { it.substringAfter(':').toLongOrNull() }.toSet()
+        val candidatePaths = app.db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
+            .filter { (it.idea != null && it.idea in ideaIds) || (it.note != null && it.note in noteIds) }
+            .map { it.path }
+        app.db.yiqi.transaction {
+            ideaIds.forEach { id ->
+                app.db.yiqi.attachmentsQueries.deleteForIdea(id)
+                app.db.yiqi.ideasQueries.deleteIdeaHard(id)
+            }
+            noteIds.forEach { id ->
+                app.db.yiqi.attachmentsQueries.deleteForNote(id)
+                app.db.yiqi.notesQueries.deleteNoteHard(id)
+            }
+            taskIds.forEach { id ->
+                app.db.yiqi.remindersQueries.deleteForTask(id)
+                app.db.yiqi.subsQueries.deleteForTask(id)
+                app.db.yiqi.tagsQueries.deleteForTask(id)
+                app.db.yiqi.tasksQueries.deleteTaskHard(id)
+            }
+            habitIds.forEach { id ->
+                app.db.yiqi.habit_logsQueries.deleteForHabit(id)
+                app.db.yiqi.habitsQueries.deleteHabitHard(id)
+            }
+            projectIds.forEach { pid ->
+                app.db.yiqi.tasksQueries.unassignProjectTasks(now, pid)
+                app.db.yiqi.projectsQueries.deleteProjectHard(pid)
+            }
+        }
+        NoteUtils.deleteUnusedMediaFiles(app.db, app.mediaDir, candidatePaths)
+        selectedKeys = emptySet()
+        onBump()
+    }
 
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
             navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } },
-            title = { Text("回收站", fontWeight = FontWeight.SemiBold) },
+            title = { Text(if (selecting) "已选 ${selectedKeys.size} 项" else "回收站", fontWeight = FontWeight.SemiBold) },
             colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
             actions = {
+                if (visibleAny && !selecting) {
+                    TextButton(onClick = { selectedKeys = visibleKeys.toSet() }) { Text("选择") }
+                }
                 TextButton(
                     enabled = totalCount > 0 && !trashBusy,
                     onClick = {
@@ -434,6 +525,40 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                 }
             },
         )
+        if (totalCount > 0) {
+            androidx.compose.material3.Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
+                ) {
+                    Icon(Icons.Filled.Search, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.width(8.dp))
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        textStyle = TextStyle(fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        decorationBox = { inner ->
+                            Box(Modifier.padding(vertical = 10.dp)) {
+                                if (query.isEmpty()) Text("搜索已删除内容…", fontSize = 13.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                inner()
+                            }
+                        },
+                    )
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = "" }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Filled.Close, "清空", Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+        }
         if (app.isTrashAutoPurgeEnabled()) {
             Text(
                 "已开启 30 天自动清理：超过 30 天的回收站项目将自动永久移除",
@@ -445,15 +570,17 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
         if (totalCount > 0) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
             ) {
-                // 全圆角糖果胶囊 + 四域糖果色，与全局搜索筛选同一视觉语言
+                // 全圆角糖果胶囊 + 四域糖果色，项目独立筛选
                 val trashCandy = listOf(
                     Toy.lavender to Toy.lavenderDeep,
                     Toy.sunny to Toy.sunnyDeep,
                     Toy.sky to Toy.macaronBlueDeep,
                     Toy.mint to Toy.macaronMintDeep,
                     Toy.coral to Toy.macaronCoralDeep,
+                    Toy.sky to Toy.macaronBlueDeep,
                 )
                 listOf(
                     0 to "全部 $totalCount",
@@ -461,6 +588,7 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                     2 to "待办${if (tasks.isNotEmpty()) " ${tasks.size}" else ""}",
                     3 to "习惯${if (habits.isNotEmpty()) " ${habits.size}" else ""}",
                     4 to "记事${if (notes.isNotEmpty()) " ${notes.size}" else ""}",
+                    5 to "项目${if (projects.isNotEmpty()) " ${projects.size}" else ""}",
                 ).forEach { (idx, label) ->
                     val (fill, ink) = trashCandy[idx]
                     ToyChoicePill(
@@ -478,13 +606,22 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     YiqiMascot(mood = MascotMood.IDLE, size = 84.dp)
                     Spacer(Modifier.height(10.dp))
-                    Text(if (totalCount == 0) "回收站是空的" else "该分类下暂无已删除项目", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        when {
+                            totalCount == 0 -> "回收站是空的"
+                            q.isNotEmpty() -> "没有匹配「$q」的已删除项目"
+                            else -> "该分类下暂无已删除项目"
+                        },
+                        fontSize = 15.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         } else {
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(vertical = 8.dp)) {
                 if (showIdeas) {
-                    ideas.forEach { idea ->
+                    fIdeas.forEach { idea ->
+                        val k = "i:${idea._id}"
                         item("i-${idea._id}") {
                             val preview = idea.content.lineSequence().firstOrNull { it.isNotBlank() } ?: "（附件想法）"
                             TrashRowCard(
@@ -492,6 +629,9 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                                 domain = 1,
                                 title = preview,
                                 deletedText = "删除于 " + Ui.dateHead(idea.deleted),
+                                selecting = selecting,
+                                selected = k in selectedKeys,
+                                onToggleSelect = { toggleKey(k) },
                                 onRestore = {
                                     val now = System.currentTimeMillis()
                                     app.db.yiqi.transaction {
@@ -506,13 +646,17 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                     }
                 }
                 if (showTasks) {
-                    tasks.forEach { t ->
+                    fTasks.forEach { t ->
+                        val k = "t:${t._id}"
                         item("t-${t._id}") {
                             TrashRowCard(
                                 dissolveKey = "trash-t-${t._id}",
                                 domain = 2,
                                 title = t.title,
                                 deletedText = "删除于 " + Ui.dateHead(t.deleted),
+                                selecting = selecting,
+                                selected = k in selectedKeys,
+                                onToggleSelect = { toggleKey(k) },
                                 onRestore = {
                                     ProjectActions.restoreMainTask(app.db, t._id, System.currentTimeMillis())
                                     Reminders.rescheduleAll(app)
@@ -524,13 +668,17 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                     }
                 }
                 if (showHabits) {
-                    habits.forEach { h ->
+                    fHabits.forEach { h ->
+                        val k = "h:${h._id}"
                         item("h-${h._id}") {
                             TrashRowCard(
                                 dissolveKey = "trash-h-${h._id}",
                                 domain = 3,
                                 title = h.title,
                                 deletedText = "删除于 " + Ui.dateHead(h.deleted),
+                                selecting = selecting,
+                                selected = k in selectedKeys,
+                                onToggleSelect = { toggleKey(k) },
                                 onRestore = {
                                     app.db.yiqi.habitsQueries.restoreHabit(System.currentTimeMillis(), h._id)
                                     Reminders.rescheduleAll(app)
@@ -542,13 +690,17 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                     }
                 }
                 if (showNotes) {
-                    notes.forEach { n ->
+                    fNotes.forEach { n ->
+                        val k = "n:${n._id}"
                         item("n-${n._id}") {
                             TrashRowCard(
                                 dissolveKey = "trash-n-${n._id}",
                                 domain = 4,
                                 title = n.title.ifBlank { "(无标题)" },
                                 deletedText = "删除于 " + Ui.dateHead(n.deleted),
+                                selecting = selecting,
+                                selected = k in selectedKeys,
+                                onToggleSelect = { toggleKey(k) },
                                 onRestore = {
                                     app.db.yiqi.notesQueries.restoreNote(System.currentTimeMillis(), n._id)
                                     onBump()
@@ -559,7 +711,8 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                     }
                 }
                 if (showProjects) {
-                    projects.forEach { p ->
+                    fProjects.forEach { p ->
+                        val k = "p:${p._id}"
                         item("p-${p._id}") {
                             TrashRowCard(
                                 dissolveKey = "trash-p-${p._id}",
@@ -567,8 +720,10 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                                 domainLabel = "项目",
                                 title = p.title,
                                 deletedText = "删除于 " + Ui.dateHead(p.deleted),
+                                selecting = selecting,
+                                selected = k in selectedKeys,
+                                onToggleSelect = { toggleKey(k) },
                                 onRestore = {
-                                    // 联动恢复同墓碑（deleted == project.deleted）的项目主任务
                                     io.github.wufei.yiqi.core.ProjectActions.restoreProject(app.db, p._id, true, System.currentTimeMillis())
                                     Reminders.rescheduleAll(app)
                                     onBump()
@@ -580,6 +735,31 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                 }
             }
         }
+        if (selecting) {
+            Row(
+                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = { selectedKeys = visibleKeys.toSet() }) { Text("全选", maxLines = 1) }
+                TextButton(onClick = { batchRestore() }) { Text("批量恢复", maxLines = 1) }
+                TextButton(onClick = { confirmBatchPurge = true }) { Text("永久删除", color = MaterialTheme.colorScheme.error, maxLines = 1) }
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = { selectedKeys = emptySet() }) { Icon(Icons.Filled.Close, "退出选择") }
+            }
+        }
+    }
+    if (confirmBatchPurge) {
+        AlertDialog(
+            onDismissRequest = { confirmBatchPurge = false },
+            title = { Text("批量永久删除") },
+            text = { Text("彻底删除选中的 ${selectedKeys.size} 项内容（含对应附件媒体），不可恢复。确定吗？") },
+            confirmButton = {
+                TextButton(onClick = { confirmBatchPurge = false; batchPurge() }) {
+                    Text("永久删除", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirmBatchPurge = false }) { Text("取消") } },
+        )
     }
     if (confirmEmpty) {
         AlertDialog(
@@ -758,6 +938,7 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TrashRowCard(
     dissolveKey: String,
@@ -765,6 +946,9 @@ private fun TrashRowCard(
     title: String,
     deletedText: String,
     domainLabel: String? = null,
+    selecting: Boolean = false,
+    selected: Boolean = false,
+    onToggleSelect: () -> Unit = {},
     onRestore: () -> Unit,
     onPurge: () -> Unit,
 ) {
@@ -781,11 +965,22 @@ private fun TrashRowCard(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
         border = Pal.softCardBorder(MaterialTheme.colorScheme),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).dissolvable(dissolveKey),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+            .dissolvable(dissolveKey)
+            .combinedClickable(
+                onClick = { if (selecting) onToggleSelect() },
+                onLongClick = onToggleSelect,
+            ),
     ) {
         val busy = LocalDissolveController.current?.isBusy(dissolveKey) == true
         Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 2.dp)) {
-            Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (selecting) {
+                    Checkbox(checked = selected, onCheckedChange = { onToggleSelect() })
+                    Spacer(Modifier.width(4.dp))
+                }
+                Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            }
             Spacer(Modifier.height(5.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
@@ -799,20 +994,24 @@ private fun TrashRowCard(
                 Spacer(Modifier.width(8.dp))
                 Text(deletedText, fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                TextButton(
-                    onClick = onRestore,
-                    enabled = !busy,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                ) { Text("恢复") }
-                TextButton(
-                    onClick = onPurge,
-                    enabled = !busy,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                ) { Text("永久删除", color = MaterialTheme.colorScheme.error) }
+            if (!selecting) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(
+                        onClick = onRestore,
+                        enabled = !busy,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    ) { Text("恢复") }
+                    TextButton(
+                        onClick = onPurge,
+                        enabled = !busy,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    ) { Text("永久删除", color = MaterialTheme.colorScheme.error) }
+                }
+            } else {
+                Spacer(Modifier.height(8.dp))
             }
         }
     }

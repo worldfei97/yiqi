@@ -9,13 +9,19 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.sqlite.db.SupportSQLiteDatabase
 import app.cash.sqldelight.driver.android.AndroidSqliteDriver
 import io.github.wufei.yiqi.backup.AutoBackup
 import io.github.wufei.yiqi.core.TrashAutoPurge
 import io.github.wufei.yiqi.db.DataMigrator
 import io.github.wufei.yiqi.db.Db
+import io.github.wufei.yiqi.db.SchemaMigrations
 import io.github.wufei.yiqi.db.YiqiDatabase
 import io.github.wufei.yiqi.sync.SyncEngine
 import io.github.wufei.yiqi.sync.SyncResult
@@ -42,10 +48,23 @@ class App : Application() {
             deviceName = syncDeviceName(),
         )
     }
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val autoBackupLock = Any()
     private val autoSyncInFlight = AtomicBoolean(false)
     @Volatile
     private var lastAutoSyncAttemptMs: Long = 0L
+
+    /** 后台/抽屉同步完成或状态变化时递增，驱动 Root 与抽屉状态条即时刷新。 */
+    val syncVersion = mutableIntStateOf(0)
+    val syncRunning = mutableStateOf(false)
+
+    fun notifySyncStateChanged() {
+        mainHandler.post { syncVersion.intValue++ }
+    }
+
+    private fun setSyncRunning(running: Boolean) {
+        mainHandler.post { syncRunning.value = running }
+    }
 
     fun isAutoSyncEnabled(): Boolean = prefs.getBoolean(PREF_SYNC_AUTO, true)
 
@@ -53,14 +72,19 @@ class App : Application() {
         prefs.edit().putBoolean(PREF_SYNC_AUTO, enabled).apply()
     }
 
-    /** 节流并发防护的自动增量同步（供 ON_RESUME 与前台轮询共用，避免冷启动重复触发）。 */
-    fun runAutoSyncIfDue(minIntervalMs: Long = 0L): Result<SyncResult>? {
-        if (!isAutoSyncEnabled() || syncEngine.currentSession() == null) return null
+    /** 节流并发防护的自动增量同步（供 ON_RESUME、前台轮询、后台维护与抽屉刷新共用）。 */
+    fun runAutoSyncIfDue(minIntervalMs: Long = 0L, ignoreAutoToggle: Boolean = false): Result<SyncResult>? {
+        if ((!ignoreAutoToggle && !isAutoSyncEnabled()) || syncEngine.currentSession() == null) return null
         val now = System.currentTimeMillis()
         val failures = syncEngine.currentState().consecutiveFailures
-        val effectiveMin = if (failures > 0) maxOf(minIntervalMs, syncEngine.retryDelayMs()) else minIntervalMs
+        val effectiveMin = if (failures > 0 && !ignoreAutoToggle) {
+            maxOf(minIntervalMs, syncEngine.retryDelayMs())
+        } else {
+            minIntervalMs
+        }
         if (effectiveMin > 0L && now - lastAutoSyncAttemptMs < effectiveMin) return null
         if (!autoSyncInFlight.compareAndSet(false, true)) return null
+        setSyncRunning(true)
         return try {
             val checkNow = System.currentTimeMillis()
             if (effectiveMin > 0L && checkNow - lastAutoSyncAttemptMs < effectiveMin) {
@@ -69,12 +93,15 @@ class App : Application() {
                 lastAutoSyncAttemptMs = checkNow
                 runCatching { syncEngine.syncNow(preSyncBackupDir = autoBackupDir) }
                     .onSuccess {
+                        AndroidDataCache.invalidate(db)
                         ensureUnfiledList()
                         Reminders.rescheduleAll(this)
                     }
             }
         } finally {
             autoSyncInFlight.set(false)
+            setSyncRunning(false)
+            notifySyncStateChanged()
         }
     }
 
@@ -147,8 +174,25 @@ class App : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        db = Db(AndroidSqliteDriver(YiqiDatabase.Schema, this, "tasks.db"))
-        DataMigrator.migrate(db, System.currentTimeMillis())
+        var upgradedFromVersion: Int? = null
+        val callback = object : AndroidSqliteDriver.Callback(YiqiDatabase.Schema) {
+            override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                upgradedFromVersion = oldVersion
+                super.onUpgrade(db, oldVersion, newVersion)
+            }
+        }
+        val driver = AndroidSqliteDriver(
+            schema = YiqiDatabase.Schema,
+            context = this,
+            name = "tasks.db",
+            callback = callback,
+        )
+        db = Db(driver)
+        SchemaMigrations.normalizeTaskEnds(driver)
+        SchemaMigrations.normalizeTaskExecStatuses(driver)
+        // 对齐桌面端保护口径：非旧版（<5）首次升级的打开路径一律保护带未删子任务的无日期待办
+        val preserveUndatedWithSubs = upgradedFromVersion == null || upgradedFromVersion!! >= 5
+        DataMigrator.migrate(db, System.currentTimeMillis(), preserveUndatedTasksWithSubs = preserveUndatedWithSubs)
         ensureUnfiledList()
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(

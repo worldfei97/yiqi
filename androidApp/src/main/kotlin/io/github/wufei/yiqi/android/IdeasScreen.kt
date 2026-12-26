@@ -1309,7 +1309,7 @@ private fun StagedIdeaImagesStrip(
     }
 }
 
-private fun importIdeaImageUri(context: android.content.Context, app: App, uri: Uri): StagedFile? {
+internal fun importIdeaImageUri(context: android.content.Context, app: App, uri: Uri): StagedFile? {
     val mime = context.contentResolver.getType(uri)?.takeIf { it.startsWith("image/") } ?: "image/jpeg"
     val fallbackExt = when (mime) {
         "image/png" -> ".png"

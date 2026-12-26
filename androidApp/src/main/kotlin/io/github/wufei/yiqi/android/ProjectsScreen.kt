@@ -34,6 +34,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
@@ -156,20 +157,20 @@ fun ProjectsOverviewScreen(
     var statusFilter by rememberSaveable { mutableIntStateOf(0) } // 0 进行中 1 已完成 2 已归档
     // -1 = 新建；>0 = 编辑对应项目
     var editorFor by remember { mutableStateOf<Long?>(null) }
+    var showTemplates by remember { mutableStateOf(false) }
     var menuFor by remember { mutableStateOf<Projects?>(null) }
     var deleteFor by remember { mutableStateOf<Projects?>(null) }
     var archiveFor by remember { mutableStateOf<Projects?>(null) }
 
-    val projects = remember(dataVersion) { app.db.yiqi.projectsQueries.selectAliveProjects().executeAsList() }
-    val tasksByProject = remember(dataVersion) {
-        app.db.yiqi.tasksQueries.selectAllTasks().executeAsList()
-            .filter { it.deleted == 0L && it.project_id != null }
+    val snapshot = remember(dataVersion) { AndroidDataCache.getOrLoad(app.db, dataVersion) }
+    val projects = snapshot.aliveProjects
+    val tasksByProject = remember(snapshot) {
+        snapshot.aliveTasks
+            .filter { it.project_id != null }
             .groupBy { it.project_id!! }
     }
-    val subsByTask = remember(dataVersion) {
-        app.db.yiqi.subsQueries.selectAllSubs().executeAsList()
-            .filter { it.deleted == 0L }
-            .groupBy { it.task }
+    val subsByTask = remember(snapshot) {
+        snapshot.aliveSubs.groupBy { it.task }
     }
     val now = remember(dataVersion) { System.currentTimeMillis() }
     val statusCounts = remember(projects) {
@@ -204,6 +205,9 @@ fun ProjectsOverviewScreen(
                 },
                 title = { Text("项目", fontWeight = FontWeight.SemiBold) },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                actions = {
+                    TextButton(onClick = { showTemplates = true }) { Text("模板") }
+                },
             )
             if (projects.isNotEmpty()) {
                 Row(
@@ -309,7 +313,24 @@ fun ProjectsOverviewScreen(
                 ProjectActions.setProjectStatus(app.db, p._id, ProjectMath.ProjectStatus.ACTIVE, System.currentTimeMillis())
                 onBump()
             },
+            onMoveUp = {
+                ProjectActions.moveProject(app.db, p._id, up = true, nowMillis = System.currentTimeMillis())
+                onBump()
+            },
+            onMoveDown = {
+                ProjectActions.moveProject(app.db, p._id, up = false, nowMillis = System.currentTimeMillis())
+                onBump()
+            },
             onDelete = { menuFor = null; deleteFor = p },
+        )
+    }
+    if (showTemplates) {
+        ProjectTemplateSheet(
+            dark = dark,
+            dataVersion = dataVersion,
+            onBump = onBump,
+            onCreated = { onOpenProject(it) },
+            onDismiss = { showTemplates = false },
         )
     }
     deleteFor?.let { p ->
@@ -484,6 +505,7 @@ fun ProjectDetailScreen(
     drawerState: androidx.compose.material3.DrawerState,
     onBump: () -> Unit,
     onOpenList: (String) -> Unit,
+    onOpenNote: (Long) -> Unit = {},
     onEdit: (Long, Long?, Long?, Long?) -> Unit,
 ) {
     val app = LocalContext.current.app
@@ -491,15 +513,21 @@ fun ProjectDetailScreen(
     val filter = ProjectMath.TaskFilter.entries[filterOrdinal.coerceIn(0, ProjectMath.TaskFilter.entries.lastIndex)]
     var expandedIds by remember(projectId) { mutableStateOf(setOf<Long>()) }
     var editorOpen by remember(projectId) { mutableStateOf(false) }
+    var showLinkedNotes by remember(projectId) { mutableStateOf(false) }
+    var showSaveTemplate by remember(projectId) { mutableStateOf(false) }
+    var collapsedStatusGroups by remember(projectId) { mutableStateOf(setOf<Long>()) }
+    var collapsedPriorityGroups by remember(projectId) { mutableStateOf(setOf<Long>()) }
     var deleteTaskFor by remember(projectId) { mutableStateOf<Tasks?>(null) }
     var deleteProjectFor by remember(projectId) { mutableStateOf<Projects?>(null) }
     var archiveProjectFor by remember(projectId) { mutableStateOf<Projects?>(null) }
     var scheduleFor by remember(projectId) { mutableStateOf<Tasks?>(null) }
     var scheduleDateFor by remember(projectId) { mutableStateOf<Tasks?>(null) }
+    var followUpFor by remember(projectId) { mutableStateOf<Tasks?>(null) }
     var quickAddText by remember(projectId) { mutableStateOf("") }
 
-    val project = remember(projectId, dataVersion) {
-        app.db.yiqi.projectsQueries.selectProjectById(projectId).executeAsOneOrNull()
+    val snapshot = remember(dataVersion) { AndroidDataCache.getOrLoad(app.db, dataVersion) }
+    val project = remember(snapshot, projectId) {
+        snapshot.allProjects.firstOrNull { it._id == projectId }
     }
     BackHandler(enabled = project != null) { onOpenList("projects") }
 
@@ -507,7 +535,9 @@ fun ProjectDetailScreen(
         Column(Modifier.fillMaxSize()) {
             TopAppBar(
                 navigationIcon = {
-                    IconButton(onClick = { onOpenList("projects") }) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "返回项目列表", Modifier.size(20.dp)) }
+                    IconButton(onClick = { onOpenList("projects") }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回项目列表")
+                    }
                 },
                 title = { Text("项目已删除", fontWeight = FontWeight.SemiBold) },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
@@ -519,14 +549,19 @@ fun ProjectDetailScreen(
         return
     }
     val proj = project
-    val tint = projectPaint(proj, dark)
-    val tasks = remember(projectId, dataVersion) {
-        app.db.yiqi.tasksQueries.selectTasksByProject(projectId).executeAsList()
+    var viewMode by remember(projectId) {
+        val norm = ProjectMath.ProjectView.normalize(proj.default_view)
+        mutableStateOf(if (norm in setOf(ProjectMath.ProjectView.LIST, ProjectMath.ProjectView.KANBAN, ProjectMath.ProjectView.PRIORITY)) norm else ProjectMath.ProjectView.LIST)
     }
-    val subsByTask = remember(dataVersion) {
-        app.db.yiqi.subsQueries.selectAllSubs().executeAsList()
-            .filter { it.deleted == 0L }
-            .groupBy { it.task }
+    val tint = projectPaint(proj, dark)
+    val tasks = remember(snapshot, projectId) {
+        snapshot.aliveTasks.filter { it.project_id == projectId }
+    }
+    val subsByTask = remember(snapshot) {
+        snapshot.aliveSubs.groupBy { it.task }
+    }
+    val linkedNoteCount = remember(snapshot, projectId) {
+        snapshot.linkedNotesByProject[projectId].orEmpty().size
     }
     val summary = remember(proj, tasks, subsByTask, dataVersion) {
         ProjectMath.summarizeProject(proj, tasks, subsByTask, Ui.zone, System.currentTimeMillis())
@@ -559,7 +594,9 @@ fun ProjectDetailScreen(
         Column(Modifier.fillMaxSize().padding(pad)) {
             TopAppBar(
                 navigationIcon = {
-                    IconButton(onClick = { onOpenList("projects") }) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "返回项目列表", Modifier.size(20.dp)) }
+                    IconButton(onClick = { onOpenList("projects") }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回项目列表")
+                    }
                 },
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -621,6 +658,13 @@ fun ProjectDetailScreen(
                                     },
                                 )
                             }
+                            DropdownMenuItem(
+                                text = { Text("存为模板") },
+                                onClick = {
+                                    menuOpen = false
+                                    showSaveTemplate = true
+                                },
+                            )
                             HorizontalDivider()
                             DropdownMenuItem(
                                 text = { Text("删除项目", color = MaterialTheme.colorScheme.error) },
@@ -646,6 +690,16 @@ fun ProjectDetailScreen(
                         modifier = Modifier.fillMaxWidth().toyShadow(shape, 2.dp),
                     ) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
+                            if (proj.description.isNotBlank()) {
+                                Text(
+                                    proj.description,
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(bottom = 8.dp),
+                                )
+                            }
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Box(
                                     Modifier.weight(1f).height(10.dp).clip(RoundedCornerShape(50))
@@ -657,20 +711,55 @@ fun ProjectDetailScreen(
                                     )
                                 }
                                 Text(
-                                    "${(summary.progress * 100).toInt()}%",
-                                    fontSize = 13.sp,
+                                    "主任务 ${(summary.progress * 100).toInt()}%",
+                                    fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = tint,
                                 )
                             }
+                            if (summary.totalSubs > 0) {
+                                Spacer(Modifier.height(6.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Box(
+                                        Modifier.weight(1f).height(6.dp).clip(RoundedCornerShape(50))
+                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)),
+                                    ) {
+                                        Box(
+                                            Modifier.fillMaxWidth(summary.subtaskProgress.coerceIn(0f, 1f)).height(6.dp)
+                                                .clip(RoundedCornerShape(50)).background(tint.copy(alpha = 0.72f)),
+                                        )
+                                    }
+                                    Text(
+                                        "子任务 ${(summary.subtaskProgress * 100).toInt()}%",
+                                        fontSize = 11.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
                             Spacer(Modifier.height(8.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FlowRow(
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
                                 Text(
                                     "主任务 ${summary.doneTasks}/${summary.totalTasks} · 子任务 ${summary.doneSubs}/${summary.totalSubs}",
                                     fontSize = 12.5.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f),
                                 )
+                                if (proj.target_date != null) {
+                                    val nowLocal = Ui.local(System.currentTimeMillis())
+                                    val todayYmd = nowLocal.year * 10000L + nowLocal.monthNumber * 100L + nowLocal.dayOfMonth
+                                    val past = proj.target_date!! < todayYmd && proj.status == ProjectMath.ProjectStatus.ACTIVE
+                                    Text(
+                                        (if (past) "目标已过 · " else "目标 ") + projectTargetLabel(proj.target_date!!),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (past) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (past) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.clip(RoundedCornerShape(50))
+                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                                    )
+                                }
                                 if (summary.overdueCount > 0) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -692,6 +781,31 @@ fun ProjectDetailScreen(
                                             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
                                             .padding(horizontal = 8.dp, vertical = 2.dp),
                                     )
+                                }
+                            }
+                            summary.nextTask?.let { next ->
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f))
+                                        .clickable { onEdit(next.task._id, null, null, null) }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                ) {
+                                    Text("下一项", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = tint)
+                                    Text(
+                                        next.task.title,
+                                        fontSize = 12.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    next.task.due?.let { d ->
+                                        Text(Ui.dueTag(d), fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                 }
                             }
                             if (completeCandidates.isNotEmpty()) {
@@ -731,7 +845,54 @@ fun ProjectDetailScreen(
                     }
                 }
 
+                // 视图切换行（列表 / 状态 / 优先级） + 关联记事
+                item(key = "viewbar") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf(
+                            ProjectMath.ProjectView.LIST to "列表",
+                            ProjectMath.ProjectView.KANBAN to "状态",
+                            ProjectMath.ProjectView.PRIORITY to "优先级",
+                        ).forEach { (modeKey, label) ->
+                            ToyChoicePill(
+                                label = label,
+                                selected = viewMode == modeKey,
+                                onClick = {
+                                    viewMode = modeKey
+                                    ProjectActions.setProjectDefaultView(app.db, proj._id, modeKey, System.currentTimeMillis())
+                                    onBump()
+                                },
+                                selectedFill = Toy.macaronBlue,
+                                selectedText = Toy.macaronBlueDeep,
+                            )
+                        }
+                        Spacer(Modifier.width(4.dp))
+                        val coralTint = toyTint(ToyKind.CORAL)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.clip(RoundedCornerShape(50))
+                                .background(coralTint.fill)
+                                .clickable { showLinkedNotes = true }
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                        ) {
+                            Icon(IcNote, null, Modifier.size(14.dp), tint = coralTint.content)
+                            Text(
+                                if (linkedNoteCount > 0) "关联记事 $linkedNoteCount" else "关联记事",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = coralTint.content,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+
                 // 筛选胶囊 + 全部展开/收起
+                if (viewMode == ProjectMath.ProjectView.LIST) {
                 item(key = "filterbar") {
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -770,6 +931,7 @@ fun ProjectDetailScreen(
                             }) { Text(if (allExpanded) "全部收起" else "全部展开") }
                         }
                     }
+                }
                 }
 
                 // 内联快添条：纯文本回车 = 待排期主任务；带日期自动排期并挂提醒
@@ -822,53 +984,266 @@ fun ProjectDetailScreen(
                     }
                 }
 
-                // 主/子任务树
-                items(visibleSummaries.size, key = { "mt-${visibleSummaries[it].task._id}" }) { i ->
-                    val ms = visibleSummaries[i]
-                    MainTaskTreeCard(
-                        dark = dark,
-                        dataVersion = dataVersion,
-                        ms = ms,
-                        expanded = ms.task._id in expandedIds,
-                        onToggleExpand = {
-                            expandedIds = if (ms.task._id in expandedIds) expandedIds - ms.task._id else expandedIds + ms.task._id
-                        },
-                        onToggleDone = {
-                            val now = System.currentTimeMillis()
-                            ProjectActions.setMainTaskDone(app.db, ms.task._id, ms.task.done == 0L, now)
-                            Reminders.rescheduleAll(app)
-                            onBump()
-                        },
-                        onEdit = { onEdit(ms.task._id, null, null, null) },
-                        onMove = { up ->
-                            ProjectActions.moveMainTask(app.db, proj._id, ms.task._id, up, System.currentTimeMillis())
-                            onBump()
-                        },
-                        onDelete = { deleteTaskFor = ms.task },
-                        onScheduleClick = { scheduleFor = ms.task },
-                        onToggleSub = { sub ->
-                            val now = System.currentTimeMillis()
-                            ProjectActions.toggleSubtask(app.db, sub._id, sub.done == 0L, now)
-                            Reminders.rescheduleAll(app)
-                            onBump()
-                        },
-                        onRenameSub = { sub, text ->
-                            ProjectActions.renameSubtask(app.db, sub._id, text, System.currentTimeMillis())
-                            onBump()
-                        },
-                        onMoveSub = { sub, up ->
-                            ProjectActions.moveSubtask(app.db, ms.task._id, sub._id, up, System.currentTimeMillis())
-                            onBump()
-                        },
-                        onDeleteSub = { sub ->
-                            ProjectActions.softDeleteSubtask(app.db, sub._id, System.currentTimeMillis())
-                            onBump()
-                        },
-                        onAddSub = { text ->
-                            ProjectActions.addSubtask(app.db, ms.task._id, text, System.currentTimeMillis())
-                            onBump()
-                        },
+                // 主/子任务内容区：列表树 / 状态 4 组 / 优先级 3 组
+                if (viewMode == ProjectMath.ProjectView.LIST) {
+                    items(visibleSummaries.size, key = { "mt-${visibleSummaries[it].task._id}" }) { i ->
+                        val ms = visibleSummaries[i]
+                        MainTaskTreeCard(
+                            dark = dark,
+                            dataVersion = dataVersion,
+                            ms = ms,
+                            expanded = ms.task._id in expandedIds,
+                            onToggleExpand = {
+                                expandedIds = if (ms.task._id in expandedIds) expandedIds - ms.task._id else expandedIds + ms.task._id
+                            },
+                            onToggleDone = {
+                                val now = System.currentTimeMillis()
+                                ProjectActions.setMainTaskDone(app.db, ms.task._id, ms.task.done == 0L, now)
+                                Reminders.rescheduleAll(app)
+                                onBump()
+                            },
+                            onEdit = { onEdit(ms.task._id, null, null, null) },
+                            onMove = { up ->
+                                ProjectActions.moveMainTask(app.db, proj._id, ms.task._id, up, System.currentTimeMillis())
+                                onBump()
+                            },
+                            onDelete = { deleteTaskFor = ms.task },
+                            onScheduleClick = { scheduleFor = ms.task },
+                            onFollowUpClick = { followUpFor = ms.task },
+                            onChangeExecStatus = { st ->
+                                val now = System.currentTimeMillis()
+                                ProjectActions.setTaskExecStatus(app.db, ms.task._id, st, now)
+                                if (st == ProjectMath.TaskExecStatus.WAITING && ms.task.follow_up_date == null) {
+                                    followUpFor = ms.task
+                                }
+                                Reminders.rescheduleAll(app)
+                                onBump()
+                            },
+                            onToggleSub = { sub ->
+                                val now = System.currentTimeMillis()
+                                ProjectActions.toggleSubtaskCascade(app.db, sub._id, sub.done == 0L, now)
+                                Reminders.rescheduleAll(app)
+                                onBump()
+                            },
+                            onRenameSub = { sub, text ->
+                                ProjectActions.renameSubtask(app.db, sub._id, text, System.currentTimeMillis())
+                                onBump()
+                            },
+                            onMoveSub = { sub, up ->
+                                ProjectActions.moveSubtaskSibling(app.db, ms.task._id, sub._id, up, System.currentTimeMillis())
+                                onBump()
+                            },
+                            onDeleteSub = { sub ->
+                                ProjectActions.softDeleteSubtaskCascade(app.db, sub._id, System.currentTimeMillis())
+                                onBump()
+                            },
+                            onAddSub = { text, parentId ->
+                                ProjectActions.addSubtask(app.db, ms.task._id, text, System.currentTimeMillis(), parentId = parentId)
+                                onBump()
+                            },
+                            onSetSubPriority = { sub, prio ->
+                                ProjectActions.setSubtaskPriority(app.db, sub._id, prio, System.currentTimeMillis())
+                                onBump()
+                            },
+                            onPromoteSub = { sub ->
+                                val now = System.currentTimeMillis()
+                                ProjectActions.promoteSubtaskToTask(app.db, sub._id, due = null, nowMillis = now)
+                                Reminders.rescheduleAll(app)
+                                onBump()
+                            },
+                        )
+                    }
+                } else if (viewMode == ProjectMath.ProjectView.KANBAN) {
+                    val statusGroups = listOf(
+                        ProjectMath.TaskExecStatus.TODO to "待处理",
+                        ProjectMath.TaskExecStatus.IN_PROGRESS to "进行中",
+                        ProjectMath.TaskExecStatus.WAITING to "等待反馈",
+                        ProjectMath.TaskExecStatus.DONE to "已完成",
                     )
+                    statusGroups.forEach { (statusVal, label) ->
+                        val groupItems = summary.tasks.filter {
+                            ProjectMath.TaskExecStatus.normalize(it.task.exec_status, it.task.done) == statusVal
+                        }
+                        val collapsed = statusVal in collapsedStatusGroups
+                        item(key = "kh-$statusVal") {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                                    .clickable {
+                                        collapsedStatusGroups = if (collapsed) collapsedStatusGroups - statusVal else collapsedStatusGroups + statusVal
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                            ) {
+                                val (_, dotColor) = execStatusTint(statusVal, dark)
+                                Box(Modifier.size(8.dp).background(dotColor, CircleShape))
+                                Spacer(Modifier.width(8.dp))
+                                Text("$label ${groupItems.size}", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                Icon(
+                                    if (collapsed) Icons.AutoMirrored.Filled.KeyboardArrowRight else Icons.Filled.KeyboardArrowDown,
+                                    null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.outline,
+                                )
+                            }
+                        }
+                        if (!collapsed) {
+                            items(groupItems.size, key = { "kt-$statusVal-${groupItems[it].task._id}" }) { idx ->
+                                val ms = groupItems[idx]
+                                MainTaskTreeCard(
+                                    dark = dark,
+                                    dataVersion = dataVersion,
+                                    ms = ms,
+                                    expanded = ms.task._id in expandedIds,
+                                    onToggleExpand = {
+                                        expandedIds = if (ms.task._id in expandedIds) expandedIds - ms.task._id else expandedIds + ms.task._id
+                                    },
+                                    onToggleDone = {
+                                        val now = System.currentTimeMillis()
+                                        ProjectActions.setMainTaskDone(app.db, ms.task._id, ms.task.done == 0L, now)
+                                        Reminders.rescheduleAll(app)
+                                        onBump()
+                                    },
+                                    onEdit = { onEdit(ms.task._id, null, null, null) },
+                                    onMove = { up ->
+                                        ProjectActions.moveMainTask(app.db, proj._id, ms.task._id, up, System.currentTimeMillis())
+                                        onBump()
+                                    },
+                                    onDelete = { deleteTaskFor = ms.task },
+                                    onScheduleClick = { scheduleFor = ms.task },
+                                    onFollowUpClick = { followUpFor = ms.task },
+                                    onChangeExecStatus = { st ->
+                                        val now = System.currentTimeMillis()
+                                        ProjectActions.setTaskExecStatus(app.db, ms.task._id, st, now)
+                                        if (st == ProjectMath.TaskExecStatus.WAITING && ms.task.follow_up_date == null) {
+                                            followUpFor = ms.task
+                                        }
+                                        Reminders.rescheduleAll(app)
+                                        onBump()
+                                    },
+                                    onToggleSub = { sub ->
+                                        ProjectActions.toggleSubtaskCascade(app.db, sub._id, sub.done == 0L, System.currentTimeMillis())
+                                        Reminders.rescheduleAll(app)
+                                        onBump()
+                                    },
+                                    onRenameSub = { sub, text ->
+                                        ProjectActions.renameSubtask(app.db, sub._id, text, System.currentTimeMillis())
+                                        onBump()
+                                    },
+                                    onMoveSub = { sub, up ->
+                                        ProjectActions.moveSubtaskSibling(app.db, ms.task._id, sub._id, up, System.currentTimeMillis())
+                                        onBump()
+                                    },
+                                    onDeleteSub = { sub ->
+                                        ProjectActions.softDeleteSubtaskCascade(app.db, sub._id, System.currentTimeMillis())
+                                        onBump()
+                                    },
+                                    onAddSub = { text, parentId ->
+                                        ProjectActions.addSubtask(app.db, ms.task._id, text, System.currentTimeMillis(), parentId = parentId)
+                                        onBump()
+                                    },
+                                    onSetSubPriority = { sub, prio ->
+                                        ProjectActions.setSubtaskPriority(app.db, sub._id, prio, System.currentTimeMillis())
+                                        onBump()
+                                    },
+                                    onPromoteSub = { sub ->
+                                        ProjectActions.promoteSubtaskToTask(app.db, sub._id, due = null, nowMillis = System.currentTimeMillis())
+                                        Reminders.rescheduleAll(app)
+                                        onBump()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val prioGroups = listOf(3L to "高优先级", 2L to "中优先级", 0L to "低 / 无优先级")
+                    prioGroups.forEach { (prioVal, label) ->
+                        val groupItems = summary.tasks.filter {
+                            val normP = if (it.task.priority == 3L) 3L else if (it.task.priority == 2L) 2L else 0L
+                            normP == prioVal
+                        }
+                        val collapsed = prioVal in collapsedPriorityGroups
+                        item(key = "ph-$prioVal") {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                                    .clickable {
+                                        collapsedPriorityGroups = if (collapsed) collapsedPriorityGroups - prioVal else collapsedPriorityGroups + prioVal
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                            ) {
+                                Box(Modifier.size(8.dp).background(Pal.priorityRing(prioVal, dark), CircleShape))
+                                Spacer(Modifier.width(8.dp))
+                                Text("$label ${groupItems.size}", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                Icon(
+                                    if (collapsed) Icons.AutoMirrored.Filled.KeyboardArrowRight else Icons.Filled.KeyboardArrowDown,
+                                    null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.outline,
+                                )
+                            }
+                        }
+                        if (!collapsed) {
+                            items(groupItems.size, key = { "pt-$prioVal-${groupItems[it].task._id}" }) { idx ->
+                                val ms = groupItems[idx]
+                                MainTaskTreeCard(
+                                    dark = dark,
+                                    dataVersion = dataVersion,
+                                    ms = ms,
+                                    expanded = ms.task._id in expandedIds,
+                                    onToggleExpand = {
+                                        expandedIds = if (ms.task._id in expandedIds) expandedIds - ms.task._id else expandedIds + ms.task._id
+                                    },
+                                    onToggleDone = {
+                                        ProjectActions.setMainTaskDone(app.db, ms.task._id, ms.task.done == 0L, System.currentTimeMillis())
+                                        Reminders.rescheduleAll(app)
+                                        onBump()
+                                    },
+                                    onEdit = { onEdit(ms.task._id, null, null, null) },
+                                    onMove = { up ->
+                                        ProjectActions.moveMainTask(app.db, proj._id, ms.task._id, up, System.currentTimeMillis())
+                                        onBump()
+                                    },
+                                    onDelete = { deleteTaskFor = ms.task },
+                                    onScheduleClick = { scheduleFor = ms.task },
+                                    onFollowUpClick = { followUpFor = ms.task },
+                                    onChangeExecStatus = { st ->
+                                        ProjectActions.setTaskExecStatus(app.db, ms.task._id, st, System.currentTimeMillis())
+                                        if (st == ProjectMath.TaskExecStatus.WAITING && ms.task.follow_up_date == null) {
+                                            followUpFor = ms.task
+                                        }
+                                        Reminders.rescheduleAll(app)
+                                        onBump()
+                                    },
+                                    onToggleSub = { sub ->
+                                        ProjectActions.toggleSubtaskCascade(app.db, sub._id, sub.done == 0L, System.currentTimeMillis())
+                                        Reminders.rescheduleAll(app)
+                                        onBump()
+                                    },
+                                    onRenameSub = { sub, text ->
+                                        ProjectActions.renameSubtask(app.db, sub._id, text, System.currentTimeMillis())
+                                        onBump()
+                                    },
+                                    onMoveSub = { sub, up ->
+                                        ProjectActions.moveSubtaskSibling(app.db, ms.task._id, sub._id, up, System.currentTimeMillis())
+                                        onBump()
+                                    },
+                                    onDeleteSub = { sub ->
+                                        ProjectActions.softDeleteSubtaskCascade(app.db, sub._id, System.currentTimeMillis())
+                                        onBump()
+                                    },
+                                    onAddSub = { text, parentId ->
+                                        ProjectActions.addSubtask(app.db, ms.task._id, text, System.currentTimeMillis(), parentId = parentId)
+                                        onBump()
+                                    },
+                                    onSetSubPriority = { sub, prio ->
+                                        ProjectActions.setSubtaskPriority(app.db, sub._id, prio, System.currentTimeMillis())
+                                        onBump()
+                                    },
+                                    onPromoteSub = { sub ->
+                                        ProjectActions.promoteSubtaskToTask(app.db, sub._id, due = null, nowMillis = System.currentTimeMillis())
+                                        Reminders.rescheduleAll(app)
+                                        onBump()
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -881,6 +1256,34 @@ fun ProjectDetailScreen(
             dataVersion = dataVersion,
             onBump = onBump,
             onClose = { editorOpen = false },
+        )
+    }
+    if (showLinkedNotes) {
+        ProjectLinkedNotesSheet(
+            projectId = proj._id,
+            projectTitle = proj.title,
+            dataVersion = dataVersion,
+            onBump = onBump,
+            onOpenNote = onOpenNote,
+            onDismiss = { showLinkedNotes = false },
+        )
+    }
+    if (showSaveTemplate) {
+        SaveAsTemplateDialog(
+            projectId = proj._id,
+            defaultTitle = proj.title,
+            onSaved = onBump,
+            onDismiss = { showSaveTemplate = false },
+        )
+    }
+    followUpFor?.let { t ->
+        FollowUpDatePickerDialog(
+            currentMillis = t.follow_up_date,
+            onSelect = { next ->
+                ProjectActions.setTaskFollowUpDate(app.db, t._id, next, System.currentTimeMillis())
+                onBump()
+            },
+            onDismiss = { followUpFor = null },
         )
     }
     deleteProjectFor?.let { p ->
@@ -1037,11 +1440,15 @@ private fun MainTaskTreeCard(
     onMove: (up: Boolean) -> Unit,
     onDelete: () -> Unit,
     onScheduleClick: () -> Unit,
+    onFollowUpClick: () -> Unit = {},
+    onChangeExecStatus: (Long) -> Unit = {},
     onToggleSub: (Subs) -> Unit,
     onRenameSub: (Subs, String) -> Unit,
     onMoveSub: (Subs, Boolean) -> Unit,
     onDeleteSub: (Subs) -> Unit,
-    onAddSub: (String) -> Unit,
+    onAddSub: (String, Long?) -> Unit,
+    onSetSubPriority: (Subs, Long) -> Unit = { _, _ -> },
+    onPromoteSub: (Subs) -> Unit = {},
 ) {
     val t = ms.task
     val done = t.done != 0L
@@ -1133,6 +1540,19 @@ private fun MainTaskTreeCard(
                                 )
                             }
                         }
+                        if (!done) {
+                            ExecStatusBadge(
+                                execStatus = t.exec_status,
+                                done = t.done,
+                                followUpDate = t.follow_up_date,
+                                dark = dark,
+                                onClick = {
+                                    if (ProjectMath.TaskExecStatus.normalize(t.exec_status, t.done) == ProjectMath.TaskExecStatus.WAITING) {
+                                        onFollowUpClick()
+                                    }
+                                },
+                            )
+                        }
                         // 日期芯片：有日期显时间（逾期红字）；无日期显「+ 排期」
                         val due = t.due
                         if (due != null) {
@@ -1197,6 +1617,22 @@ private fun MainTaskTreeCard(
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                         DropdownMenuItem(text = { Text("编辑") }, onClick = { menuOpen = false; onEdit() })
+                        HorizontalDivider()
+                        listOf(
+                            ProjectMath.TaskExecStatus.TODO to "标为待处理",
+                            ProjectMath.TaskExecStatus.IN_PROGRESS to "标为进行中",
+                            ProjectMath.TaskExecStatus.WAITING to "标为等待反馈",
+                            ProjectMath.TaskExecStatus.DONE to "标为已完成",
+                        ).forEach { (st, lbl) ->
+                            val cur = ProjectMath.TaskExecStatus.normalize(t.exec_status, t.done)
+                            if (cur != st) {
+                                DropdownMenuItem(text = { Text(lbl) }, onClick = { menuOpen = false; onChangeExecStatus(st) })
+                            }
+                        }
+                        if (ProjectMath.TaskExecStatus.normalize(t.exec_status, t.done) == ProjectMath.TaskExecStatus.WAITING) {
+                            DropdownMenuItem(text = { Text("设置跟进日期…") }, onClick = { menuOpen = false; onFollowUpClick() })
+                        }
+                        HorizontalDivider()
                         DropdownMenuItem(text = { Text("上移") }, onClick = { menuOpen = false; onMove(true) })
                         DropdownMenuItem(text = { Text("下移") }, onClick = { menuOpen = false; onMove(false) })
                         HorizontalDivider()
@@ -1222,6 +1658,8 @@ private fun MainTaskTreeCard(
                         onMoveSub = onMoveSub,
                         onDeleteSub = onDeleteSub,
                         onAddSub = onAddSub,
+                        onSetSubPriority = onSetSubPriority,
+                        onPromoteSub = onPromoteSub,
                     )
                 }
             }
@@ -1230,7 +1668,7 @@ private fun MainTaskTreeCard(
     }
 }
 
-/** 展开区子任务清单：行内勾选/改名/上移/下移/删除 + 底部内联连续添加。 */
+/** 展开区多级子任务树（迭代防环扁平化 + 缩进引导线 + 行尾菜单支持添加下级/优先级/提升为独立待办/级联删除）。 */
 @Composable
 private fun SubtaskList(
     dark: Boolean,
@@ -1240,24 +1678,109 @@ private fun SubtaskList(
     onRenameSub: (Subs, String) -> Unit,
     onMoveSub: (Subs, Boolean) -> Unit,
     onDeleteSub: (Subs) -> Unit,
-    onAddSub: (String) -> Unit,
+    onAddSub: (String, Long?) -> Unit,
+    onSetSubPriority: (Subs, Long) -> Unit,
+    onPromoteSub: (Subs) -> Unit,
 ) {
     val app = LocalContext.current.app
-    // key 含 dataVersion：勾选/改名/删除后 onBump 立即反映新数据
     val subs = remember(taskId, dataVersion) {
         app.db.yiqi.subsQueries.selectForTask(taskId).executeAsList()
     }
-    subs.forEachIndexed { idx, sub ->
+    val flatNodes = remember(subs) { flattenSubtaskTree(subs) }
+    var replyParentId by remember(taskId) { mutableStateOf<Long?>(null) }
+    var replyTitle by remember(taskId) { mutableStateOf("") }
+    var deleteConfirmSub by remember(taskId) { mutableStateOf<Pair<Subs, Int>?>(null) }
+
+    flatNodes.forEach { node ->
+        val sub = node.sub
         SubtaskRow(
             dark = dark,
-            sub = sub,
-            isFirst = idx == 0,
-            isLast = idx == subs.lastIndex,
+            node = node,
             onToggle = { onToggleSub(sub) },
             onRename = { text -> onRenameSub(sub, text) },
             onMoveUp = { onMoveSub(sub, true) },
             onMoveDown = { onMoveSub(sub, false) },
-            onDelete = { onDeleteSub(sub) },
+            onAddChild = { replyParentId = sub._id; replyTitle = "" },
+            onSetPriority = { prio -> onSetSubPriority(sub, prio) },
+            onPromote = { onPromoteSub(sub) },
+            onDelete = {
+                val descendants = ProjectActions.countSubtaskDescendants(app.db, sub._id)
+                if (descendants > 0) {
+                    deleteConfirmSub = sub to descendants
+                } else {
+                    onDeleteSub(sub)
+                }
+            },
+        )
+        if (replyParentId == sub._id) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+                    .padding(start = ((node.depth + 1).coerceAtMost(4) * 18).dp, top = 2.dp, bottom = 2.dp),
+            ) {
+                BasicTextField(
+                    value = replyTitle,
+                    onValueChange = { replyTitle = it },
+                    modifier = Modifier.weight(1f),
+                    textStyle = TextStyle(fontSize = 13.5.sp, color = MaterialTheme.colorScheme.onSurface),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            val clean = replyTitle.trim()
+                            if (clean.isNotEmpty()) {
+                                onAddSub(clean, sub._id)
+                                replyTitle = ""
+                                replyParentId = null
+                            }
+                        },
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    decorationBox = { inner ->
+                        Box(Modifier.padding(vertical = 6.dp)) {
+                            if (replyTitle.isEmpty()) {
+                                Text("添加下级子任务…", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+                            }
+                            inner()
+                        }
+                    },
+                )
+                IconButton(
+                    onClick = { replyParentId = null; replyTitle = "" },
+                    modifier = Modifier.size(30.dp),
+                ) { Icon(Icons.Filled.Close, "取消", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.outline) }
+                IconButton(
+                    enabled = replyTitle.isNotBlank(),
+                    onClick = {
+                        val clean = replyTitle.trim()
+                        if (clean.isNotEmpty()) {
+                            onAddSub(clean, sub._id)
+                            replyTitle = ""
+                            replyParentId = null
+                        }
+                    },
+                    modifier = Modifier.size(30.dp),
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowRight, "添加", Modifier.size(16.dp),
+                        tint = if (replyTitle.isBlank()) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
+    }
+    deleteConfirmSub?.let { (sub, count) ->
+        AlertDialog(
+            onDismissRequest = { deleteConfirmSub = null },
+            title = { Text("删除子任务") },
+            text = { Text("将一并删除「${sub.title}」及其 $count 个下级子任务，是否继续？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteConfirmSub = null
+                    onDeleteSub(sub)
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { deleteConfirmSub = null }) { Text("取消") } },
         )
     }
     // 「+ 添加子任务」内联输入：软键盘回车连续添加
@@ -1284,7 +1807,7 @@ private fun SubtaskList(
                 onDone = {
                     val clean = newTitle.trim()
                     if (clean.isNotEmpty()) {
-                        onAddSub(clean)
+                        onAddSub(clean, null)
                         newTitle = ""
                     }
                 },
@@ -1307,7 +1830,7 @@ private fun SubtaskList(
             onClick = {
                 val clean = newTitle.trim()
                 if (clean.isNotEmpty()) {
-                    onAddSub(clean)
+                    onAddSub(clean, null)
                     newTitle = ""
                 }
             },
@@ -1323,21 +1846,26 @@ private fun SubtaskList(
     }
 }
 
-/** 单行子任务：勾选圆圈 + 行内编辑标题 + 上移/下移/删除。 */
+/** 单行多级子任务：缩进 + 淡竖线 + 优先级勾选圈 + 行内改名 + 行尾菜单。 */
 @Composable
 private fun SubtaskRow(
     dark: Boolean,
-    sub: Subs,
-    isFirst: Boolean,
-    isLast: Boolean,
+    node: FlatSubNode,
     onToggle: () -> Unit,
     onRename: (String) -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
+    onAddChild: () -> Unit,
+    onSetPriority: (Long) -> Unit,
+    onPromote: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val sub = node.sub
+    val isFirst = node.siblingIndex <= 0
+    val isLast = node.siblingIndex >= node.siblingCount - 1
     val done = sub.done != 0L
-    var text by remember(sub._id) { mutableStateOf(sub.title) }
+    var text by remember(sub._id, sub.title) { mutableStateOf(sub.title) }
+    var menuOpen by remember { mutableStateOf(false) }
     fun commit() {
         val clean = text.trim()
         if (clean.isEmpty()) {
@@ -1348,10 +1876,18 @@ private fun SubtaskRow(
     }
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp)
+            .padding(start = (node.depth.coerceAtMost(4) * 18).dp),
     ) {
+        if (node.depth > 0) {
+            Box(
+                Modifier.width(1.5.dp).height(26.dp)
+                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), RoundedCornerShape(1.dp)),
+            )
+            Spacer(Modifier.width(4.dp))
+        }
         Box(
-            Modifier.size(32.dp)
+            Modifier.size(30.dp)
                 .semantics { contentDescription = sub.title }
                 .toggleable(value = done, role = Role.Checkbox, onValueChange = { onToggle() }),
             contentAlignment = Alignment.Center,
@@ -1359,11 +1895,18 @@ private fun SubtaskRow(
             Box(
                 Modifier.size(17.dp)
                     .background(if (done) MaterialTheme.colorScheme.primary else Color.Transparent, CircleShape)
-                    .border(1.6.dp, if (done) MaterialTheme.colorScheme.primary else Pal.priorityRing(0L, dark), CircleShape),
+                    .border(
+                        if (sub.priority >= 2L && !done) 2.2.dp else 1.6.dp,
+                        if (done) MaterialTheme.colorScheme.primary else Pal.priorityRing(sub.priority, dark),
+                        CircleShape,
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 if (done) Icon(Icons.Filled.Check, null, Modifier.size(11.dp), tint = MaterialTheme.colorScheme.onPrimary)
             }
+        }
+        if (node.depth > 4) {
+            Text("L${node.depth + 1}", fontSize = 10.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(end = 4.dp))
         }
         BasicTextField(
             value = text,
@@ -1372,6 +1915,7 @@ private fun SubtaskRow(
                 .onFocusChanged { if (!it.isFocused && text != sub.title) commit() },
             textStyle = TextStyle(
                 fontSize = 14.sp,
+                textDecoration = if (done) TextDecoration.LineThrough else null,
                 color = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
             ),
             singleLine = true,
@@ -1379,7 +1923,7 @@ private fun SubtaskRow(
             keyboardActions = KeyboardActions(onDone = { commit() }),
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
             decorationBox = { inner ->
-                Box(Modifier.padding(vertical = 10.dp)) {
+                Box(Modifier.padding(vertical = 8.dp)) {
                     if (text.isEmpty() && !done) {
                         Text("子任务内容", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
                     }
@@ -1387,18 +1931,28 @@ private fun SubtaskRow(
                 }
             },
         )
-        if (!isFirst) {
-            IconButton(onClick = onMoveUp, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Filled.KeyboardArrowUp, "上移", Modifier.size(15.dp))
+        Box {
+            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Filled.MoreVert, "子任务菜单", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
             }
-        }
-        if (!isLast) {
-            IconButton(onClick = onMoveDown, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Filled.KeyboardArrowDown, "下移", Modifier.size(15.dp))
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(text = { Text("添加下级子任务") }, onClick = { menuOpen = false; onAddChild() })
+                DropdownMenuItem(text = { Text("提升为独立待办") }, onClick = { menuOpen = false; onPromote() })
+                HorizontalDivider()
+                DropdownMenuItem(text = { Text("优先级：高") }, onClick = { menuOpen = false; onSetPriority(3L) })
+                DropdownMenuItem(text = { Text("优先级：中") }, onClick = { menuOpen = false; onSetPriority(2L) })
+                DropdownMenuItem(text = { Text("优先级：无") }, onClick = { menuOpen = false; onSetPriority(0L) })
+                if (!isFirst || !isLast) {
+                    HorizontalDivider()
+                    if (!isFirst) DropdownMenuItem(text = { Text("上移") }, onClick = { menuOpen = false; onMoveUp() })
+                    if (!isLast) DropdownMenuItem(text = { Text("下移") }, onClick = { menuOpen = false; onMoveDown() })
+                }
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text("删除", color = MaterialTheme.colorScheme.error) },
+                    onClick = { menuOpen = false; onDelete() },
+                )
             }
-        }
-        IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
-            Icon(Icons.Filled.Close, "删除子任务", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -1597,6 +2151,8 @@ fun ProjectMenuDialog(
     onComplete: () -> Unit,
     onArchive: () -> Unit,
     onReopen: () -> Unit,
+    onMoveUp: () -> Unit = {},
+    onMoveDown: () -> Unit = {},
     onDelete: () -> Unit,
 ) {
     AlertDialog(
@@ -1606,6 +2162,8 @@ fun ProjectMenuDialog(
             Column {
                 MenuRow(Icons.Filled.Edit, "编辑项目") { onDismiss(); onEdit() }
                 MenuRow(IcPushPin, if (project.pin == 0L) "置顶" else "取消置顶") { onDismiss(); onTogglePin() }
+                MenuRow(Icons.Filled.KeyboardArrowUp, "上移") { onDismiss(); onMoveUp() }
+                MenuRow(Icons.Filled.KeyboardArrowDown, "下移") { onDismiss(); onMoveDown() }
                 if (project.status == ProjectMath.ProjectStatus.ACTIVE) {
                     MenuRow(Icons.Filled.Check, "完成项目") { onDismiss(); onComplete() }
                     MenuRow(Icons.AutoMirrored.Filled.List, "归档项目") { onDismiss(); onArchive() }
