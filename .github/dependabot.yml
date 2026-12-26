@@ -27,3 +27,13 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      # Kotlin / CMP / AGP / SQLDelight 版本矩阵与 Gradle 8.9、compileSdk 35 强耦合（见 build.gradle.kts 与 docs/phase-a.md），需整体手动升级
+      - dependency-name: "org.jetbrains.kotlin*"
+      - dependency-name: "org.jetbrains.compose*"
+      - dependency-name: "com.android.*"
+      - dependency-name: "app.cash.sqldelight*"
+      # kotlinx-datetime 0.9.0 包含 TimeZoneContext 与 TransitionHandler API 重构，需手工评估迁移
+      - dependency-name: "org.jetbrains.kotlinx:kotlinx-datetime"
+      # libGDX 的 natives-desktop 带 classifier 不会被 Dependabot 同步更新，避免运行时版本错配
+      - dependency-name: "com.badlogicgames.gdx:*"

@@ -1,12 +1,15 @@
+@file:OptIn(ExperimentalTime::class)
+
 package io.github.wufei.yiqi.android
 
 import kotlinx.datetime.DatePeriod
-import kotlinx.datetime.Instant
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.minus
 import kotlinx.datetime.plus
 import kotlinx.datetime.toLocalDateTime
+import kotlin.time.ExperimentalTime
+import kotlin.time.Instant
 
 /** 时刻格式化：分组标题带日期与星期，行内到期标签带相对日期。 */
 object Ui {

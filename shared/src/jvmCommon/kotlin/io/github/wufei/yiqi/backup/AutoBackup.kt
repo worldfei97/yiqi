@@ -1,13 +1,16 @@
+@file:OptIn(ExperimentalTime::class)
+
 package io.github.wufei.yiqi.backup
 
 import io.github.wufei.yiqi.db.Db
-import kotlinx.datetime.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.number
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.json.JsonObject
 import java.io.File
 import java.io.IOException
+import kotlin.time.ExperimentalTime
+import kotlin.time.Instant
 
 /**
  * 自动本地备份管理器（Android / Windows 共用）：
@@ -172,7 +175,6 @@ object AutoBackup {
     }
 
     private fun timestamp(nowMillis: Long, zone: TimeZone): String {
-        @Suppress("DEPRECATION")
         val t = Instant.fromEpochMilliseconds(nowMillis).toLocalDateTime(zone)
         return "%04d%02d%02d-%02d%02d%02d".format(
             t.year, t.month.number, t.day, t.hour, t.minute, t.second,

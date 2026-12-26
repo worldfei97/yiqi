@@ -1,12 +1,15 @@
+@file:OptIn(ExperimentalTime::class)
+
 package io.github.wufei.yiqi.core
 
-import kotlinx.datetime.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.time.ExperimentalTime
+import kotlin.time.Instant
 
 /** 旧版 CoreInstrumentation 的月末/DST 断言平移，加上边界补充。 */
 class RecurrenceTest {
