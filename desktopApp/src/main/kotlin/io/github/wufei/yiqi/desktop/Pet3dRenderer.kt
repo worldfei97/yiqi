@@ -91,8 +91,8 @@ object Pet3dRenderer {
         lookY = y.coerceIn(-1f, 1f)
     }
 
-    fun start(modelPath: String) {
-        if (running && currentModel == modelPath) return
+    fun start(modelPath: String, forceReload: Boolean = false) {
+        if (!forceReload && running && currentModel == modelPath) return
         pendingModel = modelPath
         if (appAlive) {
             // 换模型：先让旧 app 退出，finally 里会自动拉起新的

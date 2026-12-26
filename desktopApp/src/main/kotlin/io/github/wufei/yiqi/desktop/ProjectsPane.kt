@@ -148,7 +148,7 @@ private fun toProjectTaskItem(
 /**
  * 正式多项目待办视图（Phase 2）：
  * - 项目列表来自正式 `projects` 表，支持状态筛选、搜索、待办批量转项目（手动预览转换）；
- * - 单项目详情支持待规划隔离、排期、多级子任务、提升子任务、连接图与三象图；
+ * - 单项目详情支持待排期隔离、排期、多级子任务、提升子任务、连接图与三象图；
  * - 项目归属待办域，不新增第五业务域。
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -192,6 +192,11 @@ fun ProjectsPane(
         )
     }
     var statusFilter by remember { mutableStateOf(ProjectListStatusFilter.ACTIVE) }
+    var crossView by remember { mutableStateOf<CrossProjectView?>(null) }
+    val today = remember(DesktopApp.minuteTick.value) { local(System.currentTimeMillis()).date }
+    val crossResults = remember(summaries, today, searchQuery) {
+        crossProjectTasks(summaries, searchQuery, today)
+    }
     val visibleProjects = remember(summaries, statusFilter, searchQuery) {
         ExplicitProjectModel.filterProjects(summaries, statusFilter, searchQuery)
     }
@@ -215,6 +220,12 @@ fun ProjectsPane(
     var deletingTask by remember { mutableStateOf<Tasks?>(null) }
     var deletingSub by remember { mutableStateOf<Pair<Subs, Int>?>(null) }
     var undoBanner by remember { mutableStateOf<DesktopUndoBanner?>(null) }
+    LaunchedEffect(undoBanner) {
+        if (undoBanner != null) {
+            delay(6000)
+            undoBanner = null
+        }
+    }
     var boardModal by remember { mutableStateOf(false) }
     var allDonePromptDismissedIds by remember { mutableStateOf(setOf<Long>()) }
     var showTemplatePicker by remember { mutableStateOf(false) }
@@ -304,7 +315,7 @@ fun ProjectsPane(
             else -> "未移动任何待办"
         }
         val warning = if (skipped.isNotEmpty()) {
-            "有 ${skipped.size} 条待规划待办尚未设置日期，已跳过移出；请先设日期后再移出项目"
+            "有 ${skipped.size} 条待排期待办尚未设置日期，已跳过移出；请先设日期后再移出项目"
         } else null
         undoBanner = DesktopUndoBanner(
             message = message,
@@ -452,15 +463,62 @@ fun ProjectsPane(
                         ).forEach { (filter, label) ->
                             FilterPill(
                                 label = label,
-                                selected = statusFilter == filter,
+                                selected = crossView == null && statusFilter == filter,
                                 dark = dark,
-                                onClick = { statusFilter = filter },
+                                onClick = { crossView = null; statusFilter = filter },
                             )
                             Spacer(Modifier.width(6.dp))
                         }
                     }
                     Spacer(Modifier.height(10.dp))
-                    if (visibleProjects.isEmpty()) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("跨项目", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        CrossProjectView.entries.forEach { view ->
+                            FilterPill(
+                                label = "${view.label} ${crossResults.getValue(view).size}",
+                                selected = crossView == view, dark = dark,
+                                onClick = { crossView = if (crossView == view) null else view },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    val group = crossView
+                    if (group != null) {
+                        val matches = crossResults.getValue(group)
+                        if (matches.isEmpty()) {
+                            EmptyMascotState(if (searchQuery.isBlank()) "没有${group.label}的任务" else "没有匹配的项目任务")
+                        } else {
+                            Text("进行中的项目 · 点击任务编辑日期或状态", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+                            val state = rememberLazyListState()
+                            LaunchedEffect(group, searchQuery) { state.scrollToItem(0) }
+                            Box(Modifier.fillMaxSize()) {
+                                LazyColumn(state = state, modifier = Modifier.fillMaxSize().padding(end = 10.dp)) {
+                                    items(matches.size, key = { matches[it].task._id }) { index ->
+                                        val (project, task) = matches[index]
+                                        Row(Modifier.fillMaxWidth().clickable { onEditTask(task._id, null, null, false) }
+                                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text(task.title, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                                Text(project.title, fontSize = 12.sp, color = Pal.projectTextTint(Color(project.color.toInt()), dark),
+                                                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable {
+                                                        onSearchChange("")
+                                                        onSelectProject(project._id)
+                                                    }.padding(vertical = 3.dp))
+                                            }
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(task.due?.let { "${dateHead(it)} ${timeOf(it)}" } ?: "排期…",
+                                                fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
+                                        }
+                                        HorizontalDivider(color = Pal.hairlineDivider(MaterialTheme.colorScheme))
+                                    }
+                                }
+                                DesktopVerticalScrollbar(state)
+                            }
+                        }
+                    } else if (visibleProjects.isEmpty()) {
                         val showBulkConvertHint = searchQuery.isBlank() &&
                             statusFilter != ProjectListStatusFilter.ARCHIVED &&
                             statusFilter != ProjectListStatusFilter.COMPLETED &&
@@ -547,7 +605,7 @@ fun ProjectsPane(
                 val summaryBits = buildList {
                     add(if (summary.totalTasks > 0) "主任务 ${summary.doneTasks}/${summary.totalTasks} ($progressText)" else "暂无任务")
                     if (summary.totalSubs > 0) add("子任务 $subtaskText")
-                    if (summary.unscheduledCount > 0) add("待规划 ${summary.unscheduledCount}")
+                    if (summary.unscheduledCount > 0) add("待排期 ${summary.unscheduledCount}")
                     if (proj.target_date != null) add("目标 ${projectTargetText(proj.target_date)}")
                 }
                 Column(Modifier.fillMaxSize()) {
@@ -691,7 +749,7 @@ fun ProjectsPane(
                                             Box(Modifier.fillMaxWidth(summary.progress.coerceIn(0f, 1f)).height(5.dp).clip(RoundedCornerShape(Pal.radiusCapsule)).background(tint))
                                         }
                                     }
-                                    Text("已完成 ${summary.doneTasks} · 未完成 ${summary.openTasks} · 已排期 ${summary.scheduledCount} · 待规划 ${summary.unscheduledCount}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                                    Text("已完成 ${summary.doneTasks} · 未完成 ${summary.openTasks} · 已排期 ${summary.scheduledCount} · 待排期 ${summary.unscheduledCount}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                                 }
                                 if (summary.totalSubs > 0) {
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -728,7 +786,7 @@ fun ProjectsPane(
                                     Text(nt.title, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        if (nt.due == null) "待规划" else nextBadge.text,
+                                        if (nt.due == null) "待排期" else nextBadge.text,
                                         fontSize = 12.sp,
                                         color = if (nextBadge.tone == TaskTimeBadgeTone.DANGER) Pal.dangerColor(dark) else MaterialTheme.colorScheme.outline,
                                         maxLines = 1,
@@ -814,9 +872,9 @@ fun ProjectsPane(
                     }
                     Spacer(Modifier.height(6.dp))
                     if (viewMode == ProjectViewMode.LIST) {
-                        // Phase 4.4 项目内快速添加：默认进入待规划（due = null），未排期不触发提醒
+                        // Phase 4.4 项目内快速添加：默认进入待排期（due = null），未排期不触发提醒
                         var quickText by remember(proj._id) { mutableStateOf(TextFieldValue("")) }
-                        var quickMode by remember(proj._id) { mutableIntStateOf(0) } // 0 待规划 1 今天 2 明天 3 选日期
+                        var quickMode by remember(proj._id) { mutableIntStateOf(0) } // 0 待排期 1 今天 2 明天 3 选日期
                         var quickExplicitProjectId by remember(proj._id) { mutableStateOf<Long?>(null) }
                         var quickFocused by remember(proj._id) { mutableStateOf(false) }
                         var quickSuppressed by remember(proj._id) { mutableStateOf(false) }
@@ -984,8 +1042,8 @@ fun ProjectsPane(
                                             Box(contentAlignment = Alignment.CenterStart) {
                                                 if (quickText.text.isEmpty()) {
                                                     Text(
-                                                        if (viewportPolicy.showQuickAddPlaceholderShort) "快速添加待办（默认待规划）"
-                                                        else "快速添加待办（默认待规划，可输入明天 15:00 #项目 !高）",
+                                                        if (viewportPolicy.showQuickAddPlaceholderShort) "快速添加待办（默认待排期）"
+                                                        else "快速添加待办（默认待排期，可输入明天 15:00 #项目 !高）",
                                                         fontSize = 12.5.sp,
                                                         color = MaterialTheme.colorScheme.outline,
                                                         maxLines = 1,
@@ -1000,7 +1058,7 @@ fun ProjectsPane(
                                         1 -> "今天"
                                         2 -> "明天"
                                         3 -> "选日期…"
-                                        else -> "待规划"
+                                        else -> "待排期"
                                     }
                                     if (quickExpanded) {
                                         Box {
@@ -1011,7 +1069,7 @@ fun ProjectsPane(
                                                 onClick = { quickPresetMenuOpen = true },
                                             )
                                             DropdownMenu(expanded = quickPresetMenuOpen, onDismissRequest = { quickPresetMenuOpen = false }) {
-                                                listOf(0 to "待规划", 1 to "今天", 2 to "明天", 3 to "选日期…").forEach { (mode, label) ->
+                                                listOf(0 to "待排期", 1 to "今天", 2 to "明天", 3 to "选日期…").forEach { (mode, label) ->
                                                     DropdownMenuItem(
                                                         text = { Text(label, maxLines = 1, softWrap = false) },
                                                         onClick = {
@@ -1086,7 +1144,7 @@ fun ProjectsPane(
                                                     if (quickParsed.end > quickParsed.due) "–${"%02d:%02d".format(local(quickParsed.end).hour, local(quickParsed.end).minute)}" else ""
                                                 Text(dateText, fontSize = 12.sp, color = tint, maxLines = 1, softWrap = false)
                                             } else {
-                                                Text(if (quickMode == 2) "明天 09:00（默认）" else if (quickMode == 1) "今天（默认）" else "待规划（默认）", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1, softWrap = false)
+                                                Text(if (quickMode == 2) "明天 09:00（默认）" else if (quickMode == 1) "今天（默认）" else "待排期（默认）", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1, softWrap = false)
                                             }
                                             Box(Modifier.size(8.dp).clip(CircleShape).background(projectTint(quickAnchorProject, dark)))
                                             Text(quickAnchorProject.title, fontSize = 12.sp, color = Pal.projectTextTint(Color(quickAnchorProject.color.toInt()), dark), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1137,7 +1195,7 @@ fun ProjectsPane(
                             ) {
                                 item("sec-unscheduled") {
                                     Text(
-                                        "待规划 (${unscheduledItems.size}) · 不计入今天、逾期和提醒",
+                                        "待排期 (${unscheduledItems.size}) · 不计入今天、逾期和提醒",
                                         fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.outline,
                                         modifier = Modifier.padding(top = 2.dp, bottom = 2.dp),
                                     )
@@ -1368,7 +1426,8 @@ fun ProjectsPane(
                             },
                             onScheduleUnscheduledToDate = { task, date ->
                                 val now = System.currentTimeMillis()
-                                val due = TaskTime.defaultDateDueMillis(date, desktopZone)
+                                val due = if (date == local(now).date) TaskTime.defaultTodayDueMillis(now, desktopZone)
+                                else TaskTime.defaultDateDueMillis(date, desktopZone)
                                 ProjectActions.scheduleMainTask(db, task._id, due, null, now)
                                 bump()
                             },
@@ -1423,7 +1482,10 @@ fun ProjectsPane(
                                 }.toSet()
                             },
                             onToggleTaskDone = { toggleDone(it) },
-                            onEditTask = { id -> onEditTask(id, null, null, false) },
+                            onEditTask = { id ->
+                                onFocusTaskChange(id)
+                                onEditTask(id, null, null, false)
+                            },
                             onChangeTaskPriority = { task, p -> updatePriority(task, p) },
                             onDeleteTask = { deletingTask = it },
                             onToggleSubDone = { sub -> ProjectActions.toggleSubtaskCascade(db, sub._id, sub.done == 0L, System.currentTimeMillis()); bump() },
@@ -1639,6 +1701,12 @@ private fun ProjectListCard(
                             }
                         }
                     }
+                    if (p.status == ProjectMath.ProjectStatus.ACTIVE) {
+                        item.summary.nextTask?.let { next ->
+                            Text("下一项 · ${next.task.title}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+                        }
+                    }
                     if (p.description.isNotBlank()) {
                         Text(p.description, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
                     }
@@ -1654,7 +1722,7 @@ private fun ProjectListCard(
                         } else {
                             Text(projectProgressText(item.summary.totalTasks, item.summary.progress), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Pal.projectTextTint(Color(p.color.toInt()), dark), maxLines = 1)
                             Text(
-                                "主任务 ${item.summary.doneTasks}/${item.summary.totalTasks} · 待规划 ${item.summary.unscheduledCount}",
+                                "主任务 ${item.summary.doneTasks}/${item.summary.totalTasks} · 待排期 ${item.summary.unscheduledCount}",
                                 fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -1667,6 +1735,13 @@ private fun ProjectListCard(
                 }
                 Spacer(Modifier.width(8.dp))
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    val lastActivity = remember(item) {
+                        maxOf(p.updated_at, item.allTasks.maxOfOrNull { it.task.updated_at } ?: 0L,
+                            item.subsByTask.values.maxOfOrNull { subs -> subs.maxOfOrNull { it.updated_at } ?: 0L } ?: 0L)
+                    }
+                    if (lastActivity > 0L) {
+                        Text("更新 ${followUpDateText(lastActivity)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     if (p.target_date != null) {
                         Text("目标 ${projectTargetText(p.target_date)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     }
@@ -1804,6 +1879,24 @@ private fun ProjectMainTaskCard(
                     }
                 }
                 Spacer(Modifier.width(8.dp))
+                if (!done) {
+                    var statusMenu by remember(t._id) { mutableStateOf(false) }
+                    Box {
+                        val current = ProjectMath.TaskExecStatus.normalize(t.exec_status, t.done)
+                        Text("${KanbanStatus.label(current)} ▾", fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.clickable { statusMenu = true }.padding(6.dp))
+                        DropdownMenu(expanded = statusMenu, onDismissRequest = { statusMenu = false }) {
+                            KanbanStatus.ALL.forEach { status ->
+                                DropdownMenuItem(text = { Text(KanbanStatus.label(status)) }, enabled = status != current, onClick = {
+                                    statusMenu = false
+                                    if (status == KanbanStatus.DONE) onToggleDone()
+                                    else if (ProjectActions.setTaskExecStatus(db, t._id, status, System.currentTimeMillis())) DesktopApp.bump()
+                                })
+                            }
+                        }
+                    }
+                }
                 Box {
                     Box(
                         Modifier.clip(RoundedCornerShape(Pal.radiusCapsule))
@@ -1840,7 +1933,7 @@ private fun ProjectMainTaskCard(
                         DropdownMenuItem(text = { Text("明天") }, onClick = { scheduleMenu = false; onSchedule(today.plus(DatePeriod(days = 1))) })
                         DropdownMenuItem(text = { Text("选择日期…") }, onClick = { scheduleMenu = false; pickDate = true })
                         if (t.due != null && onUnschedule != null) {
-                            DropdownMenuItem(text = { Text("取消排期（放回待规划）") }, onClick = { scheduleMenu = false; onUnschedule() })
+                            DropdownMenuItem(text = { Text("取消排期（放回待排期）") }, onClick = { scheduleMenu = false; onUnschedule() })
                         }
                     }
                 }
@@ -1866,7 +1959,7 @@ private fun ProjectMainTaskCard(
                             DesktopMenuItem("改期到今天", Icons.Filled.Edit) { iconMenuOpen = false; onSchedule(today) }
                             DesktopMenuItem("改期到明天") { iconMenuOpen = false; onSchedule(today.plus(DatePeriod(days = 1))) }
                             if (t.due != null && onUnschedule != null) {
-                                DesktopMenuItem("取消排期（放回待规划）") { iconMenuOpen = false; onUnschedule() }
+                                DesktopMenuItem("取消排期（放回待排期）") { iconMenuOpen = false; onUnschedule() }
                             }
                             DesktopMenuItem("移至项目…") { iconMenuOpen = false; onMoveToProject() }
                             DesktopMenuItem("上移", Icons.Filled.KeyboardArrowUp) { iconMenuOpen = false; onMoveUp() }
@@ -1972,7 +2065,7 @@ private fun ProjectMainTaskCard(
             DesktopMenuItem("改期到今天", Icons.Filled.Edit) { menuOpen = false; onSchedule(today) }
             DesktopMenuItem("改期到明天") { menuOpen = false; onSchedule(today.plus(DatePeriod(days = 1))) }
             if (t.due != null && onUnschedule != null) {
-                DesktopMenuItem("取消排期（放回待规划）") { menuOpen = false; onUnschedule() }
+                DesktopMenuItem("取消排期（放回待排期）") { menuOpen = false; onUnschedule() }
             }
             DesktopMenuItem("移至项目…") { menuOpen = false; onMoveToProject() }
             DesktopMenuItem("上移", Icons.Filled.KeyboardArrowUp) { menuOpen = false; onMoveUp() }

@@ -322,34 +322,7 @@ class SyncEngine(
         if (replay) LegacyDataGuard.finishReplay(db)
 
         // Step 2 · Push：按「每行已同步修订号」增量推送，避免整库回推与时钟漂移影响
-        // 旧版误删/解绑保护按稳定 UUID 生效：受保护项目不推送墓碑；受保护任务带 project_keep。
-        val protectedProjects = LegacyDataGuard.protectedProjectUuids(db)
-        val protectedTasks = LegacyDataGuard.protectedTaskUuids(db)
-        // 受损端可能先登录空账号。此时不能先把清理时间写到服务端，否则健康端首次拉取就会丢数据。
-        val awaitingOriginal = protectedTasks.filterTo(HashSet()) { LegacyDataGuard.cleanupBase(db, it) != null }
-        val localChanges = collectLocalChanges()
-            .filterNot {
-                when (it.table) {
-                    "projects" -> it.uuid in protectedProjects
-                    "tasks" -> it.uuid in awaitingOriginal
-                    "subs", "reminders" -> it.data.text("task_uuid") in awaitingOriginal
-                    "project_notes" -> it.data.text("project_uuid") in protectedProjects
-                    else -> false
-                }
-            }
-            .map { change ->
-                if (change.table == "tasks" && change.uuid in protectedTasks) {
-                    change.copy(
-                        data = buildJsonObject {
-                            change.data.forEach { (k, v) -> put(k, v) }
-                            put("project_keep", true)
-                        },
-                    )
-                } else {
-                    change
-                }
-            }
-            .filter { it.updatedAt > (state.pushed["${it.table}:${it.uuid}"] ?: Long.MIN_VALUE) && "${it.table}:${it.uuid}" !in appliedKeys }
+        val (localChanges, protectedProjects, awaitingOriginal) = pendingPush(appliedKeys)
         var pushed = 0
         var rejected = 0
         for (batch in localChanges.chunked(PUSH_BATCH)) {
@@ -1147,6 +1120,47 @@ class SyncEngine(
     // ---------------------------------------------------------------------
     // 本地变更收集（uuid 外键化）
     // ---------------------------------------------------------------------
+
+    /** 与实际推送共用修订与旧数据保护规则。不触发网络请求，不计算媒体文件数。 */
+    fun pendingPushCount(): Int = pendingPush(emptySet()).changes.size
+
+    private data class PendingPush(
+        val changes: List<SyncChange>,
+        val protectedProjects: Set<String>,
+        val awaitingOriginal: Set<String>,
+    )
+
+    private fun pendingPush(appliedKeys: Set<String>): PendingPush {
+        // 旧版误删/解绑保护按稳定 UUID 生效：受保护项目不推送墓碑；受保护任务带 project_keep。
+        val protectedProjects = LegacyDataGuard.protectedProjectUuids(db)
+        val protectedTasks = LegacyDataGuard.protectedTaskUuids(db)
+        // 受损端可能先登录空账号。此时不能先把清理时间写到服务端，否则健康端首次拉取就会丢数据。
+        val awaitingOriginal = protectedTasks.filterTo(HashSet()) { LegacyDataGuard.cleanupBase(db, it) != null }
+        val changes = collectLocalChanges()
+            .filterNot {
+                when (it.table) {
+                    "projects" -> it.uuid in protectedProjects
+                    "tasks" -> it.uuid in awaitingOriginal
+                    "subs", "reminders" -> it.data.text("task_uuid") in awaitingOriginal
+                    "project_notes" -> it.data.text("project_uuid") in protectedProjects
+                    else -> false
+                }
+            }
+            .map { change ->
+                if (change.table == "tasks" && change.uuid in protectedTasks) {
+                    change.copy(
+                        data = buildJsonObject {
+                            change.data.forEach { (k, v) -> put(k, v) }
+                            put("project_keep", true)
+                        },
+                    )
+                } else {
+                    change
+                }
+            }
+            .filter { it.updatedAt > (state.pushed["${it.table}:${it.uuid}"] ?: Long.MIN_VALUE) && "${it.table}:${it.uuid}" !in appliedKeys }
+        return PendingPush(changes, protectedProjects, awaitingOriginal)
+    }
 
     private fun collectLocalChanges(): List<SyncChange> {
         val result = ArrayList<SyncChange>()

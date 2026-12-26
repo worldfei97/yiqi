@@ -110,7 +110,10 @@ class SyncEngineTest {
             // ---- 注册并首次同步：自动生成 pre-sync 备份 ----
             val sessionA = deviceA.engine.register(baseUrl, "user@example.com", "secret123")
             assertEquals("user@example.com", sessionA.email)
+            val expectedPush = deviceA.engine.pendingPushCount()
             val first = deviceA.engine.syncNow(preSyncBackupDir = File(root, "backups"))
+            assertEquals(expectedPush, first.pushed)
+            assertEquals(0, deviceA.engine.pendingPushCount())
             assertNotNull(first.preSyncBackup, "首次同步应生成 pre-sync 备份")
             assertTrue(File(first.preSyncBackup!!).isFile)
             assertTrue(first.pushed >= 7, "四域实体与附件应全部推送，实际 ${first.pushed}")

@@ -816,6 +816,10 @@ class WindowsAudioRecorder(
             val rolling = FloatArray(WindowsAudio.WAVEFORM_BARS) { 0.08f }
             var lastUiUpdate = 0L
             try {
+                if (!running) {
+                    runCatching { tmp.delete() }
+                    return@Thread
+                }
                 FileOutputStream(tmp).use { out ->
                     while (running) {
                         val read = opened.read(buf, 0, buf.size)
@@ -853,8 +857,11 @@ class WindowsAudioRecorder(
                     running = false
                     val failedLine = line
                     line = null
+                    val pcm = tempPcmFile
+                    tempPcmFile = null
                     runCatching { failedLine?.stop() }
                     runCatching { failedLine?.close() }
+                    runCatching { pcm?.delete() }
                     active.remove(this)
                     javax.swing.SwingUtilities.invokeLater {
                         recording = false

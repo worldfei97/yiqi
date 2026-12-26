@@ -58,6 +58,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import kotlinx.datetime.LocalDate
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -225,10 +226,9 @@ fun HabitsPane(
     DisposableEffect(Unit) { onDispose { onModalStateChange(false) } }
     val habitScroll = rememberScrollState()
 
-    val now = System.currentTimeMillis()
-    val today = remember(version) { HabitMath.todayDate(now, desktopZone) }
-    val todayYmd = remember(today) { HabitMath.toYmd(today).toLong() }
-    val entries = remember(version) {
+    val minuteTick = DesktopApp.minuteTick.value
+    val today = remember(version, minuteTick) { HabitMath.todayDate(System.currentTimeMillis(), desktopZone) }
+    val entries = remember(version, today) {
         val habits = db.yiqi.habitsQueries.selectAliveHabits().executeAsList()
         val logsByHabit = db.yiqi.habit_logsQueries.selectAllLogs().executeAsList()
             .filter { it.deleted == 0L }
@@ -260,8 +260,10 @@ fun HabitsPane(
     }
 
     fun checkIn(habit: Habits, delta: Int? = null) {
-        val next = if (delta == null) HabitCheckIn.toggleSingleOrIncrement(habit, todayYmd, System.currentTimeMillis())
-        else HabitCheckIn.incrementDay(habit, todayYmd, delta, System.currentTimeMillis())
+        val checkInNow = System.currentTimeMillis()
+        val liveTodayYmd = HabitMath.todayYmd(checkInNow, desktopZone).toLong()
+        val next = if (delta == null) HabitCheckIn.toggleSingleOrIncrement(habit, liveTodayYmd, checkInNow)
+        else HabitCheckIn.incrementDay(habit, liveTodayYmd, delta, checkInNow)
         DesktopApp.bump()
         if (next >= habit.target_count.toInt().coerceAtLeast(1)) {
             DesktopPetController.onYiqiGoalCompleted(habit.title)
@@ -271,20 +273,15 @@ fun HabitsPane(
     val pending = entries.count { it.status.bucket == HabitMath.TodayBucket.DUE_PENDING }
     val completed = entries.count { it.status.bucket == HabitMath.TodayBucket.COMPLETED_TODAY }
     val todayTotal = pending + completed
+    var hideDone by remember { mutableStateOf(DesktopApp.prefValue("habit_hide_done").toBoolean()) }
     val todayCards = entries.filter {
-        it.status.bucket == HabitMath.TodayBucket.DUE_PENDING || it.status.bucket == HabitMath.TodayBucket.COMPLETED_TODAY
+        it.status.bucket == HabitMath.TodayBucket.DUE_PENDING || (!hideDone && it.status.bucket == HabitMath.TodayBucket.COMPLETED_TODAY)
     }
     val quotaMet = entries.filter { it.status.bucket == HabitMath.TodayBucket.WEEKLY_QUOTA_MET }
 
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         val contentWidth = if (maxWidth > 1180.dp) 1180.dp else maxWidth
-        val columns = when {
-            contentWidth < 700.dp -> 1
-            contentWidth < 1040.dp -> 2
-            else -> 3
-        }
-        val gridGap = 12.dp
-        val cardWidth = (contentWidth - 48.dp - gridGap * (columns - 1)) / columns
+        val columns = habitColumnCount(contentWidth.value)
         Column(Modifier.widthIn(max = 1180.dp).fillMaxSize().padding(horizontal = DesignTokens.pagePaddingH, vertical = DesignTokens.pagePaddingV)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text("习惯", fontSize = DesignTokens.pageTitle, fontWeight = FontWeight.SemiBold)
@@ -315,6 +312,12 @@ fun HabitsPane(
                     selected = filterMode == 1,
                     dark = dark,
                 ) { onFilterChange(1) }
+                if (filterMode == 0 && (completed > 0 || hideDone)) {
+                    HabitFilterPill(if (hideDone) "显示已完成 $completed" else "收起已完成 $completed", hideDone, dark) {
+                        hideDone = !hideDone
+                        DesktopApp.setPref("habit_hide_done", hideDone.toString())
+                    }
+                }
             }
             Spacer(Modifier.height(10.dp))
 
@@ -332,7 +335,7 @@ fun HabitsPane(
                     if (filterMode == 0) {
                         if (todayCards.isEmpty() && quotaMet.isEmpty()) {
                             Text(
-                                "今天没有待打卡的习惯，切到「全部」可看休息日与已归档习惯",
+                                if (hideDone && completed > 0) "今日打卡已完成" else "今天没有待打卡的习惯，切到「全部」可看休息日与已归档习惯",
                                 fontSize = 13.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(vertical = 24.dp),
@@ -350,7 +353,7 @@ fun HabitsPane(
                                 )
                                 HabitCardGrid(
                                     entries = group,
-                                    cardWidth = cardWidth,
+                                    columns = columns,
                                     dark = dark,
                                     tag = { null },
                                     onOpenDetail = { onOpenDetail(it.habit._id) },
@@ -372,7 +375,7 @@ fun HabitsPane(
                             if (quotaExpanded) {
                                 HabitCardGrid(
                                     entries = quotaMet,
-                                    cardWidth = cardWidth,
+                                    columns = columns,
                                     dark = dark,
                                     tag = { "本周已达标 · 可加练" },
                                     onOpenDetail = { onOpenDetail(it.habit._id) },
@@ -390,7 +393,7 @@ fun HabitsPane(
                             Text("进行中 ${active.size}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 6.dp))
                             HabitCardGrid(
                                 entries = active,
-                                cardWidth = cardWidth,
+                                columns = columns,
                                 dark = dark,
                                 tag = { entry ->
                                     when (entry.status.bucket) {
@@ -551,7 +554,8 @@ private fun HabitCard(
                         "${HabitCheckIn.freqSummary(h)} · 连续 ${entry.stats.currentDayStreak} 天"
                     }
                     val countPart = if (status.targetCount > 1) " · 今日 ${status.todayCount}/${status.targetCount}${h.unit}" else ""
-                    Text(streak + countPart, fontSize = 12.sp, color = if (status.isTodayCompleted) color else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val habitTextColor = Pal.projectTextTint(Color(h.color.toInt()), dark)
+                    Text(streak + countPart, fontSize = 12.sp, color = if (status.isTodayCompleted) habitTextColor else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -576,11 +580,11 @@ private fun HabitCard(
                     }
                 }
                 val showActions = hovered || focused || contextMenuOpen
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(end = 2.dp),
-                ) {
-                    if (showActions) {
+                if (showActions) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(end = 2.dp),
+                    ) {
                         DesktopTooltip("编辑习惯") {
                             IconButton(onClick = onEdit, modifier = Modifier.size(28.dp)) {
                                 Icon(Icons.Filled.Edit, "编辑习惯", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.outline)
@@ -591,9 +595,6 @@ private fun HabitCard(
                                 Icon(Icons.Filled.Delete, "删除", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.outline)
                             }
                         }
-                    } else {
-                        // 预留固定槽位，避免悬停时将右侧打卡按钮突然向左拽走导致误点删除
-                        Spacer(Modifier.width(56.dp))
                     }
                 }
                 if (status.targetCount > 1 && status.todayCount > 0) {
@@ -649,7 +650,7 @@ private fun HabitFilterPill(label: String, selected: Boolean, dark: Boolean, onC
 @Composable
 private fun HabitCardGrid(
     entries: List<DesktopHabitEntry>,
-    cardWidth: androidx.compose.ui.unit.Dp,
+    columns: Int,
     dark: Boolean,
     tag: (DesktopHabitEntry) -> String?,
     onOpenDetail: (DesktopHabitEntry) -> Unit,
@@ -658,25 +659,33 @@ private fun HabitCardGrid(
     onDecrement: (DesktopHabitEntry) -> Unit,
     onDelete: (DesktopHabitEntry) -> Unit,
 ) {
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        entries.forEach { entry ->
-            HabitCard(
-                dark = dark,
-                entry = entry,
-                extraTag = tag(entry),
-                modifier = Modifier.width(cardWidth),
-                onOpenDetail = { onOpenDetail(entry) },
-                onEdit = { onEdit(entry) },
-                onCheckIn = { onCheckIn(entry) },
-                onDecrement = { onDecrement(entry) },
-                onDelete = { onDelete(entry) },
-            )
+    // Row 在扣除边距、滚动条和列间距后分配实际像素，避免高 DPI 下取整导致换行。
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        entries.chunked(columns).forEach { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                row.forEach { entry ->
+                    HabitCard(
+                        dark = dark,
+                        entry = entry,
+                        extraTag = tag(entry),
+                        modifier = Modifier.weight(1f),
+                        onOpenDetail = { onOpenDetail(entry) },
+                        onEdit = { onEdit(entry) },
+                        onCheckIn = { onCheckIn(entry) },
+                        onDecrement = { onDecrement(entry) },
+                        onDelete = { onDelete(entry) },
+                    )
+                }
+                repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+            }
         }
     }
+}
+
+internal fun habitColumnCount(widthDp: Float) = when {
+    widthDp < 700f -> 1
+    widthDp < 1040f -> 2
+    else -> 3
 }
 
 @Composable
@@ -1072,8 +1081,8 @@ fun HabitDetailDialog(
     val habitColor = Pal.paint(Color(habit.color.toInt()), dark)
     var viewYear by remember(habitId) { mutableIntStateOf(today.year) }
     var viewMonth by remember(habitId) { mutableIntStateOf(today.month.number) }
-    val monthCells = remember(habitId, version, viewYear, viewMonth) { HabitMath.monthCalendar(habit, logs, viewYear, viewMonth, today) }
-    val heatmap = remember(habitId, version) { HabitMath.yearHeatmap(habit, logs, today, weeks = 53) }
+    val monthCells = remember(habitId, version, viewYear, viewMonth, today) { HabitMath.monthCalendar(habit, logs, viewYear, viewMonth, today) }
+    val heatmap = remember(habitId, version, today) { HabitMath.yearHeatmap(habit, logs, today, weeks = 53) }
 
     fun shiftMonth(delta: Int) {
         val total = viewYear * 12 + (viewMonth - 1) + delta
@@ -1318,9 +1327,8 @@ fun HabitDetailDialog(
                         }
                     }
                     hoveredHeatCell?.let { hc ->
-                        val unitLabel = habit.unit.ifBlank { "次" }
                         Text(
-                            "${hc.date} · ${if (hc.count > 0) "已打卡 ${hc.count}/${habit.target_count} $unitLabel" else if (hc.level < 0) "休息日" else "未打卡"}",
+                            formatHabitHeatmapTooltip(hc, today, habit.target_count, habit.unit),
                             fontSize = 11.5.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -1359,4 +1367,20 @@ private fun StatMetric(value: String, label: String, color: Color, modifier: Mod
         Text(value, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
+}
+
+internal fun formatHabitHeatmapTooltip(
+    hc: HabitMath.HeatmapCell,
+    today: LocalDate,
+    targetCount: Long,
+    unit: String,
+): String {
+    val unitLabel = unit.ifBlank { "次" }
+    val status = when {
+        hc.count > 0 -> "已打卡 ${hc.count}/$targetCount $unitLabel"
+        hc.date > today -> "未来日期"
+        !hc.scheduled -> "休息日"
+        else -> "未打卡"
+    }
+    return "${hc.date} · $status"
 }

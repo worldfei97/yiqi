@@ -939,4 +939,30 @@ class Phase4TaskEfficiencyTest {
             db.driver.close()
         }
     }
+
+    @Test fun datedCopyAndReminderBatchRespectScheduleAndCompletion() {
+        val db = newDb()
+        try {
+            val id = insertTask(db, "会议", baseNow, baseNow + 1_800_000)
+            val unscheduled = insertTask(db, "待排期", null)
+            val done = insertTask(db, "已完成", baseNow)
+            val deleted = insertTask(db, "已删除", baseNow)
+            markDone(db, done, baseNow)
+            softDeleteTask(db, deleted)
+            Reminds.replace(db, id, listOf(30), baseNow)
+            val date = LocalDate(2026, 12, 18)
+            val copy = assertNotNull(TaskActions.duplicateTask(db, id, baseNow, targetDate = date, zone = zone))
+            assertEquals(ms(date, 10, 0), task(db, copy).due)
+            assertEquals(ms(date, 10, 30), task(db, copy).end)
+            assertEquals(baseNow, task(db, id).due)
+            assertEquals(listOf(30), Reminds.load(db, copy))
+            val ids = setOf(id, copy, done, deleted, unscheduled)
+            assertEquals(2, TaskActions.replaceScheduledReminders(db, ids, listOf(5), baseNow + 1))
+            assertEquals(0, TaskActions.replaceScheduledReminders(db, ids, listOf(5), baseNow + 2))
+            for (skipped in listOf(unscheduled, done, deleted)) assertTrue(Reminds.load(db, skipped).isEmpty())
+            assertEquals(2, TaskActions.replaceScheduledReminders(db, ids, emptyList(), baseNow + 3))
+        } finally {
+            db.driver.close()
+        }
+    }
 }

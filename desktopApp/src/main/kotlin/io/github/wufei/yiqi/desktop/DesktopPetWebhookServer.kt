@@ -15,6 +15,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 data class WebhookThinkingPayload(
     val source: String,
@@ -70,8 +71,9 @@ class DesktopPetWebhookServer(
     fun start(port: Int): Result<Int> = runCatching {
         stop()
         val srv = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), port), 16)
-        val exec = Executors.newSingleThreadExecutor { r ->
-            Thread(r, "yiqi-pet-webhook").apply { isDaemon = true }
+        val threadCounter = AtomicInteger(0)
+        val exec = Executors.newFixedThreadPool(2) { r ->
+            Thread(r, "yiqi-pet-webhook-${threadCounter.incrementAndGet()}").apply { isDaemon = true }
         }
         srv.executor = exec
 
@@ -98,49 +100,90 @@ class DesktopPetWebhookServer(
     }
 
     private fun handleStatus(ex: HttpExchange) {
-        if (!ex.requestMethod.equals("GET", ignoreCase = true)) {
-            sendJson(ex, 405, buildJsonObject { put("ok", false); put("error", "method not allowed") })
-            return
+        try {
+            if (!ex.requestMethod.equals("GET", ignoreCase = true)) {
+                sendJson(ex, 405, buildJsonObject { put("ok", false); put("error", "method not allowed") })
+                return
+            }
+            val payload = buildJsonObject {
+                put("ok", true)
+                handler.statusJson().forEach { (k, v) -> put(k, v) }
+            }
+            sendJson(ex, 200, payload)
+        } catch (_: Throwable) {
+            runCatching { sendJson(ex, 500, buildJsonObject { put("ok", false); put("error", "internal error") }) }
+        } finally {
+            runCatching { ex.close() }
         }
-        val payload = buildJsonObject {
-            put("ok", true)
-            handler.statusJson().forEach { (k, v) -> put(k, v) }
-        }
-        sendJson(ex, 200, payload)
     }
 
     private fun handleIdle(ex: HttpExchange) {
-        if (!ex.requestMethod.equals("POST", ignoreCase = true)) {
-            sendJson(ex, 405, buildJsonObject { put("ok", false); put("error", "method not allowed") })
-            return
+        try {
+            if (!ex.requestMethod.equals("POST", ignoreCase = true)) {
+                sendJson(ex, 405, buildJsonObject { put("ok", false); put("error", "method not allowed") })
+                return
+            }
+            if (!checkOriginAndMediaType(ex, checkContentType = false)) return
+            if (!checkAuth(ex)) return
+            readLimitedBody(ex) // drain body cleanly
+            handler.onIdle()
+            sendJson(ex, 200, buildJsonObject { put("ok", true) })
+        } catch (_: Throwable) {
+            runCatching { sendJson(ex, 500, buildJsonObject { put("ok", false); put("error", "internal error") }) }
+        } finally {
+            runCatching { ex.close() }
         }
-        if (!checkAuth(ex)) return
-        readLimitedBody(ex) // drain body cleanly
-        handler.onIdle()
-        sendJson(ex, 200, buildJsonObject { put("ok", true) })
     }
 
     private fun handlePost(ex: HttpExchange, action: (JsonObject) -> Unit) {
-        if (!ex.requestMethod.equals("POST", ignoreCase = true)) {
-            sendJson(ex, 405, buildJsonObject { put("ok", false); put("error", "method not allowed") })
-            return
+        try {
+            if (!ex.requestMethod.equals("POST", ignoreCase = true)) {
+                sendJson(ex, 405, buildJsonObject { put("ok", false); put("error", "method not allowed") })
+                return
+            }
+            if (!checkOriginAndMediaType(ex, checkContentType = true)) return
+            if (!checkAuth(ex)) return
+            val raw = readLimitedBody(ex)
+            if (raw == null) {
+                sendJson(ex, 413, buildJsonObject { put("ok", false); put("error", "payload too large") })
+                return
+            }
+            val obj = runCatching {
+                if (raw.isBlank()) JsonObject(emptyMap())
+                else Json.parseToJsonElement(raw).jsonObject
+            }.getOrNull()
+            if (obj == null) {
+                sendJson(ex, 400, buildJsonObject { put("ok", false); put("error", "invalid json") })
+                return
+            }
+            action(obj)
+            sendJson(ex, 200, buildJsonObject { put("ok", true) })
+        } catch (_: Throwable) {
+            runCatching { sendJson(ex, 500, buildJsonObject { put("ok", false); put("error", "internal error") }) }
+        } finally {
+            runCatching { ex.close() }
         }
-        if (!checkAuth(ex)) return
-        val raw = readLimitedBody(ex)
-        if (raw == null) {
-            sendJson(ex, 413, buildJsonObject { put("ok", false); put("error", "payload too large") })
-            return
+    }
+
+    private fun checkOriginAndMediaType(ex: HttpExchange, checkContentType: Boolean): Boolean {
+        val origin = ex.requestHeaders.getFirst("Origin")?.trim().orEmpty()
+        if (origin.isNotEmpty()) {
+            sendJson(ex, 403, buildJsonObject { put("ok", false); put("error", "forbidden origin") })
+            return false
         }
-        val obj = runCatching {
-            if (raw.isBlank()) JsonObject(emptyMap())
-            else Json.parseToJsonElement(raw).jsonObject
-        }.getOrNull()
-        if (obj == null) {
-            sendJson(ex, 400, buildJsonObject { put("ok", false); put("error", "invalid json") })
-            return
+        val secFetchSite = ex.requestHeaders.getFirst("Sec-Fetch-Site")?.trim().orEmpty()
+        if (secFetchSite.isNotEmpty() && !secFetchSite.equals("none", ignoreCase = true)) {
+            sendJson(ex, 403, buildJsonObject { put("ok", false); put("error", "forbidden origin") })
+            return false
         }
-        action(obj)
-        sendJson(ex, 200, buildJsonObject { put("ok", true) })
+        if (checkContentType) {
+            val ct = ex.requestHeaders.getFirst("Content-Type")?.trim()?.lowercase().orEmpty()
+            if (ct.isNotEmpty() && !ct.startsWith("application/json")) {
+                sendJson(ex, 415, buildJsonObject { put("ok", false); put("error", "unsupported media type") })
+                return false
+            }
+        }
+        return true
     }
 
     private fun checkAuth(ex: HttpExchange): Boolean {

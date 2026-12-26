@@ -99,11 +99,31 @@ fun SettingsPane(
     selectedCategory: SettingsCategory = SettingsCategory.APPEARANCE,
     onSelectCategory: (SettingsCategory) -> Unit = {},
     onModalStateChange: (Boolean) -> Unit = {},
+    searchFocus: FocusRequester = remember { FocusRequester() },
 ) {
     var localCategory by remember { mutableStateOf(selectedCategory) }
     LaunchedEffect(selectedCategory) { localCategory = selectedCategory }
+    var settingsQuery by remember { mutableStateOf("") }
+    val categories = matchingSettings(settingsQuery)
+    LaunchedEffect(categories) {
+        if (categories.isNotEmpty() && localCategory !in categories) {
+            localCategory = categories.first()
+        }
+    }
     val activeCategory = localCategory
+    @Composable
+    fun SettingsSearch(modifier: Modifier) {
+        OutlinedTextField(
+            value = settingsQuery, onValueChange = { settingsQuery = it }, singleLine = true,
+            placeholder = { Text("搜索设置", fontSize = 13.sp) },
+            modifier = modifier.focusRequester(searchFocus),
+            trailingIcon = if (settingsQuery.isEmpty()) null else ({
+                TextButton(onClick = { settingsQuery = "" }) { Text("×") }
+            }),
+        )
+    }
     fun selectCat(cat: SettingsCategory) {
+        settingsQuery = ""
         localCategory = cat
         onSelectCategory(cat)
     }
@@ -116,6 +136,7 @@ fun SettingsPane(
     var trashAutoPurge by remember { mutableStateOf(DesktopApp.prefTrashAutoPurge()) }
     var backupCount by remember { mutableIntStateOf(DesktopApp.listAutoBackups().size) }
     var message by remember { mutableStateOf("") }
+    var reminderNotice by remember { mutableStateOf("") }
     var showExportPassword by remember { mutableStateOf(false) }
     var exportPassword by remember { mutableStateOf("") }
     var exportPasswordConfirm by remember { mutableStateOf("") }
@@ -144,44 +165,92 @@ fun SettingsPane(
     LaunchedEffect(capturingHotkey, showExportPassword, pendingImportBytes, pendingPlainImportBytes, syncModalOpen) {
         onModalStateChange(capturingHotkey || showExportPassword || pendingImportBytes != null || pendingPlainImportBytes != null || syncModalOpen)
     }
+    LaunchedEffect(activeCategory) {
+        if (capturingHotkey) {
+            capturingHotkey = false
+            hotkeyCaptureHint = ""
+            DesktopApp.resumeHotkeyAfterCapture()
+        }
+    }
     DisposableEffect(Unit) {
         onDispose {
-            if (capturingHotkey) DesktopApp.resumeHotkeyAfterCapture()
+            if (capturingHotkey) {
+                capturingHotkey = false
+                DesktopApp.resumeHotkeyAfterCapture()
+            }
             onModalStateChange(false)
         }
     }
 
+    fun handleHotkeyCaptureEvent(ev: androidx.compose.ui.input.key.KeyEvent): Boolean {
+        if (!capturingHotkey || ev.type != KeyEventType.KeyDown) return false
+        if (ev.key == Key.Escape) {
+            capturingHotkey = false
+            hotkeyCaptureHint = ""
+            DesktopApp.resumeHotkeyAfterCapture()
+            return true
+        }
+        val awt = ev.nativeKeyEvent as? AwtKeyEvent ?: return true
+        val vk = awt.keyCode
+        if (vk == AwtKeyEvent.VK_CONTROL || vk == AwtKeyEvent.VK_ALT ||
+            vk == AwtKeyEvent.VK_SHIFT || vk == AwtKeyEvent.VK_META ||
+            vk == AwtKeyEvent.VK_WINDOWS || vk == AwtKeyEvent.VK_UNDEFINED
+        ) {
+            return true
+        }
+        var mods = 0
+        if (ev.isCtrlPressed) mods = mods or WinUser.MOD_CONTROL
+        if (ev.isAltPressed) mods = mods or WinUser.MOD_ALT
+        if (ev.isShiftPressed) mods = mods or WinUser.MOD_SHIFT
+        if (ev.isMetaPressed) mods = mods or WinUser.MOD_WIN
+        if (mods != 0) {
+            hotkeyCaptureHint = ""
+            DesktopApp.updateHotkey(HotkeySpec(mods, HotkeySpec.fromAwtKeyCode(vk)))
+            capturingHotkey = false
+        } else {
+            hotkeyCaptureHint = "请至少按住 Ctrl / Alt / Shift / Win 中的一个修饰键"
+        }
+        return true
+    }
+
     fun performImport(bytes: ByteArray, password: String?) {
+        if (backupBusy) return
+        backupBusy = true
+        message = "正在导入备份…"
         scope.launch(Dispatchers.Swing) {
-            runCatching {
-                val result = withContext(Dispatchers.IO) {
-                    val safety = DesktopApp.writeSafetyBackup("pre-import")
-                    val res = Backup.importFrom(
-                        bytes,
-                        DesktopApp.db,
-                        DesktopApp.mediaDir,
-                        safety.absolutePath,
-                        password = password,
-                    )
-                    DesktopApp.importStylePrefs(res.settings?.jsonObject)
-                    DesktopApp.ensureUnfiledList()
-                    SchemaMigrations.backfillUuids(DesktopApp.db, System.currentTimeMillis())
-                    DesktopApp.resetReminderRuntimeAfterImport()
-                    res
+            try {
+                runCatching {
+                    val result = withContext(Dispatchers.IO) {
+                        val safety = DesktopApp.writeSafetyBackup("pre-import")
+                        val res = Backup.importFrom(
+                            bytes,
+                            DesktopApp.db,
+                            DesktopApp.mediaDir,
+                            safety.absolutePath,
+                            password = password,
+                        )
+                        DesktopApp.importStylePrefs(res.settings?.jsonObject)
+                        DesktopApp.ensureUnfiledList()
+                        SchemaMigrations.backfillUuids(DesktopApp.db, System.currentTimeMillis())
+                        DesktopApp.resetReminderRuntimeAfterImport()
+                        res
+                    }
+                    DesktopApp.bump()
+                    backupCount = DesktopApp.listAutoBackups().size
+                    message = "已导入 ${result.ideas} 条想法、${result.tasks} 条待办、${result.habits} 个习惯、${result.notes} 条记事\n导入前安全副本：${result.safety}"
+                }.onFailure {
+                    if (password != null) {
+                        // 密码错误/文件损坏时重新打开密码框，方便直接重试
+                        pendingImportBytes = bytes
+                        importPassword = ""
+                        importPasswordError = it.message
+                        message = ""
+                    } else {
+                        message = "导入失败：${it.message}"
+                    }
                 }
-                DesktopApp.bump()
-                backupCount = DesktopApp.listAutoBackups().size
-                message = "已导入 ${result.ideas} 条想法、${result.tasks} 条待办、${result.habits} 个习惯、${result.notes} 条记事\n导入前安全副本：${result.safety}"
-            }.onFailure {
-                if (password != null) {
-                    // 密码错误/文件损坏时重新打开密码框，方便直接重试
-                    pendingImportBytes = bytes
-                    importPassword = ""
-                    importPasswordError = it.message
-                    message = ""
-                } else {
-                    message = "导入失败：${it.message}"
-                }
+            } finally {
+                backupBusy = false
             }
         }
     }
@@ -223,6 +292,27 @@ fun SettingsPane(
                                         onClick = {
                                             Pal.themeMode = idx
                                             DesktopApp.setPref("theme_mode", idx.toString())
+                                        },
+                                        icon = {},
+                                        shape = SegmentedButtonDefaults.itemShape(idx, 3),
+                                    ) { Text(label, fontSize = 12.sp) }
+                                }
+                            }
+                        }
+                        HorizontalDivider(color = divColor)
+                        AdaptiveSettingRow(
+                            title = "界面字号",
+                            description = "调整主窗口文字大小，不改变系统缩放。",
+                        ) { stacked ->
+                            SingleChoiceSegmentedButtonRow(
+                                if (stacked) Modifier.widthIn(max = 260.dp).fillMaxWidth() else Modifier.width(210.dp),
+                            ) {
+                                listOf(90 to "小", 100 to "标准", 110 to "大").forEachIndexed { idx, (size, label) ->
+                                    SegmentedButton(
+                                        selected = DesktopApp.textScalePercent.value == size,
+                                        onClick = {
+                                            DesktopApp.textScalePercent.value = size
+                                            DesktopApp.setPref("text_scale", size.toString())
                                         },
                                         icon = {},
                                         shape = SegmentedButtonDefaults.itemShape(idx, 3),
@@ -368,7 +458,7 @@ fun SettingsPane(
                             }
                             OutlinedButton(onClick = {
                                 DesktopApp.scheduleTestReminder5s()
-                                message = "已安排 5 秒后弹出测试提醒"
+                                reminderNotice = "已安排 5 秒后弹出测试提醒"
                             }) { Text("5 秒测试") }
                         }
                         HorizontalDivider(color = divColor)
@@ -387,8 +477,8 @@ fun SettingsPane(
                                 else autostartMsg = "写入注册表失败"
                             })
                         }
-                        if (message.isNotBlank()) {
-                            Text(message, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                        if (reminderNotice.isNotBlank()) {
+                            Text(reminderNotice, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                         }
                     }
                 }
@@ -416,35 +506,7 @@ fun SettingsPane(
                                     modifier = Modifier
                                         .focusRequester(hotkeyFocus)
                                         .focusable()
-                                        .onPreviewKeyEvent { ev ->
-                                            if (!capturingHotkey || ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                                            if (ev.key == Key.Escape) {
-                                                capturingHotkey = false
-                                                DesktopApp.resumeHotkeyAfterCapture()
-                                                return@onPreviewKeyEvent true
-                                            }
-                                            val awt = ev.nativeKeyEvent as? AwtKeyEvent ?: return@onPreviewKeyEvent true
-                                            val vk = awt.keyCode
-                                            if (vk == AwtKeyEvent.VK_CONTROL || vk == AwtKeyEvent.VK_ALT ||
-                                                vk == AwtKeyEvent.VK_SHIFT || vk == AwtKeyEvent.VK_META ||
-                                                vk == AwtKeyEvent.VK_WINDOWS || vk == AwtKeyEvent.VK_UNDEFINED
-                                            ) {
-                                                return@onPreviewKeyEvent true
-                                            }
-                                            var mods = 0
-                                            if (ev.isCtrlPressed) mods = mods or WinUser.MOD_CONTROL
-                                            if (ev.isAltPressed) mods = mods or WinUser.MOD_ALT
-                                            if (ev.isShiftPressed) mods = mods or WinUser.MOD_SHIFT
-                                            if (ev.isMetaPressed) mods = mods or WinUser.MOD_WIN
-                                            if (mods != 0) {
-                                                hotkeyCaptureHint = ""
-                                                DesktopApp.updateHotkey(HotkeySpec(mods, HotkeySpec.fromAwtKeyCode(vk)))
-                                                capturingHotkey = false
-                                            } else {
-                                                hotkeyCaptureHint = "请至少按住 Ctrl / Alt / Shift / Win 中的一个修饰键"
-                                            }
-                                            true
-                                        },
+                                        .onPreviewKeyEvent(::handleHotkeyCaptureEvent),
                                 ) {
                                     Text(if (capturingHotkey) "请按下组合键 (Esc取消)…" else "修改热键", fontSize = 12.sp)
                                 }
@@ -583,6 +645,13 @@ fun SettingsPane(
                                 Text("玩全屏游戏或全屏看视频时自动隐身，退出后恢复", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                             }
                             Switch(petHideFs, onCheckedChange = { DesktopPetController.setHideOnFullscreen(it) })
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Text("专注写作时隐藏桌宠", fontSize = 15.sp, modifier = Modifier.weight(1f))
+                            Switch(DesktopPetController.hideWhileWriting.value, onCheckedChange = {
+                                DesktopPetController.hideWhileWriting.value = it
+                                DesktopApp.setPref("pet_hide_writing", it.toString())
+                            })
                         }
                         HorizontalDivider(color = divColor)
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -765,7 +834,11 @@ fun SettingsPane(
                             })
                         }
                         if (message.isNotBlank()) {
-                            Text(message, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                message,
+                                fontSize = 12.sp,
+                                color = if (message.contains("失败")) Pal.dangerColor(dark) else MaterialTheme.colorScheme.primary,
+                            )
                         }
                     }
                 }
@@ -792,7 +865,7 @@ fun SettingsPane(
         }
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize().onPreviewKeyEvent(::handleHotkeyCaptureEvent)) {
         val wide = isWideSettingsLayout(maxWidth.value)
         if (wide) {
             Row(Modifier.fillMaxSize()) {
@@ -802,7 +875,9 @@ fun SettingsPane(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text("设置", fontSize = DesignTokens.pageTitle, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp, bottom = 10.dp))
-                    SettingsCategory.entries.forEach { cat ->
+                    SettingsSearch(Modifier.fillMaxWidth().padding(bottom = 6.dp))
+                    if (categories.isEmpty()) Text("无匹配分类", fontSize = 13.sp)
+                    categories.forEach { cat ->
                         val selected = activeCategory == cat
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -840,12 +915,16 @@ fun SettingsPane(
             }
         } else {
             Column(Modifier.fillMaxSize().padding(horizontal = DesignTokens.pagePaddingH, vertical = DesignTokens.pagePaddingV)) {
-                Text("设置", fontSize = DesignTokens.pageTitle, fontWeight = FontWeight.SemiBold)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Text("设置", fontSize = DesignTokens.pageTitle, fontWeight = FontWeight.SemiBold)
+                    SettingsSearch(Modifier.width(220.dp))
+                    if (categories.isEmpty()) Text("无匹配分类", fontSize = 13.sp)
+                }
                 Spacer(Modifier.height(10.dp))
                 val tabs = rememberScrollState()
                 val tabGap = 6.dp
                 val available = this@BoxWithConstraints.maxWidth - DesignTokens.pagePaddingH * 2
-                val overflow = available < (86.dp + tabGap) * SettingsCategory.entries.size - tabGap
+                val overflow = available < (86.dp + tabGap) * categories.size - tabGap
                 val viewport = if (overflow) available - 60.dp else available
                 val visibleCount = ((viewport + tabGap) / (86.dp + tabGap)).toInt().coerceIn(1, SettingsCategory.entries.size)
                 val tabWidth = (viewport + tabGap) / visibleCount - tabGap
@@ -868,7 +947,7 @@ fun SettingsPane(
                         horizontalArrangement = Arrangement.spacedBy(tabGap),
                         modifier = Modifier.weight(1f).horizontalScroll(tabs),
                     ) {
-                        SettingsCategory.entries.forEach { cat ->
+                        categories.forEach { cat ->
                             val selected = activeCategory == cat
                             val requester = remember { BringIntoViewRequester() }
                             LaunchedEffect(selected, tabs.viewportSize) {
@@ -1101,7 +1180,11 @@ private fun AboutInfoRow(label: String, value: String) {
 
 /** Windows 宽屏回收站主工作区（想法/待办/项目/习惯/记事恢复与彻底删除，清空时同步清理闲置媒体）。 */
 @Composable
-fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
+fun TrashPane(
+    version: Long,
+    onModalStateChange: (Boolean) -> Unit = {},
+    searchFocus: FocusRequester = remember { FocusRequester() },
+) {
     val db = DesktopApp.db
     val dissolve = LocalDissolveController.current
     var deletedIdeas by remember { mutableStateOf<List<io.github.wufei.yiqi.db.Ideas>>(emptyList()) }
@@ -1215,7 +1298,7 @@ fun TrashPane(version: Long, onModalStateChange: (Boolean) -> Unit = {}) {
                 Text("已开启 30 天自动清理：删除满 30 天的项目将自动永久移除", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
             }
             Spacer(Modifier.height(10.dp))
-            val trashSearchFocus = remember { FocusRequester() }
+            val trashSearchFocus = searchFocus
             DesktopSearchBox(
                 value = trashSearch,
                 onValueChange = { trashSearch = it },
@@ -1570,4 +1653,16 @@ private fun TrashTabSelector(
             }
         }
     }
+}
+internal fun matchingSettings(query: String): List<SettingsCategory> = SettingsCategory.entries.filter { category ->
+    val keywords = when (category) {
+        SettingsCategory.APPEARANCE -> "主题 浅色 深色 字号 文字大小 密度 布局 强调色 动效"
+        SettingsCategory.REMINDERS -> "通知 闹钟 强提醒 开机自启 时长 系统"
+        SettingsCategory.SHORTCUTS -> "全局热键 速记 快捷键 Ctrl"
+        SettingsCategory.PET -> "宠物 桌宠 番茄钟 全屏 专注 写作 隐藏 VRM 角色"
+        SettingsCategory.SYNC -> "登录 注册 设备 服务器 同步 账号 待上传"
+        SettingsCategory.BACKUP -> "导入 导出 还原 备份 恢复 自动 回收站 ZIP"
+        SettingsCategory.ABOUT -> "版本 关于 意栖"
+    }
+    (category.title + " " + keywords).contains(query.trim(), ignoreCase = true)
 }

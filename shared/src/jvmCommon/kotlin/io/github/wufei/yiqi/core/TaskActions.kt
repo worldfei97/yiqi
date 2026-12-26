@@ -320,6 +320,8 @@ object TaskActions {
         taskId: Long,
         nowMillis: Long,
         titleSuffix: String = " (副本)",
+        targetDate: LocalDate? = null,
+        zone: TimeZone = TimeZone.currentSystemDefault(),
     ): Long? {
         var newTaskId: Long? = null
         db.yiqi.transaction {
@@ -330,14 +332,17 @@ object TaskActions {
             } else {
                 0L
             }
+            val schedule = targetDate?.let {
+                TaskTime.shiftToDate(existing.due, existing.end, it, zone, 9, 0)
+            }
             val newTaskUuid = randomUuid()
             db.yiqi.tasksQueries.insertProjectTask(
                 title = existing.title + titleSuffix,
                 note = existing.note,
                 priority = existing.priority,
                 created = nowMillis,
-                due = existing.due,
-                end = existing.end,
+                due = schedule?.due ?: existing.due,
+                end = if (schedule == null) existing.end else schedule.end,
                 project_id = existing.project_id,
                 sort = newSort,
                 uuid = newTaskUuid,
@@ -413,5 +418,21 @@ object TaskActions {
             updated_at = nowMillis,
         )
         return db.yiqi.subsQueries.selectSubIdByUuid(newUuid).executeAsOneOrNull()
+    }
+
+    /** 多选提醒只影响未完成且有日期的待办，事务内重读，跳过同步期间失效的选择。 */
+    fun replaceScheduledReminders(db: Db, ids: Set<Long>, minutes: List<Int>, now: Long): Int {
+        require(minutes.all { it >= 0 })
+        var changed = 0
+        db.yiqi.transaction {
+            for (id in ids) {
+                val task = db.yiqi.tasksQueries.selectTaskById(id).executeAsOneOrNull() ?: continue
+                if (task.deleted != 0L || task.done != 0L || task.due == null) continue
+                if (Reminds.load(db, id).sorted() == minutes.distinct().sorted()) continue
+                Reminds.replace(db, id, minutes, now)
+                changed++
+            }
+        }
+        return changed
     }
 }

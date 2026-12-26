@@ -394,28 +394,31 @@ fun EditorDialog(
         } ?: emptyList()
     }
     // 子任务编辑起点快照：保存时只写用户真正改过/删除的行，绝不覆盖并发新增/修改
-    val subsBaseline = remember(existing) { existing?.let { SubtaskEditing.capture(db, it._id) } }
-    val initialTitle = remember(existing, prefillTitle) { existing?.title ?: prefillTitle ?: "" }
-    val initialNote = remember(existing, prefillNote) { existing?.note ?: prefillNote ?: "" }
+    var subsBaseline by remember(existing) { mutableStateOf(existing?.let { SubtaskEditing.capture(db, it._id) }) }
+    var initialTitle by remember(existing, prefillTitle) { mutableStateOf(existing?.title ?: prefillTitle ?: "") }
+    var initialNote by remember(existing, prefillNote) { mutableStateOf(existing?.note ?: prefillNote ?: "") }
     // 项目主任务允许 due = null（待排期）；普通待办维持 due 必填（默认今天时间）
-    val initialProjectId = remember(existing, prefillProjectId) { existing?.project_id ?: prefillProjectId }
-    val initialDue = remember(existing, prefillDue, initialProjectId) {
-        existing?.due ?: prefillDue ?: if (initialProjectId == null) TaskTime.defaultTodayDueMillis(System.currentTimeMillis(), desktopZone) else null
+    var initialProjectId by remember(existing, prefillProjectId) { mutableStateOf(existing?.project_id ?: prefillProjectId) }
+    var initialDue by remember(existing, prefillDue, initialProjectId) {
+        mutableStateOf(existing?.due ?: prefillDue ?: if (initialProjectId == null) TaskTime.defaultTodayDueMillis(System.currentTimeMillis(), desktopZone) else null)
     }
-    val initialEnd = remember(existing, prefillEnd) {
-        existing?.end?.takeIf { it > 0L } ?: prefillEnd?.takeIf { it > 0L }
+    var initialEnd by remember(existing, prefillEnd) {
+        mutableStateOf(existing?.end?.takeIf { it > 0L } ?: prefillEnd?.takeIf { it > 0L })
     }
-    val initialPriority = remember(existing, prefillPriority) { existing?.priority ?: prefillPriority ?: 0L }
+    var initialPriority by remember(existing, prefillPriority) { mutableStateOf(existing?.priority ?: prefillPriority ?: 0L) }
+    var initialListId by remember(existing) { mutableStateOf(existing?.list_id) }
 
     var title by remember(existing, prefillTitle) { mutableStateOf(initialTitle) }
     var note by remember(existing, prefillNote) { mutableStateOf(initialNote) }
-    val initialExecStatus = remember(existing) {
-        if (existing == null) ProjectMath.TaskExecStatus.TODO
-        else ProjectMath.TaskExecStatus.normalize(existing.exec_status, existing.done)
+    var initialExecStatus by remember(existing) {
+        mutableStateOf(
+            if (existing == null) ProjectMath.TaskExecStatus.TODO
+            else ProjectMath.TaskExecStatus.normalize(existing.exec_status, existing.done),
+        )
     }
     var doneDraft by remember(existing) { mutableStateOf(isTaskDoneFlag(existing?.done)) }
     var execStatusDraft by remember(existing) { mutableStateOf(initialExecStatus) }
-    val initialFollowUpDate = remember(existing) { existing?.follow_up_date }
+    var initialFollowUpDate by remember(existing) { mutableStateOf(existing?.follow_up_date) }
     var followUpDateDraft by remember(existing) { mutableStateOf(initialFollowUpDate) }
     var followUpPick by remember { mutableStateOf(false) }
     var followUpDatePick by remember { mutableStateOf(false) }
@@ -462,8 +465,8 @@ fun EditorDialog(
     val editingSubFocus = remember { FocusRequester() }
     val childSubFocus = remember { FocusRequester() }
     val dialogScroll = rememberScrollState()
-    val originalReminders = remember(existing) {
-        existing?.let { Reminds.load(db, it._id) } ?: listOf(0)
+    var originalReminders by remember(existing) {
+        mutableStateOf(existing?.let { Reminds.load(db, it._id) } ?: listOf(0))
     }
     var reminders by remember(existing) { mutableStateOf(originalReminders) }
     val currentProject = projectOptions.firstOrNull { it._id == projectId }
@@ -487,7 +490,7 @@ fun EditorDialog(
             matchRelatedNotes(snapshotNotes, queryTitle, projTitle)
         }
     }
-    val initialDone = isTaskDoneFlag(existing?.done)
+    var initialDone by remember(existing) { mutableStateOf(isTaskDoneFlag(existing?.done)) }
     // 用户显式触碰标记：即使重新选回原值/「无项目」，也视为主动意图，优先于并发远端值
     var projectTouchedFlag by remember(existing) { mutableStateOf(false) }
     var dueTouchedFlag by remember(existing) { mutableStateOf(false) }
@@ -504,9 +507,10 @@ fun EditorDialog(
         end != initialEnd ||
         priority != initialPriority ||
         projectId != initialProjectId ||
-        selectedListId != existing?.list_id ||
+        selectedListId != initialListId ||
         reminders != originalReminders ||
         newSubText.text.isNotBlank() || childSubText.text.isNotBlank() ||
+        (editingSubKey != null && editingSubValue.text.trim() != subs.firstOrNull { it.key == editingSubKey }?.title) ||
         subs.map { listOf(it.key, it.parentKey, it.title, it.done, it.priority) } !=
         baselineSubs.map { listOf(it.key, it.parentKey, it.title, it.done, it.priority) }
 
@@ -531,21 +535,68 @@ fun EditorDialog(
             runCatching { childSubFocus.requestFocus() }
         }
     }
-    // 远端同步/外部更新到达时：仅同步未改动（!hasChanges）的字段，避免覆盖用户正在编辑的草稿
+    // 远端同步/外部更新到达时：仅同步未改动（!hasChanges）的字段并同步推进基线，避免污染 hasChanges
     LaunchedEffect(dataVersion) {
         val id = existing?._id ?: return@LaunchedEffect
-        val fresh = db.yiqi.tasksQueries.selectTaskById(id).executeAsOneOrNull() ?: return@LaunchedEffect
+        val fresh = db.yiqi.tasksQueries.selectTaskById(id).executeAsOneOrNull()
+        if (fresh == null || fresh.deleted != 0L) {
+            if (!hasChanges) onClose()
+            return@LaunchedEffect
+        }
         if (!hasChanges) {
+            val freshDone = isTaskDoneFlag(fresh.done)
+            val freshExec = ProjectMath.TaskExecStatus.normalize(fresh.exec_status, fresh.done)
+            val freshEnd = fresh.end?.takeIf { it > 0L }
+            val freshReminders = Reminds.load(db, id)
+            val rawSubs = db.yiqi.subsQueries.selectForTask(id).executeAsList()
+            val aliveIds = rawSubs.mapTo(HashSet()) { s -> s._id }
+            val freshSubs = rawSubs.map { s ->
+                SubDraft(
+                    key = "sub-${s._id}",
+                    existingId = s._id,
+                    parentKey = s.parent_id?.takeIf { pid -> pid in aliveIds }?.let { pid -> "sub-$pid" },
+                    title = s.title,
+                    done = s.done != 0L,
+                    priority = Pal.normalizePriority(s.priority),
+                )
+            }
+
+            initialTitle = fresh.title
+            initialNote = fresh.note
+            initialDone = freshDone
+            initialExecStatus = freshExec
+            initialFollowUpDate = fresh.follow_up_date
+            initialListId = fresh.list_id
             title = fresh.title
             note = fresh.note
-            doneDraft = isTaskDoneFlag(fresh.done)
-            execStatusDraft = ProjectMath.TaskExecStatus.normalize(fresh.exec_status, fresh.done)
+            doneDraft = freshDone
+            execStatusDraft = freshExec
             followUpDateDraft = fresh.follow_up_date
-            if (!dueTouchedFlag) due = fresh.due
-            if (!endTouchedFlag) end = fresh.end?.takeIf { it > 0L }
-            if (!priorityTouchedFlag) priority = fresh.priority
-            if (!projectTouchedFlag) projectId = fresh.project_id
-            if (!remindersTouchedFlag) reminders = Reminds.load(db, id)
+            selectedListId = fresh.list_id
+            if (!dueTouchedFlag) {
+                initialDue = fresh.due
+                due = fresh.due
+            }
+            if (!endTouchedFlag) {
+                initialEnd = freshEnd
+                end = freshEnd
+            }
+            if (!priorityTouchedFlag) {
+                initialPriority = fresh.priority
+                priority = fresh.priority
+            }
+            if (!projectTouchedFlag) {
+                initialProjectId = fresh.project_id
+                projectId = fresh.project_id
+            }
+            if (!remindersTouchedFlag) {
+                originalReminders = freshReminders
+                reminders = freshReminders
+            }
+            projectOptions = db.yiqi.projectsQueries.selectAliveProjects().executeAsList()
+            subsBaseline = SubtaskEditing.capture(db, id)
+            baselineSubs = freshSubs
+            subs = freshSubs
         }
     }
 
@@ -630,8 +681,10 @@ fun EditorDialog(
 
     fun commitEditingSub() {
         val key = editingSubKey ?: return
-        val clean = editingSubValue.text
-        subs = subs.map { if (it.key == key) it.copy(title = clean) else it }
+        val clean = editingSubValue.text.trim()
+        if (clean.isNotEmpty()) {
+            subs = subs.map { if (it.key == key) it.copy(title = clean) else it }
+        }
         editingSubKey = null
         editingSubValue = TextFieldValue("")
     }
@@ -671,6 +724,7 @@ fun EditorDialog(
 
     fun saveDraft(returnToIdeas: Boolean = false) {
         if (title.isNotBlank()) {
+            commitEditingSub()
             appendPendingChild()
             val finalSubs = buildList {
                 addAll(subs.filter { it.title.isNotBlank() })
@@ -692,7 +746,7 @@ fun EditorDialog(
                     end = end,
                     endTouched = endTouchedFlag || end != initialEnd,
                     listId = selectedListId,
-                    listTouched = selectedListId != existing.list_id,
+                    listTouched = selectedListId != initialListId,
                     projectId = projectId,
                     projectTouched = projectTouchedFlag || projectId != initialProjectId,
                     done = doneDraft,
@@ -865,8 +919,7 @@ fun EditorDialog(
                         // 1. 完成状态及任务标题
                         Row(
                             verticalAlignment = Alignment.Top,
-                            modifier = Modifier.fillMaxWidth()
-                                .onFocusChanged { setInputFocused("note", it.isFocused) },
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
                             if (existing != null) {
                                 val doneInteraction = remember { MutableInteractionSource() }

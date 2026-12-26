@@ -65,6 +65,9 @@ internal fun resolveTaskListShortcut(
     if (hasAutocompleteOpen) {
         return if (key == Key.Escape && plain) TaskListShortcut.ESCAPE else TaskListShortcut.NONE
     }
+    if (hasDrawerOpen) {
+        return if (key == Key.Escape && plain) TaskListShortcut.ESCAPE else TaskListShortcut.NONE
+    }
     val hasTarget = focusedTaskId != null || selectedIds.isNotEmpty()
     if (key == Key.Escape && plain) {
         return if (hasSelectingMode || hasDrawerOpen) TaskListShortcut.ESCAPE else TaskListShortcut.NONE

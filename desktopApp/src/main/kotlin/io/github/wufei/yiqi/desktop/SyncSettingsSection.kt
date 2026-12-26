@@ -1,6 +1,7 @@
 package io.github.wufei.yiqi.desktop
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -110,6 +111,8 @@ fun SyncSettingsSection(
     var password by formState.passwordState
     var passwordVisible by formState.passwordVisibleState
     var busy by formState.busyState
+    val autoSyncRunning = DesktopApp.autoSyncRunningUi.value
+    val syncBusy = busy || autoSyncRunning
     var notice by formState.noticeState
     var showDevices by formState.showDevicesState
     var autoSync by formState.autoSyncState
@@ -184,67 +187,94 @@ fun SyncSettingsSection(
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.outline,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = serverUrl,
-                        onValueChange = { serverUrl = it },
-                        label = { Text("服务器地址") },
-                        placeholder = { Text("http://127.0.0.1:8742") },
-                        singleLine = true,
-                        isError = serverUrlError != null,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = softFieldColors(),
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = email,
-                        onValueChange = { email = it },
-                        label = { Text("邮箱") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = softFieldColors(),
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                if (serverUrlError != null) {
-                    Text(serverUrlError, fontSize = 12.sp, color = Pal.dangerColor(dark), modifier = Modifier.padding(start = 4.dp))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = { password = it },
-                        label = { Text("密码（至少 6 位）") },
-                        singleLine = true,
-                        visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            TextButton(
-                                onClick = { passwordVisible = !passwordVisible },
-                                contentPadding = PaddingValues(horizontal = 8.dp),
-                            ) { Text(if (passwordVisible) "隐藏" else "显示", fontSize = 12.sp) }
-                        },
-                        shape = RoundedCornerShape(16.dp),
-                        colors = softFieldColors(),
-                        modifier = Modifier.weight(1f).onPreviewKeyEvent { ev ->
-                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter && canSubmit) {
-                                authenticate(register = false)
-                                true
-                            } else {
-                                false
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val narrow = maxWidth < 560.dp
+                    val serverField: @Composable (Modifier) -> Unit = { mod ->
+                        OutlinedTextField(
+                            value = serverUrl,
+                            onValueChange = { serverUrl = it },
+                            label = { Text("服务器地址") },
+                            placeholder = { Text("http://127.0.0.1:8742") },
+                            singleLine = true,
+                            isError = serverUrlError != null,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = softFieldColors(),
+                            modifier = mod,
+                        )
+                    }
+                    val emailField: @Composable (Modifier) -> Unit = { mod ->
+                        OutlinedTextField(
+                            value = email,
+                            onValueChange = { email = it },
+                            label = { Text("邮箱") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = softFieldColors(),
+                            modifier = mod,
+                        )
+                    }
+                    val passwordField: @Composable (Modifier) -> Unit = { mod ->
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = { Text("密码（至少 6 位）") },
+                            singleLine = true,
+                            visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                TextButton(
+                                    onClick = { passwordVisible = !passwordVisible },
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
+                                ) { Text(if (passwordVisible) "隐藏" else "显示", fontSize = 12.sp) }
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            colors = softFieldColors(),
+                            modifier = mod.onPreviewKeyEvent { ev ->
+                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter && canSubmit) {
+                                    authenticate(register = false)
+                                    true
+                                } else {
+                                    false
+                                }
+                            },
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        if (narrow) {
+                            serverField(Modifier.fillMaxWidth())
+                            emailField(Modifier.fillMaxWidth())
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                serverField(Modifier.weight(1f))
+                                emailField(Modifier.weight(1f))
                             }
-                        },
-                    )
-                    Button(
-                        enabled = canSubmit,
-                        onClick = { authenticate(register = false) },
-                    ) { Text(if (busy) "处理中…" else "登录") }
-                    OutlinedButton(
-                        enabled = canSubmit,
-                        onClick = { authenticate(register = true) },
-                    ) { Text("注册并登录") }
+                        }
+                        if (serverUrlError != null) {
+                            Text(serverUrlError, fontSize = 12.sp, color = Pal.dangerColor(dark), modifier = Modifier.padding(start = 4.dp))
+                        }
+                        if (narrow) {
+                            passwordField(Modifier.fillMaxWidth())
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Button(enabled = canSubmit, onClick = { authenticate(register = false) }) { Text(if (busy) "处理中…" else "登录") }
+                                OutlinedButton(enabled = canSubmit, onClick = { authenticate(register = true) }) { Text("注册并登录") }
+                            }
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                passwordField(Modifier.weight(1f))
+                                Button(enabled = canSubmit, onClick = { authenticate(register = false) }) { Text(if (busy) "处理中…" else "登录") }
+                                OutlinedButton(enabled = canSubmit, onClick = { authenticate(register = true) }) { Text("注册并登录") }
+                            }
+                        }
+                    }
                 }
             }
         } else {
             val current = session!!
+            var pending by remember(current, dataVersion, syncTick) { mutableStateOf<Int?>(null) }
+            LaunchedEffect(current, dataVersion, syncTick) {
+                pending = withContext(Dispatchers.IO) {
+                    runCatching { DesktopApp.syncEngine.pendingPushCount() }.getOrDefault(-1)
+                }
+            }
             Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                 SyncInfoRow("账号", current.email)
                 HorizontalDivider(color = divColor)
@@ -260,6 +290,12 @@ fun SyncSettingsSection(
                         "尚未同步"
                     },
                 )
+                HorizontalDivider(color = divColor)
+                SyncInfoRow("待上传记录", when (pending) {
+                    null -> "正在统计…"
+                    -1 -> "暂时无法统计"
+                    else -> "$pending 条（不含媒体文件）"
+                })
                 if (syncState.lastSyncResult.isNotBlank()) {
                     HorizontalDivider(color = divColor)
                     SyncInfoRow("同步结果", syncState.lastSyncResult)
@@ -288,9 +324,9 @@ fun SyncSettingsSection(
                 }
                 HorizontalDivider(color = divColor)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                    Button(enabled = !busy, onClick = { syncNow() }) { Text(if (busy) "同步中…" else "立即同步") }
-                    OutlinedButton(enabled = !busy, onClick = { showDevices = true }) { Text("设备管理") }
-                    TextButton(enabled = !busy, onClick = { confirmLogout = true }) { Text("退出登录", color = Pal.dangerColor(dark)) }
+                    Button(enabled = !syncBusy, onClick = { syncNow() }) { Text(if (syncBusy) "同步中…" else if (syncState.lastError.isNotBlank()) "重试同步" else "立即同步") }
+                    OutlinedButton(enabled = !syncBusy, onClick = { showDevices = true }) { Text("设备管理") }
+                    TextButton(enabled = !syncBusy, onClick = { confirmLogout = true }) { Text("退出登录", color = Pal.dangerColor(dark)) }
                 }
             }
         }
@@ -310,7 +346,12 @@ fun SyncSettingsSection(
             title = { Text("退出登录") },
             text = { Text("退出后将停止自动同步并清除同步游标，但本机所有想法、待办、习惯、记事与附件都会完整保留。") },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(enabled = !syncBusy, onClick = {
+                    if (DesktopApp.autoSyncRunningUi.value) {
+                        notice = "正在同步，请稍后再退出登录"
+                        confirmLogout = false
+                        return@TextButton
+                    }
                     confirmLogout = false
                     DesktopApp.syncEngine.logout()
                     DesktopApp.autoSyncError.value = null

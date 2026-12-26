@@ -241,9 +241,11 @@ private fun ImageThumbTile(
     onRemove: (() -> Unit)? = null,
 ) {
     val file = remember(att.path) { DesktopApp.mediaDir.resolve(att.path) }
+    val dataVersion = DesktopApp.dataVersion.value
     var bmp by remember(att.path) { mutableStateOf<ImageBitmap?>(null) }
     var loadDone by remember(att.path) { mutableStateOf(false) }
-    LaunchedEffect(att.path) {
+    LaunchedEffect(att.path, dataVersion) {
+        if (bmp != null) return@LaunchedEffect
         loadDone = false
         bmp = WindowsMedia.loadImageThumb(file, maxDim = 720)
         loadDone = true
@@ -300,8 +302,10 @@ private fun VideoPosterCard(
     onRemove: (() -> Unit)? = null,
 ) {
     val file = remember(att.path) { DesktopApp.mediaDir.resolve(att.path) }
+    val dataVersion = DesktopApp.dataVersion.value
     var thumb by remember(att.path) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(att.path) {
+    LaunchedEffect(att.path, dataVersion) {
+        if (thumb != null) return@LaunchedEffect
         thumb = WindowsMedia.loadThumbnail(file, width = 440, height = 248)
     }
     val fileName = remember(att.path) { att.path.substringAfterLast('/').substringAfterLast('\\') }
@@ -480,10 +484,13 @@ private fun AudioPlaybackRow(
 ) {
     val file = remember(att.path) { DesktopApp.mediaDir.resolve(att.path) }
     val fileName = remember(att.path) { att.path.substringAfterLast('/').substringAfterLast('\\') }
+    val dataVersion = DesktopApp.dataVersion.value
     var waveform by remember(att.path) { mutableStateOf<List<Float>>(emptyList()) }
     var probedDurationMs by remember(att.path, att.duration) { mutableLongStateOf(att.duration) }
-    LaunchedEffect(att.path) {
-        waveform = WindowsAudio.readAudioWaveform(file, att.duration)
+    var dragPreviewProgress by remember(att.path) { mutableStateOf<Float?>(null) }
+    LaunchedEffect(att.path, dataVersion) {
+        if (waveform.isNotEmpty() && probedDurationMs > 0L) return@LaunchedEffect
+        if (waveform.isEmpty()) waveform = WindowsAudio.readAudioWaveform(file, att.duration)
         if (probedDurationMs <= 0L) {
             probedDurationMs = withContext(Dispatchers.IO) { WindowsAudio.probeDurationMs(file) }
         }
@@ -545,7 +552,7 @@ private fun AudioPlaybackRow(
                     samples = bars,
                     color = MaterialTheme.colorScheme.outline.copy(alpha = 0.42f),
                     playedColor = MaterialTheme.colorScheme.primary,
-                    progress = progress,
+                    progress = dragPreviewProgress ?: progress,
                     modifier = Modifier.fillMaxWidth().height(24.dp)
                         .pointerInput(att.path, totalMs) {
                             detectTapGestures { pos ->
@@ -554,11 +561,21 @@ private fun AudioPlaybackRow(
                             }
                         }
                         .pointerInput(att.path, totalMs) {
-                            detectHorizontalDragGestures { change, _ ->
-                                change.consume()
-                                val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                DesktopAudioPlayer.seek(file, frac)
-                            }
+                            detectHorizontalDragGestures(
+                                onDragStart = { pos ->
+                                    dragPreviewProgress = (pos.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                },
+                                onHorizontalDrag = { change, _ ->
+                                    change.consume()
+                                    dragPreviewProgress = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                },
+                                onDragEnd = {
+                                    val target = dragPreviewProgress
+                                    dragPreviewProgress = null
+                                    if (target != null) DesktopAudioPlayer.seek(file, target)
+                                },
+                                onDragCancel = { dragPreviewProgress = null },
+                            )
                         },
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -697,9 +714,11 @@ fun MultiImageLightbox(
     val safeIndex = currentIndex.coerceIn(0, images.lastIndex)
     val currentAtt = images[safeIndex]
     val file = remember(currentAtt.path) { DesktopApp.mediaDir.resolve(currentAtt.path) }
+    val dataVersion = DesktopApp.dataVersion.value
     var currentBmp by remember(currentAtt.path) { mutableStateOf<ImageBitmap?>(null) }
     var loaded by remember(currentAtt.path) { mutableStateOf(false) }
-    LaunchedEffect(currentAtt.path) {
+    LaunchedEffect(currentAtt.path, dataVersion) {
+        if (currentBmp != null) return@LaunchedEffect
         loaded = false
         currentBmp = WindowsMedia.loadFullImage(file)
         loaded = true

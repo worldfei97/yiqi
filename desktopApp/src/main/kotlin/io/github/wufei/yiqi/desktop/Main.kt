@@ -9,6 +9,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -62,6 +64,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -468,10 +471,10 @@ fun main(args: Array<String>) {
                 if (ev.type != KeyEventType.KeyDown) {
                     false
                 } else {
-                    val existingHandled = if (!hasActiveModal && ev.isCtrlPressed) {
+                    val existingHandled = if (!hasActiveModal && ev.isCtrlPressed && !ev.isAltPressed) {
                         when (ev.key) {
                             Key.K -> {
-                                if (noteBodyFocused) false
+                                if (ev.isShiftPressed || noteBodyFocused) false
                                 else {
                                     showGlobalSearch = !showGlobalSearch
                                     true
@@ -486,48 +489,51 @@ fun main(args: Array<String>) {
                                 }
                             }
                             Key.Backslash -> {
-                                sidebarToggleHandler()
-                                true
+                                if (ev.isShiftPressed) false
+                                else {
+                                    sidebarToggleHandler()
+                                    true
+                                }
                             }
                             // Ctrl+1/2/3 在记事正文内是 Markdown 标题快捷键，焦点在正文时让行内处理器消费
                             Key.One -> {
-                                if (noteBodyFocused) false
+                                if (ev.isShiftPressed || noteBodyFocused) false
                                 else {
                                     domainShortcutHandler(1); true
                                 }
                             }
                             Key.Two -> {
-                                if (noteBodyFocused) false
+                                if (ev.isShiftPressed || noteBodyFocused) false
                                 else {
                                     domainShortcutHandler(2); true
                                 }
                             }
                             Key.Three -> {
-                                if (noteBodyFocused) false
+                                if (ev.isShiftPressed || noteBodyFocused) false
                                 else {
                                     domainShortcutHandler(3); true
                                 }
                             }
                             Key.Four -> {
-                                if (noteBodyFocused) false
+                                if (ev.isShiftPressed || noteBodyFocused) false
                                 else {
                                     domainShortcutHandler(4); true
                                 }
                             }
                             Key.Five -> {
-                                if (noteBodyFocused) false
+                                if (ev.isShiftPressed || noteBodyFocused) false
                                 else {
                                     domainShortcutHandler(5); true
                                 }
                             }
                             Key.Six -> {
-                                if (noteBodyFocused) false
+                                if (ev.isShiftPressed || noteBodyFocused) false
                                 else {
                                     domainShortcutHandler(6); true
                                 }
                             }
                             Key.Comma -> {
-                                if (noteBodyFocused) false
+                                if (ev.isShiftPressed || noteBodyFocused) false
                                 else {
                                     domainShortcutHandler(7); true
                                 }
@@ -602,7 +608,13 @@ fun main(args: Array<String>) {
             }
             MaterialTheme(colorScheme = Pal.colorScheme(dark, activeSeedColor)) {
                 // 窗口可见性下发给组合树：缩进托盘或最小化到任务栏时暂停小栖等常驻无限动画，降低后台 CPU/耗电
-                CompositionLocalProvider(LocalWindowVisible provides (visible && !windowState.isMinimized)) {
+                val systemDensity = LocalDensity.current
+                CompositionLocalProvider(
+                    LocalWindowVisible provides (visible && !windowState.isMinimized),
+                    LocalDensity provides androidx.compose.ui.unit.Density(
+                        systemDensity.density, systemDensity.fontScale * DesktopApp.textScalePercent.value / 100f,
+                    ),
+                ) {
                     DissolveOverlayHost {
                         MainRoot(
                             dark = dark,
@@ -663,7 +675,9 @@ fun main(args: Array<String>) {
 
         // 右下角柔彩 Toast 浮窗（关闭强提醒时显示，自绘跟随主题，替代丑陋的 dorkbox Notify）
         DesktopApp.activeToast.value?.let { toast ->
-            DesktopToastWindow(toast, dark)
+            key(toast) {
+                DesktopToastWindow(toast, dark, activeSeedColor)
+            }
         }
 
         // 托盘右键自绘菜单（打开主窗 / 快速记想法 / 立即同步 / 退出）
@@ -804,17 +818,42 @@ fun MainRoot(
         }
     }
 
+    fun resolveTaskJumpTarget(taskId: Long): Pair<String, Long?> {
+        val task = DesktopApp.db.yiqi.tasksQueries.selectTaskById(taskId).executeAsOneOrNull()
+        if (task != null && task.project_id != null && task.due == null) {
+            return "projects" to task.project_id
+        }
+        val validTaskList = listKey == "today" || listKey == "week" || listKey == "plan" || listKey.startsWith("list:")
+        if (validTaskList) return listKey to null
+        val due = task?.due
+        val today = local(System.currentTimeMillis()).date
+        val targetKey = if (due != null && task.done == 0L && local(due).date <= today) "today" else "plan"
+        return targetKey to null
+    }
+
     LaunchedEffect(DesktopApp.pendingReminderTaskId.value) {
         val tid = DesktopApp.pendingReminderTaskId.value ?: return@LaunchedEffect
         DesktopApp.pendingReminderTaskId.value = null
-        val target = {
-            pane = "tasks"
+        val applyJump = {
+            val (targetKey, projId) = resolveTaskJumpTarget(tid)
+            habitDetail = null
+            projectNotesDrawerProjectId = null
+            if (projId != null) {
+                pane = "projects"
+                listKey = "projects"
+                selectedProjectId = projId
+            } else {
+                pane = "tasks"
+                listKey = targetKey
+            }
             editing = tid
         }
-        if (editing != null && editing != tid) {
-            replaceTaskDrawer(targetId = tid, action = target)
-        } else {
-            guardedNavigate(target)
+        guardedNavigate {
+            if (editing != null && editing != tid) {
+                replaceTaskDrawer(targetId = tid, action = applyJump)
+            } else {
+                applyJump()
+            }
         }
     }
 
@@ -889,6 +928,16 @@ fun MainRoot(
                 6 -> guardedNavigate { pane = "calendar"; searchQuery = "" }
                 7 -> guardedNavigate { pane = "settings" }
             }
+        }
+    }
+
+    var pendingView by remember { mutableStateOf<SavedTaskView?>(null) }
+    fun openSavedView(view: SavedTaskView) {
+        guardedNavigate {
+            pane = "tasks"
+            listKey = view.scope
+            pendingView = view
+            compactSidebarExpanded = false
         }
     }
 
@@ -969,6 +1018,11 @@ fun MainRoot(
                 if (windowWidthDp >= 1200f) compactSidebarExpanded = false
             }
             val activeFocusMode = pane == "notes" && noteFocusMode
+            val writing = activeFocusMode && LocalWindowVisible.current
+            DisposableEffect(writing) {
+                DesktopPetController.writing.value = writing
+                onDispose { DesktopPetController.writing.value = false }
+            }
             val drawerOpen = !activeFocusMode && (
                 (editing != null && editing!! > 0) || habitDetail != null || projectNotesDrawerProjectId != null
             )
@@ -1001,6 +1055,8 @@ fun MainRoot(
                 habitsFilter = habitsFilter,
                 version = version,
                 widthDp = sidebarColumnWidthDp,
+                onSavedView = ::openSavedView,
+                activeSearchQuery = searchQuery,
                 collapsed = sidebarVisuallyCollapsed,
                 onToggleCollapsed = {
                     if (shellLayout.sidebarCompact) compactSidebarExpanded = !compactSidebarExpanded
@@ -1252,9 +1308,18 @@ fun MainRoot(
                         selectedCategory = settingsCategory,
                         onSelectCategory = { settingsCategory = it },
                         onModalStateChange = { paneModalOpen = it },
+                        searchFocus = searchFocus,
                     )
-                    "trash" -> TrashPane(version, onModalStateChange = { paneModalOpen = it })
+                    "trash" -> TrashPane(
+                        version,
+                        onModalStateChange = { paneModalOpen = it },
+                        searchFocus = searchFocus,
+                    )
                     else -> TasksPane(
+                        pendingView = pendingView,
+                        onViewConsumed = { pendingView = null },
+                        onOpenSavedView = ::openSavedView,
+                        onOverviewHabit = { id -> replaceTaskDrawer { editing = null; habitDetail = id } },
                         dark = dark,
                         listKey = listKey,
                         version = version,
@@ -1338,7 +1403,7 @@ fun MainRoot(
             }
 
             // 待办编辑、习惯详情与项目资料抽屉以右栏抽屉呈现（窄窗自动改为覆盖式），列表保持完整宽度；新建待办仍走对话框
-            if (editing != null) {
+            if (editing != null && !(activeFocusMode && editing!! > 0)) {
                 val sourceIdea = convertingIdea
                 val ideaTitle = sourceIdea?.content?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()?.trimStart('#')?.trim()
                 EditorDialog(
@@ -1405,7 +1470,7 @@ fun MainRoot(
                     modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp).widthIn(max = 560.dp),
                 )
             }
-            if (habitDetail != null) {
+            if (habitDetail != null && !activeFocusMode) {
                 val id = habitDetail!!
                 HabitDetailDialog(
                     dark = dark,
@@ -1420,7 +1485,7 @@ fun MainRoot(
                     drawerOverlay = shellLayout.drawerOverlay,
                 )
             }
-            projectNotesDrawerProjectId?.let { pid ->
+            if (!activeFocusMode) projectNotesDrawerProjectId?.let { pid ->
                 ProjectLinkedNotesDrawer(
                     projectId = pid,
                     version = version,
@@ -1478,7 +1543,17 @@ fun MainRoot(
         DesktopGlobalSearchDialog(
             onOpenTask = { id ->
                 guardedNavigate {
-                    pane = "tasks"
+                    val (targetKey, projId) = resolveTaskJumpTarget(id)
+                    habitDetail = null
+                    projectNotesDrawerProjectId = null
+                    if (projId != null) {
+                        pane = "projects"
+                        listKey = "projects"
+                        selectedProjectId = projId
+                    } else {
+                        pane = "tasks"
+                        listKey = targetKey
+                    }
                     searchQuery = ""
                     openTaskEditor(id)
                 }
@@ -1588,11 +1663,13 @@ fun MainRoot(
             projectId = null,
             dark = dark,
             onSaved = { id ->
-                pane = "projects"
-                listKey = "projects"
-                selectedProjectId = id
-                focusedProjectTaskId = null
-                searchQuery = ""
+                guardedNavigate {
+                    pane = "projects"
+                    listKey = "projects"
+                    selectedProjectId = id
+                    focusedProjectTaskId = null
+                    searchQuery = ""
+                }
             },
             onClose = { showNewProjectDialog = false },
         )
@@ -1810,6 +1887,7 @@ private fun Sidebar(
     habitsFilter: Int,
     version: Long,
     widthDp: Float,
+    onSavedView: (SavedTaskView) -> Unit,
     collapsed: Boolean,
     onToggleCollapsed: () -> Unit,
     tasksCollapsed: Boolean,
@@ -1835,6 +1913,7 @@ private fun Sidebar(
     onEditProject: (Projects) -> Unit = {},
     onArchiveProject: (Projects) -> Unit = {},
     onDeleteProject: (Projects) -> Unit = {},
+    activeSearchQuery: String = "",
 ) {
     val db = DesktopApp.db
     val density = LocalDensity.current
@@ -1943,7 +2022,7 @@ private fun Sidebar(
 
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
             ) {
                 SidebarRailItem("想法", IcIdea, ideaCount, pane == "ideas", DomainKind.IDEA) { onSelect("ideas") }
@@ -1952,18 +2031,18 @@ private fun Sidebar(
                     Triple("today", "今天", IcToday),
                     Triple("week", "未来 7 天", IcWeek7),
                     Triple("plan", "计划", IcPlan),
+                    Triple("calendar", "日历", Icons.Filled.DateRange),
                     Triple("done", "已完成", IcDone),
                 ).forEach { (key, name, icon) ->
                     SidebarRailItem(
                         label = name,
                         icon = icon,
-                        count = if (key == "done") null else (smartCounts[key] ?: 0),
-                        active = pane == "tasks" && listKey == key,
+                        count = if (key == "today" || key == "week") smartCounts[key] else null,
+                        active = if (key == "calendar") pane == "calendar" else pane == "tasks" && listKey == key,
                         kind = DomainKind.TASK,
                         onClick = { onSelect(key) },
                     )
                 }
-                SidebarRailItem("日历", Icons.Filled.DateRange, null, pane == "calendar", DomainKind.TASK) { onSelect("calendar") }
                 SidebarRailItem(
                     label = "项目",
                     icon = Icons.Filled.Build,
@@ -2153,6 +2232,41 @@ private fun Sidebar(
                             kind = DomainKind.TASK,
                             onClick = { onSelect(key) },
                         )
+                    }
+                    SavedTaskViews.items.forEach { view ->
+                        if (view.resolve(aliveProjects) != null) {
+                            var menuOpen by remember(view.name) { mutableStateOf(false) }
+                            Box {
+                                Box(
+                                    Modifier.pointerInput(view.name) {
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                val ev = awaitPointerEvent()
+                                                if (ev.type == PointerEventType.Press && ev.buttons.isSecondaryPressed) {
+                                                    menuOpen = true
+                                                }
+                                            }
+                                        }
+                                    },
+                                ) {
+                                    SidebarItem(
+                                        label = view.name,
+                                        icon = Icons.Filled.Search,
+                                        count = null,
+                                        active = pane == "tasks" && listKey == view.scope && activeSearchQuery == view.query,
+                                        kind = DomainKind.TASK,
+                                    ) {
+                                        onSavedView(view)
+                                    }
+                                }
+                                DesktopContextMenu(expanded = menuOpen, offset = DpOffset.Zero, onDismissRequest = { menuOpen = false }) {
+                                    DesktopMenuItem("移除视图", Icons.Filled.Delete, color = Pal.dangerColor(dark)) {
+                                        menuOpen = false
+                                        SavedTaskViews.update(SavedTaskViews.items.filterNot { it.name == view.name })
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2492,7 +2606,7 @@ private fun Sidebar(
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth()
-                                    .height(32.dp)
+                                    .height(32.dp).revealSelection(active)
                                     .clip(RoundedCornerShape(DesignTokens.listRowRadius))
                                     .background(
                                         when {
@@ -2766,6 +2880,15 @@ private fun SidebarSectionLabel(
 }
 
 @Composable
+private fun Modifier.revealSelection(active: Boolean): Modifier {
+    val requester = remember { BringIntoViewRequester() }
+    LaunchedEffect(active) {
+        if (active) requester.bringIntoView()
+    }
+    return bringIntoViewRequester(requester)
+}
+
+@Composable
 private fun SidebarRailItem(
     label: String,
     icon: ImageVector,
@@ -2781,7 +2904,7 @@ private fun SidebarRailItem(
     val tooltip = if (count != null && count > 0) "$label ($count)" else label
     DesktopTooltip(tooltip) {
         Box(
-            modifier = Modifier.size(40.dp)
+            modifier = Modifier.width(40.dp).height(34.dp).revealSelection(active)
                 .clip(RoundedCornerShape(DesignTokens.button))
                 .background(
                     when {
@@ -2837,7 +2960,7 @@ private fun SidebarItem(
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth()
-            .height(34.dp)
+            .height(34.dp).revealSelection(active)
             .clip(RoundedCornerShape(DesignTokens.listRowRadius))
             .background(
                 when {

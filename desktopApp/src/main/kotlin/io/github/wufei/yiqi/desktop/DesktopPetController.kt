@@ -40,6 +40,9 @@ object DesktopPetController {
     private const val PET_BUBBLE_HEADROOM_DP = 140
 
     val enabled = mutableStateOf(true)
+    val hideWhileWriting = mutableStateOf(false)
+    val writing = mutableStateOf(false)
+    val offerPet = mutableStateOf(false)
     val fullscreenHidden = mutableStateOf(false)
     val character = mutableStateOf(PetCharacter.DEEPSEEK)
     val behavior = mutableStateOf(PetBehaviorState.IDLE)
@@ -132,7 +135,8 @@ object DesktopPetController {
 
     fun windowHeightPx(): Int = windowHeightForScale(petScale.value)
 
-    fun isPetWindowVisible(): Boolean = enabled.value && !fullscreenHidden.value
+    fun isPetWindowVisible(): Boolean =
+        enabled.value && !fullscreenHidden.value && !(hideWhileWriting.value && writing.value)
 
     // --- 透明像素点击穿透 ---
 
@@ -141,6 +145,8 @@ object DesktopPetController {
         petWindowRef = window
         petHwnd = DesktopPetWin32.windowHandle(window)
         clickThrough = null
+        lastClickCursor = null
+        lastClickStateKey = null
         if (petHwnd == 0L) return false
         refreshClickThrough()
         return true
@@ -151,6 +157,9 @@ object DesktopPetController {
         petWindowRef = null
         petHwnd = 0L
         clickThrough = null
+        lastClickCursor = null
+        lastClickStateKey = null
+        onEdt { dragging.value = false }
     }
 
     fun setPointerOverPet(over: Boolean) {
@@ -228,7 +237,8 @@ object DesktopPetController {
         initialized = true
         store = PetConfigStore(configFile)
         val now = System.currentTimeMillis()
-        val cfg = store.load(now)
+        val loaded = store.load(now)
+        val cfg = if (offerPet.value) loaded.copy(enabled = false) else loaded
         val todayYmd = PetReminderScheduler.todayYmdString(now, desktopZone)
 
         val winW = (BASE_WINDOW_WIDTH * cfg.petScale).roundToInt()
@@ -689,6 +699,10 @@ object DesktopPetController {
     }
 
     fun setEnabled(on: Boolean) {
+        if (offerPet.value) {
+            offerPet.value = false
+            DesktopApp.setPref("pet_choice_pending", "false")
+        }
         if (!on) leaveSeat()
         onEdt {
             enabled.value = on
@@ -737,7 +751,7 @@ object DesktopPetController {
         leaveSeat()
         stopFling()
         velocitySampler.reset()
-        DesktopPetWin32.cursorScreenPoint()?.let { velocitySampler.record(System.nanoTime(), it.first, it.second) }
+        velocitySampler.record(System.nanoTime(), windowX.value, windowY.value)
         roamStepFuture?.cancel(false)
         onEdt {
             dragging.value = true
@@ -1026,7 +1040,7 @@ object DesktopPetController {
                     if (err != null) {
                         showBubble("复制模型失败：${err.message?.take(30)}", 3200L)
                     } else {
-                        Pet3dRenderer.start(dst.absolutePath)
+                        Pet3dRenderer.start(dst.absolutePath, forceReload = true)
                         vrmPath.value = dst.absolutePath
                         render3d.value = true
                         scheduleSave()

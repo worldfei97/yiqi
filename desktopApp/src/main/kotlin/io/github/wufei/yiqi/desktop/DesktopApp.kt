@@ -416,6 +416,7 @@ object DesktopApp {
     val lastAutoBackupMs = mutableStateOf(0L)
 
     /** Phase 3 响应式界面偏好：列表密度与三栏自定义宽度/折叠状态。 */
+    val textScalePercent = mutableStateOf(100)
     val taskListDensity = mutableStateOf(TaskListDensity.COMFORTABLE)
     val sidebarWidthOverrideDp = mutableStateOf<Float?>(null)
     val drawerWidthOverrideDp = mutableStateOf<Float?>(null)
@@ -646,6 +647,7 @@ object DesktopApp {
         startupError.value = null
         runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
         val dbFile = File(dataDir, "tasks.db")
+        val firstLaunch = !dbFile.exists() && !prefsFile().exists() && !File(dataDir, "pet.json").exists()
         try {
             writePreUpgradeDbCopyIfNeeded(dbFile)
         } catch (t: Throwable) {
@@ -669,7 +671,9 @@ object DesktopApp {
             return
         }
         ensureUnfiledList()
-        prefsFile().takeIf { it.exists() }?.inputStream()?.use { prefs.load(it) }
+        runCatching {
+            prefsFile().takeIf { it.exists() }?.inputStream()?.use { prefs.load(it) }
+        }
         val initDateIso = currentDateIso(initNow)
         todayFocusDateIso = initDateIso
         todayFocusIds.value = TodayFocusStore.parse(
@@ -681,6 +685,8 @@ object DesktopApp {
         Pal.themeMode = prefThemeMode()
         Pal.accentIndex = prefAccent()
         Pal.dynamicMotion = prefDynamicMotion()
+        textScalePercent.value = prefValue("text_scale").toIntOrNull()?.takeIf { it in listOf(90, 100, 110) } ?: 100
+        SavedTaskViews.load()
         taskListDensity.value = prefTaskListDensity()
         sidebarWidthOverrideDp.value = prefSidebarWidthDp()
         drawerWidthOverrideDp.value = prefDrawerWidthDp()
@@ -694,6 +700,9 @@ object DesktopApp {
             servicesStarted = true
             startTray()
             startHotkey(prefHotkeySpec())
+            if (firstLaunch) setPref("pet_choice_pending", "true")
+            DesktopPetController.offerPet.value = prefValue("pet_choice_pending").toBoolean()
+            DesktopPetController.hideWhileWriting.value = prefValue("pet_hide_writing").toBoolean()
             DesktopPetController.init()
             scheduler.scheduleAtFixedRate({ runCatching { periodicTick() } }, 10, 15, TimeUnit.SECONDS)
         }
@@ -1020,11 +1029,25 @@ object DesktopApp {
     }
 
     fun prefWindowBounds(): SavedWindowBounds {
-        val w = (prefs.getProperty("win_w")?.toIntOrNull() ?: 1280).coerceIn(840, 3840)
-        val h = (prefs.getProperty("win_h")?.toIntOrNull() ?: 840).coerceIn(580, 2160)
+        val rawW = (prefs.getProperty("win_w")?.toIntOrNull() ?: 1280).coerceIn(840, 3840)
+        val rawH = (prefs.getProperty("win_h")?.toIntOrNull() ?: 840).coerceIn(580, 2160)
         val rawX = prefs.getProperty("win_x")?.toIntOrNull()
         val rawY = prefs.getProperty("win_y")?.toIntOrNull()
-        val validPos = if (rawX != null && rawY != null && isBoundsOnAnyScreen(rawX, rawY, w, h)) rawX to rawY else null
+        val validPos = if (rawX != null && rawY != null && isBoundsOnAnyScreen(rawX, rawY, rawW, rawH)) rawX to rawY else null
+        val workArea = runCatching {
+            val ge = GraphicsEnvironment.getLocalGraphicsEnvironment()
+            val dev = if (validPos != null) {
+                ge.screenDevices.firstOrNull { d -> d.defaultConfiguration.bounds.contains(validPos.first + 40, validPos.second + 20) }
+                    ?: ge.defaultScreenDevice
+            } else {
+                ge.defaultScreenDevice
+            }
+            val gc = dev.defaultConfiguration
+            val b = gc.bounds
+            val insets = Toolkit.getDefaultToolkit().getScreenInsets(gc)
+            (b.width - insets.left - insets.right) to (b.height - insets.top - insets.bottom)
+        }.getOrNull()
+        val (w, h) = if (workArea != null) clampWindowSizeToWorkArea(rawW, rawH, workArea.first, workArea.second) else rawW to rawH
         val max = prefs.getProperty("win_max", "false").toBoolean()
         return SavedWindowBounds(validPos?.first, validPos?.second, w, h, max)
     }
@@ -1179,6 +1202,7 @@ object DesktopApp {
         SwingUtilities.invokeLater {
             Snapshot.withMutableSnapshot {
                 reminderQueue.clear()
+                pendingAlertCount.value = 0
                 activeAlert.value = null
                 activeToast.value = null
                 DesktopPetController.syncClearYiqiReminder()
@@ -1569,9 +1593,7 @@ object DesktopApp {
     }
 
     private fun fireMissedSummary(titles: List<String>) {
-        val preview = titles.take(3).joinToString("、")
-        val suffix = if (titles.size > 3) " 等 ${titles.size} 条" else ""
-        val text = "休眠期间错过提醒：$preview$suffix"
+        val text = formatMissedSummaryText(titles, prefShowTitle())
         SwingUtilities.invokeLater {
             reminderQueue.enqueue(
                 ReminderAlert(
@@ -1582,6 +1604,7 @@ object DesktopApp {
                     isSummary = true,
                 ),
             )
+            pendingAlertCount.value = reminderQueue.pendingCount()
             showNextQueuedReminder()
         }
     }
@@ -1886,4 +1909,17 @@ internal fun relinkSelectedTasksToProject(
         }
     }
     return relinked
+}
+
+internal fun clampWindowSizeToWorkArea(w: Int, h: Int, workW: Int, workH: Int): Pair<Int, Int> {
+    val maxW = workW.coerceAtLeast(840).coerceAtMost(3840)
+    val maxH = workH.coerceAtLeast(580).coerceAtMost(2160)
+    return w.coerceIn(840, maxW) to h.coerceIn(580, maxH)
+}
+
+internal fun formatMissedSummaryText(titles: List<String>, showTitle: Boolean): String {
+    if (!showTitle) return "休眠期间错过 ${titles.size} 条提醒"
+    val preview = titles.take(3).joinToString("、")
+    val suffix = if (titles.size > 3) " 等 ${titles.size} 条" else ""
+    return "休眠期间错过提醒：$preview$suffix"
 }

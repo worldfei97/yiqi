@@ -45,6 +45,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -235,6 +236,7 @@ internal fun ColorPickerSection(
         val hex = "%06X".format(next and 0xFFFFFF)
         hexField = TextFieldValue(hex, TextRange(hex.length))
     }
+    val currentPickWheel by rememberUpdatedState(::pickWheel)
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -264,15 +266,15 @@ internal fun ColorPickerSection(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 Box(
                     Modifier.size(120.dp)
-                        .pointerInput(bri) {
-                            detectTapGestures { pos -> pickWheel(pos, size.width.toFloat()) }
+                        .pointerInput(Unit) {
+                            detectTapGestures { pos -> currentPickWheel(pos, size.width.toFloat()) }
                         }
-                        .pointerInput(bri) {
+                        .pointerInput(Unit) {
                             detectDragGestures(
-                                onDragStart = { pos -> pickWheel(pos, size.width.toFloat()) },
+                                onDragStart = { pos -> currentPickWheel(pos, size.width.toFloat()) },
                                 onDrag = { change, _ ->
                                     change.consume()
-                                    pickWheel(change.position, size.width.toFloat())
+                                    currentPickWheel(change.position, size.width.toFloat())
                                 },
                             )
                         },

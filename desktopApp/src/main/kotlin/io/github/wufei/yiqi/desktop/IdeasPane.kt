@@ -44,6 +44,8 @@ import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -187,7 +189,11 @@ fun IdeasPane(
     val ideaSubmitThrottle = remember { SubmitThrottle() }
     val listState = rememberLazyStaggeredGridState()
 
-    val localModalOpen = editingIdea != null || deletingIdea != null || pickingDateIdea != null ||
+    var selecting by remember { mutableStateOf(false) }
+    var selected by remember(searchQuery) { mutableStateOf(emptySet<Long>()) }
+    var archiveTarget by remember { mutableStateOf<Pair<Long, String>?>(null) }
+    LaunchedEffect(filtered) { selected = selected.intersect(filtered.map { it._id }.toSet()) }
+    val localModalOpen = archiveTarget != null || editingIdea != null || deletingIdea != null || pickingDateIdea != null ||
         confirmDropConversion != null || confirmDropHabitConversion != null || attachmentDeleteTarget != null
     LaunchedEffect(localModalOpen) { onModalStateChange(localModalOpen) }
     DisposableEffect(Unit) { onDispose { onModalStateChange(false) } }
@@ -411,9 +417,14 @@ fun IdeasPane(
                     Spacer(Modifier.width(8.dp))
                     Text("${ideas.size}", fontSize = 14.sp, color = MaterialTheme.colorScheme.outline)
                 }
+                if (ideas.isNotEmpty()) {
+                    TextButton(onClick = { selecting = !selecting; selected = emptySet() }) {
+                        Text(if (selecting) "取消多选" else "多选", fontSize = 13.sp)
+                    }
+                }
                 if (statusNotice.isNotBlank()) {
                     Spacer(Modifier.width(12.dp))
-                    Text(statusNotice, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                    Text(statusNotice, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                     lastArchivedNoteId?.let { noteId ->
                         TextButton(
                             onClick = { onOpenNote(noteId) },
@@ -584,6 +595,28 @@ fun IdeasPane(
                 }
             }
             Spacer(Modifier.height(10.dp))
+            if (selecting) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("已选 ${selected.size} 条")
+                    TextButton(onClick = { selected = filtered.map { it._id }.toSet() }) { Text("全选当前结果") }
+                    Box {
+                        var menu by remember { mutableStateOf(false) }
+                        TextButton(enabled = selected.isNotEmpty(), onClick = { menu = true }) { Text("归入记事 ▾") }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(text = { Text("全部记事") }, onClick = {
+                                menu = false
+                                archiveTarget = DesktopApp.unfiledListId() to "全部记事"
+                            })
+                            noteLists.forEach { list ->
+                                DropdownMenuItem(text = { Text(list.name) }, onClick = {
+                                    menu = false
+                                    archiveTarget = list._id to list.name
+                                })
+                            }
+                        }
+                    }
+                }
+            }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 LazyVerticalStaggeredGrid(
                     columns = StaggeredGridCells.Fixed(gridColumns),
@@ -595,7 +628,21 @@ fun IdeasPane(
                     items(filtered, key = { "idea-${it._id}" }) { idea ->
                         val atts = attsByIdea[idea._id].orEmpty()
                         val dKey = "idea-${idea._id}"
-                        IdeaCard(
+                        if (selecting) {
+                            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                .background(if (idea._id in selected) Pal.selectedBgColor(dark) else MaterialTheme.colorScheme.surface)
+                                .clickable {
+                                    selected = if (idea._id in selected) selected - idea._id else selected + idea._id
+                                }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                androidx.compose.material3.Checkbox(checked = idea._id in selected, onCheckedChange = null)
+                                Spacer(Modifier.width(10.dp))
+                                Column {
+                                    Text(idea.content.ifBlank { "附件想法" }, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                    if (atts.isNotEmpty()) Text("${atts.size} 个附件", fontSize = 12.sp)
+                                    Text("${dateHead(idea.created)} ${timeOf(idea.created)}", fontSize = 12.sp)
+                                }
+                            }
+                        } else IdeaCard(
                             modifier = Modifier.dissolveTarget(dKey),
                             dark = dark,
                             idea = idea,
@@ -634,6 +681,26 @@ fun IdeasPane(
                 DesktopVerticalScrollbar(listState, gridColumns)
             }
         }
+    }
+
+    archiveTarget?.let { (id, title) ->
+        AlertDialog(
+            onDismissRequest = { archiveTarget = null },
+            title = { Text("归入「$title」") },
+            text = { Text("将 ${selected.size} 条想法分别转为 Markdown 记事，保留原有附件，原想法移入回收站。") },
+            confirmButton = {
+                TextButton(enabled = selected.isNotEmpty(), onClick = {
+                    val count = IdeaActions.archiveIdeas(db, selected, id, System.currentTimeMillis())
+                    statusNotice = if (count > 0) "已归档 $count 条想法" else "清单或想法已失效"
+                    lastArchivedNoteId = null
+                    archiveTarget = null
+                    selected = emptySet()
+                    selecting = false
+                    DesktopApp.bump()
+                }) { Text("确认归档") }
+            },
+            dismissButton = { TextButton(onClick = { archiveTarget = null }) { Text("取消") } },
+        )
     }
 
     // 选日期转待办弹窗
@@ -760,10 +827,16 @@ fun IdeasPane(
         var editError by remember(idea._id) { mutableStateOf("") }
         var confirmDiscardEdit by remember(idea._id) { mutableStateOf(false) }
         val editScroll = rememberScrollState()
-        val currentStaged by rememberUpdatedState(staged)
+        val stagedCleanupRef = remember(idea._id) {
+            java.util.concurrent.atomic.AtomicReference<List<StagedDesktopMedia>>(emptyList())
+        }
+        fun updateStaged(next: List<StagedDesktopMedia>) {
+            staged = next
+            stagedCleanupRef.set(next)
+        }
         DisposableEffect(idea._id) {
             onDispose {
-                currentStaged.forEach { m ->
+                stagedCleanupRef.get().forEach { m ->
                     runCatching { DesktopApp.mediaDir.resolve(m.path).delete() }
                     WindowsMedia.evictMediaCache(m.path)
                 }
@@ -821,7 +894,7 @@ fun IdeasPane(
                 }
             }
             removedPaths.takeIf { it.isNotEmpty() }?.let { WindowsMedia.deleteUnusedMediaFiles(db, it) }
-            staged = emptyList()
+            updateStaged(emptyList())
             removedIds = emptySet()
             DesktopApp.bump()
         }
@@ -870,7 +943,7 @@ fun IdeasPane(
                                 } else {
                                     runCatching { DesktopApp.mediaDir.resolve(att.path).delete() }
                                     WindowsMedia.evictMediaCache(att.path)
-                                    staged = staged.filterNot { it.path == att.path }
+                                    updateStaged(staged.filterNot { it.path == att.path })
                                 }
                             },
                         )
@@ -886,7 +959,7 @@ fun IdeasPane(
                                         }
                                     }
                                     result.onSuccess {
-                                        staged = staged + it
+                                        updateStaged(staged + it)
                                         editError = ""
                                     }.onFailure {
                                         editError = "添加附件失败：${it.message ?: "无法读取文件"}"

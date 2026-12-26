@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -256,6 +257,7 @@ internal fun NoteEditorPanel(
     var lastHistoryPushAt by remember(noteId) { mutableStateOf(0L) }
     fun recordBodyHistory(prev: TextFieldValue, next: TextFieldValue, force: Boolean = false) {
         if (prev.text == next.text) return
+        if (!force && next.composition != null) return
         val now = System.currentTimeMillis()
         if (force || bodyUndoStack.isEmpty() || now - lastHistoryPushAt > 500L) {
             bodyUndoStack.addLast(prev)
@@ -296,9 +298,12 @@ internal fun NoteEditorPanel(
     LaunchedEffect(viewMode, editScrollState.value, editScrollState.maxValue, previewScrollState.maxValue) {
         if (viewMode == NoteViewMode.SPLIT && editScrollState.isScrollInProgress && editScrollState.maxValue > 0 && previewScrollState.maxValue > 0) {
             syncingScrollFromEdit = true
-            val ratio = editScrollState.value.toFloat() / editScrollState.maxValue.toFloat()
-            previewScrollState.scrollTo((ratio * previewScrollState.maxValue).toInt())
-            syncingScrollFromEdit = false
+            try {
+                val ratio = editScrollState.value.toFloat() / editScrollState.maxValue.toFloat()
+                previewScrollState.scrollTo((ratio * previewScrollState.maxValue).toInt())
+            } finally {
+                syncingScrollFromEdit = false
+            }
         }
     }
     LaunchedEffect(viewMode, previewScrollState.value, editScrollState.maxValue, previewScrollState.maxValue) {
@@ -324,7 +329,7 @@ internal fun NoteEditorPanel(
     var isDragHovering by remember { mutableStateOf(false) }
     var lightboxIndex by remember(noteId) { mutableStateOf<Int?>(null) }
 
-    val hasChanges = title != savedTitle ||
+    val hasChanges = title.trim() != savedTitle ||
         body != savedBody ||
         bodyFormat != savedFormat ||
         selectedListId != savedListId ||
@@ -385,7 +390,7 @@ internal fun NoteEditorPanel(
     }
 
     fun applyEditResult(res: MarkdownEditorLogic.EditResult) {
-        bodyValue = TextFieldValue(res.text, TextRange(res.selectionStart, res.selectionEnd))
+        updateBodyValue(TextFieldValue(res.text, TextRange(res.selectionStart, res.selectionEnd)), forceHistory = true)
         runCatching { bodyFocus.requestFocus() }
     }
 
@@ -401,7 +406,7 @@ internal fun NoteEditorPanel(
                     bodyValue.selection.max,
                     imageRefs,
                 )
-                bodyValue = TextFieldValue(res.text, TextRange(res.selectionStart, res.selectionEnd))
+                updateBodyValue(TextFieldValue(res.text, TextRange(res.selectionStart, res.selectionEnd)), forceHistory = true)
             }
         }
         stagedAddedMedia = stagedAddedMedia + items
@@ -414,7 +419,7 @@ internal fun NoteEditorPanel(
             val cleaned = Markdown.removeAttachmentReferences(bodyValue.text, att.path)
             if (cleaned != bodyValue.text) {
                 val nextCursor = bodyValue.selection.start.coerceAtMost(cleaned.length)
-                bodyValue = TextFieldValue(cleaned, TextRange(nextCursor))
+                updateBodyValue(TextFieldValue(cleaned, TextRange(nextCursor)), forceHistory = true)
             }
         }
         if (att._id > 0L) {
@@ -464,7 +469,7 @@ internal fun NoteEditorPanel(
         val end = bodyValue.selection.max.coerceIn(start, cur.length)
         val next = cur.substring(0, start) + text + cur.substring(end)
         val cursor = start + text.length
-        bodyValue = TextFieldValue(next, TextRange(cursor))
+        updateBodyValue(TextFieldValue(next, TextRange(cursor)), forceHistory = true)
         runCatching { bodyFocus.requestFocus() }
         statusHint = "已粘贴文本"
     }
@@ -496,7 +501,7 @@ internal fun NoteEditorPanel(
         }
     }
 
-    fun commitSave(closeAfter: Boolean) {
+    fun commitSave(closeAfter: Boolean, automatic: Boolean = false) {
         if (audioRecorder.recording) {
             finishRecordingToStaged()
         }
@@ -559,7 +564,7 @@ internal fun NoteEditorPanel(
         }
 
         currentNoteId = savedId
-        title = cleanTitle
+        if (!automatic) title = cleanTitle
         savedTitle = cleanTitle
         savedBody = body
         savedFormat = bodyFormat
@@ -574,7 +579,7 @@ internal fun NoteEditorPanel(
             onClose()
         } else {
             val stamp = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))
-            statusHint = "已保存 ($stamp)"
+            statusHint = if (automatic) "已自动保存 $stamp" else "已保存 $stamp"
         }
     }
 
@@ -583,7 +588,7 @@ internal fun NoteEditorPanel(
         if (nextBody == bodyValue.text) return
         val nextSelStart = bodyValue.selection.start.coerceAtMost(nextBody.length)
         val nextSelEnd = bodyValue.selection.end.coerceAtMost(nextBody.length)
-        bodyValue = TextFieldValue(nextBody, TextRange(nextSelStart, nextSelEnd))
+        updateBodyValue(TextFieldValue(nextBody, TextRange(nextSelStart, nextSelEnd)), forceHistory = true)
 
         val id = currentNoteId
         if (id != null && viewMode == NoteViewMode.READ && !hasChanges) {
@@ -634,7 +639,7 @@ internal fun NoteEditorPanel(
         if (!hasContent) return@LaunchedEffect
         delay(1800)
         if (!audioRecorder.recording && hasChanges) {
-            commitSave(closeAfter = false)
+            commitSave(closeAfter = false, automatic = true)
         }
     }
 
@@ -851,14 +856,6 @@ internal fun NoteEditorPanel(
                             "未保存",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    } else if (statusHint.startsWith("已保存")) {
-                        Text(
-                            "已保存",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.outline,
                             maxLines = 1,
                             softWrap = false,
                         )
@@ -1212,7 +1209,7 @@ internal fun NoteEditorPanel(
                                                 ev.isCtrlPressed && ev.isShiftPressed && !ev.isAltPressed && ev.key == Key.Z -> redoBody()
                                                 ev.isCtrlPressed && !ev.isShiftPressed && !ev.isAltPressed && ev.key == Key.Y -> redoBody()
                                                 ev.isCtrlPressed && !ev.isShiftPressed && !ev.isAltPressed && ev.key == Key.Z -> undoBody()
-                                                ev.key == Key.Tab && !ev.isCtrlPressed && !ev.isAltPressed -> {
+                                                ev.key == Key.Tab && !ev.isCtrlPressed && !ev.isAltPressed && bodyValue.composition == null -> {
                                                     applyEditResult(
                                                         MarkdownEditorLogic.handleTab(
                                                             bodyValue.text,
@@ -1223,7 +1220,7 @@ internal fun NoteEditorPanel(
                                                     )
                                                     true
                                                 }
-                                                ev.key == Key.Enter && !ev.isCtrlPressed && !ev.isShiftPressed && !ev.isAltPressed && bodyFormat == Markdown.FORMAT -> {
+                                                ev.key == Key.Enter && !ev.isCtrlPressed && !ev.isShiftPressed && !ev.isAltPressed && bodyFormat == Markdown.FORMAT && bodyValue.composition == null -> {
                                                     val res = MarkdownEditorLogic.handleEnter(
                                                         bodyValue.text,
                                                         bodyValue.selection.min,
@@ -1289,7 +1286,15 @@ internal fun NoteEditorPanel(
                                 ),
                         ) {
                             Column(
-                                Modifier.fillMaxSize().verticalScroll(previewScrollState).padding(
+                                Modifier.fillMaxSize()
+                                    .then(
+                                        if (isReadOnly) {
+                                            Modifier.pointerInput(isReadOnly) {
+                                                detectTapGestures(onDoubleTap = { viewMode = NoteViewMode.EDIT })
+                                            }
+                                        } else Modifier,
+                                    )
+                                    .verticalScroll(previewScrollState).padding(
                                     start = if (viewMode == NoteViewMode.SPLIT) 14.dp else 2.dp,
                                     end = 14.dp,
                                     top = if (viewMode == NoteViewMode.SPLIT) 12.dp else 4.dp,
@@ -1423,7 +1428,7 @@ internal fun NoteEditorPanel(
                             )
                         }
                         Text(
-                            statusHint.ifBlank {
+                            statusHint.takeUnless { hasChanges && it.startsWith("已") && it.contains("保存") }.orEmpty().ifBlank {
                                 if (charCount > 0) "$charCount 字 · 约 $readingMinutes 分钟阅读 · 1.8s 自动保存"
                                 else "支持拖拽文件到此窗口、Ctrl+V 贴图、Ctrl+S 保存"
                             },
@@ -1474,7 +1479,7 @@ internal fun NoteEditorPanel(
                                 onClick = requestClose,
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             ) {
-                                Text(if (viewMode == NoteViewMode.READ && !hasChanges) "关闭" else "取消", maxLines = 1, softWrap = false)
+                                Text(if (currentNoteId == null) "取消新建" else "关闭", maxLines = 1, softWrap = false)
                             }
                             if (viewMode != NoteViewMode.READ || hasChanges) {
                                 OutlinedButton(
@@ -1482,14 +1487,14 @@ internal fun NoteEditorPanel(
                                     onClick = { commitSave(closeAfter = false) },
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                 ) {
-                                    Text("暂存 (Ctrl+S)", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+                                    Text("保存 (Ctrl+S)", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
                                 }
                                 Button(
                                     enabled = canSave,
                                     onClick = { commitSave(closeAfter = true) },
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                                 ) {
-                                    Text("保存", maxLines = 1, softWrap = false)
+                                    Text("保存并关闭", maxLines = 1, softWrap = false)
                                 }
                             }
                         }

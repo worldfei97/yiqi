@@ -8,6 +8,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -116,11 +119,24 @@ fun CalendarPane(
     val today = remember(version, minuteTick) { local(System.currentTimeMillis()).date }
     var mode by remember { mutableIntStateOf(DesktopApp.prefCalendarMode()) } // 0 月 1 周（默认） 2 日
     var selected by remember { mutableStateOf(today) }
+    var jumpToNow by remember { mutableStateOf(0) }
+    fun goToToday() {
+        selected = today
+        jumpToNow++
+    }
     val snapshot = remember(version) { DesktopDataCache.getOrLoad(db, version) }
     val tasks = snapshot.aliveTasks
     val projectsById = snapshot.projectsById
     var moveTaskIds by remember { mutableStateOf<List<Long>?>(null) }
     var undoBanner by remember { mutableStateOf<DesktopUndoBanner?>(null) }
+    LaunchedEffect(undoBanner) {
+        if (undoBanner != null) {
+            delay(6000)
+            undoBanner = null
+        }
+    }
+    val rootFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { rootFocus.requestFocus() } }
     val calendarModalOpen = moveTaskIds != null
     LaunchedEffect(calendarModalOpen) { onModalStateChange(calendarModalOpen) }
     DisposableEffect(Unit) { onDispose { onModalStateChange(false) } }
@@ -172,6 +188,7 @@ fun CalendarPane(
 
     Column(
         Modifier.fillMaxSize()
+            .focusRequester(rootFocus)
             .focusable()
             .onPreviewKeyEvent { ev ->
                 if (ev.type != KeyEventType.KeyDown || calendarModalOpen) return@onPreviewKeyEvent false
@@ -197,7 +214,7 @@ fun CalendarPane(
                         true
                     }
                     !ev.isCtrlPressed && !ev.isShiftPressed && !ev.isAltPressed && ev.key == Key.T -> {
-                        selected = today
+                        goToToday()
                         true
                     }
                     !ev.isCtrlPressed && !ev.isShiftPressed && !ev.isAltPressed && ev.key == Key.One -> {
@@ -278,10 +295,10 @@ fun CalendarPane(
                     },
                 ) { Text("›", fontSize = 15.sp, maxLines = 1, softWrap = false) }
                 TextButton(
-                    onClick = { selected = today },
+                    onClick = ::goToToday,
                     modifier = if (compactHeader) Modifier.width(if (veryCompact) 36.dp else 44.dp) else Modifier,
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
-                ) { Text("今天", fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                ) { Text(if (mode == 0) "今天" else "现在", fontSize = 12.sp, maxLines = 1, softWrap = false) }
                 Spacer(Modifier.width(4.dp))
                 Button(
                     onClick = { onEdit(-1L, TaskTime.defaultDateDueMillis(selected, desktopZone)) },
@@ -323,13 +340,14 @@ fun CalendarPane(
                 onMoveTaskToProject = { moveTaskIds = listOf(it._id) },
             )
             1 -> WeekTimelineView(
+                jumpToNow = jumpToNow,
                 dark = dark,
                 weekStart = weekStart,
                 selected = selected,
                 today = today,
                 tasks = allTasks,
                 projectsById = projectsById,
-                onSelectDay = { selected = it; mode = 2 },
+                onSelectDay = { selected = it; mode = 2; DesktopApp.setCalendarMode(2) },
                 onEdit = { onEdit(it, null) },
                 onReschedule = ::commitTimelineReschedule,
                 onCreateAt = { day, minute ->
@@ -338,6 +356,7 @@ fun CalendarPane(
                 onMoveTaskToProject = { moveTaskIds = listOf(it._id) },
             )
             else -> DayTimelineView(
+                jumpToNow = jumpToNow,
                 dark = dark,
                 day = selected,
                 tasks = allTasks,
@@ -370,7 +389,7 @@ fun CalendarPane(
                 undoBanner = DesktopUndoBanner(
                     message = message,
                     warning = if (skipped.isNotEmpty()) {
-                        "有 ${skipped.size} 条待规划待办尚未设置日期，已跳过移出；请先设日期后再移出项目"
+                        "有 ${skipped.size} 条待排期待办尚未设置日期，已跳过移出；请先设日期后再移出项目"
                     } else null,
                     onUndo = if (snapshot.entries.isNotEmpty()) {
                         {
@@ -517,7 +536,7 @@ private fun MonthSplitView(
                     }
                     HorizontalDivider(Modifier.padding(vertical = if (stacked) 2.dp else 10.dp))
                     val dayList = remember(selected, tasks) { tasksOverlapping(tasks, selected) }
-                        .sortedWith(compareByDescending<Tasks> { it.priority }.thenBy { it.due!! })
+                        .sortedWith(compareBy<Tasks> { it.due }.thenByDescending { it.priority }.thenBy { it._id })
                     val dayListState = rememberLazyListState()
                     Box(Modifier.fillMaxSize()) {
                         LazyColumn(
@@ -770,6 +789,7 @@ internal fun layoutBlocks(tasks: List<Tasks>, day: LocalDate, maxLanes: Int): Li
 
 @Composable
 private fun WeekTimelineView(
+    jumpToNow: Int,
     dark: Boolean,
     weekStart: LocalDate,
     selected: LocalDate,
@@ -825,6 +845,7 @@ private fun WeekTimelineView(
             }
             val tasksByDay = remember(days, tasks) { days.map { tasksOverlapping(tasks, it) } }
             TimelineGrid(
+                jumpToNow = jumpToNow,
                 dark = dark,
                 days = days,
                 tasksByDate = tasksByDay,
@@ -843,6 +864,7 @@ private fun WeekTimelineView(
 
 @Composable
 private fun DayTimelineView(
+    jumpToNow: Int,
     dark: Boolean,
     day: LocalDate,
     tasks: List<Tasks>,
@@ -867,6 +889,7 @@ private fun DayTimelineView(
             )
             val dayTasks = remember(day, tasks) { tasksOverlapping(tasks, day) }
             TimelineGrid(
+                jumpToNow = jumpToNow,
                 dark = dark,
                 days = listOf(day),
                 tasksByDate = listOf(dayTasks),
@@ -883,6 +906,7 @@ private fun DayTimelineView(
 
 @Composable
 private fun TimelineGrid(
+    jumpToNow: Int,
     dark: Boolean,
     days: List<LocalDate>,
     tasksByDate: List<List<Tasks>>,
@@ -897,44 +921,25 @@ private fun TimelineGrid(
 ) {
     val scroll = rememberScrollState()
     val pxPerMin = with(LocalDensity.current) { timelineHourHeight.toPx() } / 60f
-    fun endMinuteOf(task: Tasks, day: LocalDate): Int? = task.due?.let { due ->
-        val dayStart = dayStartMillis(day)
-        val dayEnd = dayEndMillis(day)
-        val start = if (due <= dayStart) 0 else minOfDay(due)
-        val taskEnd = task.end?.takeIf { it > 0L }
-        val actualEnd = when {
-            taskEnd == null -> null
-            taskEnd >= dayEnd -> DAY_MINUTES
-            else -> minOfDay(taskEnd)
-        }
-        maxOf(actualEnd ?: start, start + MIN_BLOCK_MINUTES)
-    }
     val earliest = days.indices.flatMap { idx ->
         val day = days[idx]
         val dayStart = dayStartMillis(day)
         tasksByDate[idx].mapNotNull { t -> t.due?.let { if (it <= dayStart) 0 else minOfDay(it) } }
     }.minOrNull()
-    val latestEnd = days.indices.flatMap { idx ->
-        tasksByDate[idx].mapNotNull { t -> endMinuteOf(t, days[idx]) }
-    }.maxOrNull()
     val singleDay = tasksByDate.size == 1
     val scheme = MaterialTheme.colorScheme
     val grid = scheme.outlineVariant.copy(alpha = 0.85f)
     val hourTextColor = scheme.onSurfaceVariant
-    val todayLocal = remember(days) { local(System.currentTimeMillis()).date }
+    val todayLocal = remember(DesktopApp.minuteTick.value) { local(System.currentTimeMillis()).date }
     // 时间轴展示 00:00~24:00，底部再留 1 小时余量，避免 23:30 的任务贴底或被裁切
     val totalHours = 24
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val viewportMinutes = with(LocalDensity.current) { maxHeight.toPx() } / pxPerMin
-        LaunchedEffect(days, pxPerMin, viewportMinutes, earliest, latestEnd) {
-            val first = earliest ?: 8 * 60
-            val latest = latestEnd ?: (first + 60)
-            val target = if (latest + 30 > first + viewportMinutes) {
-                latest + 45 - viewportMinutes
-            } else {
-                (first - 45).toFloat()
-            }
-            scroll.scrollTo((target.coerceAtLeast(0f) * pxPerMin).toInt())
+        // 只在切换日期、视图或主动回到现在时定位，避免编辑和每分钟刷新打断滚动。
+        LaunchedEffect(days, jumpToNow) {
+            val now = System.currentTimeMillis()
+            val target = timelineStartMinute(local(now).date in days, minOfDay(now), earliest, viewportMinutes)
+            scroll.scrollTo((target * pxPerMin).toInt())
         }
         Box(Modifier.fillMaxSize().verticalScroll(scroll).padding(end = 10.dp)) {
             Column(Modifier.fillMaxWidth()) {
@@ -1199,16 +1204,20 @@ private fun TimelineCard(
                         )
                     }
                 }
-                Text(
-                    task.title,
-                    fontSize = if (large) 13.sp else 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (task.done != 0L) scheme.onSurfaceVariant else scheme.onSurface,
-                    textDecoration = if (task.done != 0L) TextDecoration.LineThrough else null,
-                    maxLines = if (large || isDragging) 1 else 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
+                Box(Modifier.weight(1f, fill = false)) {
+                    DesktopTooltip(listOfNotNull(task.title, timeLabel, project?.title,
+                        task.note.trim().takeIf { it.isNotEmpty() }?.take(120)).joinToString("\n")) {
+                        Text(
+                            task.title,
+                            fontSize = if (large) 13.sp else 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (task.done != 0L) scheme.onSurfaceVariant else scheme.onSurface,
+                            textDecoration = if (task.done != 0L) TextDecoration.LineThrough else null,
+                            maxLines = if (large || isDragging) 1 else 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
             if (project != null) {
                 val tint = projectTint(project, dark)
@@ -1320,3 +1329,8 @@ private fun TimelineCard(
         }
     }
 }
+
+
+internal fun timelineStartMinute(current: Boolean, now: Int, earliest: Int?, viewport: Float): Float =
+    if (current) (now - viewport / 3f).coerceAtLeast(0f)
+    else ((earliest ?: 8 * 60) - 45).coerceAtLeast(0).toFloat()

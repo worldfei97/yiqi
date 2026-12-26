@@ -230,14 +230,21 @@ fun NotesPane(
     var editorNonce by remember { mutableIntStateOf(0) }
     // 新建记事原地 Ctrl+S 保存后，仅更新 selectedNoteId 高亮列表，不改变 editorInitialNoteId 与 editorSessionKey，防止重挂载退回阅读态
     var editorSessionKey by remember { mutableIntStateOf(0) }
+    // 记录当前编辑会话刚保存的记事 ID：带筛选/搜索下自动保存后若新状态暂不匹配筛选，也不把编辑器强行踢走
+    var editingSessionSavedNoteId by remember(listKey) { mutableStateOf<Long?>(null) }
     val controller = editorController ?: remember { NoteEditorController() }
     var pendingSwitchAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     fun openInEditor(targetId: Long?) {
         selectedNoteId = targetId
         editorInitialNoteId = targetId
+        editingSessionSavedNoteId = null
         editorNonce += 1
         editorSessionKey += 1
+    }
+
+    LaunchedEffect(noteFilter, searchQuery) {
+        editingSessionSavedNoteId = null
     }
 
     LaunchedEffect(openNoteId) {
@@ -306,7 +313,12 @@ fun NotesPane(
             }
             if (selectedNoteId == -1L) return@LaunchedEffect
             val validIds = filtered.mapTo(HashSet()) { it._id }
-            if (selectedNoteId == null || (selectedNoteId!! !in validIds && !controller.hasChanges)) {
+            val currentId = selectedNoteId
+            if (currentId != null && currentId !in validIds && !controller.hasChanges && currentId == editingSessionSavedNoteId) {
+                val alive = db.yiqi.notesQueries.selectAllNotes().executeAsList().any { it._id == currentId && it.deleted == 0L }
+                if (alive) return@LaunchedEffect
+            }
+            if (currentId == null || (currentId !in validIds && !controller.hasChanges)) {
                 openInEditor(filtered.firstOrNull()?._id)
             }
         }
@@ -523,6 +535,7 @@ fun NotesPane(
                                 onBodyFocusChange = onEditorBodyFocusChange,
                                 onSavedNoteId = { newId ->
                                     selectedNoteId = newId
+                                    editingSessionSavedNoteId = newId
                                 },
                                 onDeleted = { deletedId ->
                                     if (selectedNoteId == deletedId) {

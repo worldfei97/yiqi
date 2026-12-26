@@ -413,7 +413,7 @@ fun ArchiveProjectDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("「${project.title}」还有未完成内容，请明确选择归档后如何处理提醒：")
                 Text(
-                    "未完成待办 ${effectiveImpact.incompleteTaskCount} 条 · 带有效提醒 ${effectiveImpact.activeReminderTaskCount} 条 · 待规划 ${effectiveImpact.unscheduledTaskCount} 条",
+                    "未完成待办 ${effectiveImpact.incompleteTaskCount} 条 · 带有效提醒 ${effectiveImpact.activeReminderTaskCount} 条 · 待排期 ${effectiveImpact.unscheduledTaskCount} 条",
                     fontSize = 12.5.sp,
                     color = MaterialTheme.colorScheme.outline,
                 )
@@ -482,7 +482,7 @@ fun DeleteProjectDialog(
                     Spacer(Modifier.width(4.dp))
                     Column {
                         Text("A.（默认）仅删除项目，保留其待办", fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
-                        Text("已排期任务将转为普通待办；待规划未完成任务将退回「想法」以保留入口，不会丢失。", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                        Text("已排期任务将转为普通待办；待排期未完成任务将退回「想法」以保留入口，不会丢失。", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                     }
                 }
                 Row(
@@ -552,7 +552,7 @@ fun MoveTasksToProjectDialog(
                         Spacer(Modifier.width(8.dp))
                         Column(Modifier.weight(1f)) {
                             Text("移出项目（转为普通待办）", fontSize = 13.5.sp)
-                            Text("待规划且未完成的任务会跳过，请先设置日期", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                            Text("待排期且未完成的任务会跳过，请先设置日期", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                         }
                     }
                     ProjectMath.sortProjects(projects).forEach { p ->
@@ -656,7 +656,7 @@ fun PromoteSubtaskDialog(
                 if (inheritedProject != null) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         listOf(
-                            "待规划" to null,
+                            "待排期" to null,
                             "今天" to today,
                             "明天" to today.plus(DatePeriod(days = 1)),
                         ).forEach { (label, date) ->
@@ -740,7 +740,7 @@ fun PromoteSubtaskDialog(
                         }
                     }
                 } else {
-                    Text("待规划（不设日期）：提升后可稍后在项目内排期，不触发提醒", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                    Text("待排期（不设日期）：提升后可稍后在项目内排期，不触发提醒", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                 }
             }
         },
@@ -1449,7 +1449,7 @@ fun LinkNoteToProjectDialog(
                             onClick = {
                                 val now = System.currentTimeMillis()
                                 var lastLinked: Notes? = null
-                                candidates.filter { it._id in selectedIds }.forEach { note ->
+                                allUnlinked.filter { it._id in selectedIds }.forEach { note ->
                                     if (ProjectActions.linkNoteToProject(db, projectId, note._id, now) != null) {
                                         lastLinked = note
                                     }

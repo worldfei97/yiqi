@@ -266,8 +266,13 @@ private fun PetStageContent(
         behaviorStartTime = animTime
     }
 
+    DisposableEffect(Unit) {
+        onDispose { Pet3dRenderer.setPaused(true) }
+    }
+
     LaunchedEffect(dynamic, behavior, stageHovered, activeAlert != null, bubbleText != null, render3dOn) {
         if (!dynamic) {
+            Pet3dRenderer.setPaused(true)
             animTime = 0f
             behaviorStartTime = 0f
             tiltX = 0f
@@ -335,6 +340,14 @@ private fun PetStageContent(
     var dragStartCursor by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var dragStartWin by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var isDraggingNow by remember { mutableStateOf(false) }
+    var dragSlopCrossed by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (isDraggingNow && dragSlopCrossed) {
+                DesktopPetController.finishDragAndSnap(DesktopPetController.windowX.value, DesktopPetController.windowY.value)
+            }
+        }
+    }
     var headHoverTicks by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
 
@@ -564,9 +577,15 @@ private fun PetStageContent(
                                         val startWin = dragStartWin
                                         val cur = DesktopPetWin32.cursorScreenPoint()
                                         if (startCur != null && startWin != null && cur != null) {
-                                            val nx = startWin.first + (cur.first - startCur.first)
-                                            val ny = startWin.second + (cur.second - startCur.second)
-                                            DesktopPetController.updateDragPosition(nx, ny)
+                                            val dx = cur.first - startCur.first
+                                            val dy = cur.second - startCur.second
+                                            if (!dragSlopCrossed && abs(dx) + abs(dy) >= 6) {
+                                                dragSlopCrossed = true
+                                                DesktopPetController.startDragging()
+                                            }
+                                            if (dragSlopCrossed) {
+                                                DesktopPetController.updateDragPosition(startWin.first + dx, startWin.second + dy)
+                                            }
                                         }
                                     }
                                 }
@@ -582,22 +601,20 @@ private fun PetStageContent(
                                         dragStartCursor = DesktopPetWin32.cursorScreenPoint()
                                         dragStartWin = awtWindow.x to awtWindow.y
                                         isDraggingNow = true
-                                        DesktopPetController.startDragging()
+                                        dragSlopCrossed = false
                                     }
                                 }
                                 PointerEventType.Release -> {
                                     if (isDraggingNow) {
+                                        val wasDrag = dragSlopCrossed
                                         isDraggingNow = false
+                                        dragSlopCrossed = false
                                         val startCur = dragStartCursor
                                         val startWin = dragStartWin
                                         val endCur = DesktopPetWin32.cursorScreenPoint()
                                         dragStartCursor = null
                                         dragStartWin = null
-                                        val movedPx = if (startCur != null && endCur != null) {
-                                            abs(endCur.first - startCur.first) + abs(endCur.second - startCur.second)
-                                        } else 0
-                                        if (movedPx < 6 && startWin != null) {
-                                            DesktopPetController.finishDragAndSnap(startWin.first, startWin.second)
+                                        if (!wasDrag) {
                                             DesktopPetController.triggerPoke()
                                         } else if (startWin != null && startCur != null && endCur != null) {
                                             val fx = startWin.first + (endCur.first - startCur.first)

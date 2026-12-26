@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+
 package io.github.wufei.yiqi.desktop
 
 import androidx.compose.foundation.BorderStroke
@@ -98,6 +100,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.awt.SwingDialog
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowDecoration
 import androidx.compose.ui.window.WindowPosition
@@ -491,6 +494,7 @@ internal fun activeMonitorWorkBounds(): Rectangle = runCatching {
 fun DesktopToastWindow(
     alert: ReminderAlert,
     dark: Boolean,
+    seedColor: Color = Pal.accent,
 ) {
     // 18 秒后自动收起（避免长期挡住屏幕角落）
     LaunchedEffect(alert) {
@@ -498,28 +502,31 @@ fun DesktopToastWindow(
         DesktopApp.dismissActiveToast()
     }
     val toastWidth = 384
-    val toastHeight = if (alert.isSummary) 156 else 148
+    val toastHeight = if (alert.isSummary) 172 else 160
     val pos = remember(alert) {
         runCatching {
             val bounds = activeMonitorWorkBounds()
             WindowPosition((bounds.x + bounds.width - toastWidth - 18).dp, (bounds.y + bounds.height - toastHeight - 18).dp)
         }.getOrDefault(WindowPosition.Aligned(Alignment.BottomEnd))
     }
-    Window(
+    SwingDialog(
         onCloseRequest = { DesktopApp.dismissActiveToast() },
-        title = "意栖提醒",
-        undecorated = true,
-        transparent = true,
-        resizable = false,
-        alwaysOnTop = true,
-        focusable = false,
-        state = rememberWindowState(
+        state = rememberDialogState(
             width = toastWidth.dp,
             height = toastHeight.dp,
             position = pos,
         ),
+        title = "意栖提醒",
+        decoration = WindowDecoration.Undecorated(),
+        transparent = true,
+        resizable = false,
+        focusable = false,
+        init = {
+            it.type = AwtWindow.Type.UTILITY
+            it.isAlwaysOnTop = true
+        },
     ) {
-        MaterialTheme(colorScheme = Pal.colorScheme(dark)) {
+        MaterialTheme(colorScheme = Pal.colorScheme(dark, seedColor)) {
             Surface(
                 modifier = Modifier.fillMaxWidth().padding(6.dp),
                 shape = RoundedCornerShape(DesignTokens.panel),

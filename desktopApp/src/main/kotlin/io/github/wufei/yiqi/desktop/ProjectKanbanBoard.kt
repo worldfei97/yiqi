@@ -122,17 +122,30 @@ fun resolveKanbanDropTarget(
     pointerInRoot: Offset,
     cardSlotsByColumn: Map<Long, List<Pair<Long, Rect>>>,
     draggedTaskId: Long,
+    orderedTaskIdsByColumn: Map<Long, List<Long>> = emptyMap(),
 ): KanbanDropTarget? {
     val column = columnBoundsInRoot.entries.firstOrNull { it.value.contains(pointerInRoot) } ?: return null
     val slots = cardSlotsByColumn[column.key].orEmpty()
         .filter { it.first != draggedTaskId }
         .sortedBy { it.second.top }
-    var insertIndex = slots.size
+    val fullOrdered = orderedTaskIdsByColumn[column.key]?.filter { it != draggedTaskId }
+    var insertIndex = fullOrdered?.size ?: slots.size
+    var matchedVisible = false
     for ((idx, slot) in slots.withIndex()) {
         if (pointerInRoot.y < slot.second.center.y) {
-            insertIndex = idx
+            insertIndex = if (fullOrdered != null) {
+                fullOrdered.indexOf(slot.first).takeIf { it >= 0 } ?: idx
+            } else {
+                idx
+            }
+            matchedVisible = true
             break
         }
+    }
+    if (!matchedVisible && fullOrdered != null && slots.isNotEmpty()) {
+        val lastVisibleId = slots.last().first
+        val lastIdx = fullOrdered.indexOf(lastVisibleId)
+        insertIndex = if (lastIdx >= 0) (lastIdx + 1).coerceAtMost(fullOrdered.size) else fullOrdered.size
     }
     return KanbanDropTarget(targetStatus = column.key, insertIndex = insertIndex)
 }
@@ -240,17 +253,22 @@ fun ProjectKanbanBoard(
             }
         }
 
+    fun allColumnOrderedIds(): Map<Long, List<Long>> =
+        KanbanStatus.ALL.associateWith { status ->
+            visibleTasks(status).map { it.task._id }
+        }
+
     fun startDrag(task: Tasks, pointerInRoot: Offset) {
         dragTaskId = task._id
         dragTaskTitle = task.title
         dragPointerInRoot = pointerInRoot
-        dragTarget = resolveKanbanDropTarget(columnBounds, pointerInRoot, allColumnSlots(), task._id)
+        dragTarget = resolveKanbanDropTarget(columnBounds, pointerInRoot, allColumnSlots(), task._id, allColumnOrderedIds())
     }
 
     fun moveDrag(pointerInRoot: Offset) {
         val id = dragTaskId ?: return
         dragPointerInRoot = pointerInRoot
-        dragTarget = resolveKanbanDropTarget(columnBounds, pointerInRoot, allColumnSlots(), id)
+        dragTarget = resolveKanbanDropTarget(columnBounds, pointerInRoot, allColumnSlots(), id, allColumnOrderedIds())
     }
 
     fun endDrag() {
@@ -313,7 +331,7 @@ fun ProjectKanbanBoard(
             Box(Modifier.fillMaxSize().onGloballyPositioned { boardOriginInRoot = it.positionInRoot() }) {
                 Column(Modifier.fillMaxSize()) {
                     // 顶部优先级筛选胶囊（极低高度时隐藏，优先保证任务卡可见）
-                    LaunchedEffect(wide) {
+                    LaunchedEffect(wide, selectedMobileColumn, projectId) {
                         columnBounds.clear()
                         cardSlots.clear()
                     }
@@ -433,6 +451,7 @@ fun ProjectKanbanBoard(
                                     onDeleteTask = onDeleteTask,
                                     onColumnBounds = { columnBounds[status] = it },
                                     onCardBounds = { taskId, rect -> cardSlots[status to taskId] = rect },
+                                    onCardDisposed = { taskId -> cardSlots.remove(status to taskId) },
                                     onDragStart = ::startDrag,
                                     onDragMove = ::moveDrag,
                                     onDragEnd = ::endDrag,
@@ -465,6 +484,7 @@ fun ProjectKanbanBoard(
                             onDeleteTask = onDeleteTask,
                             onColumnBounds = { columnBounds[status] = it },
                             onCardBounds = { taskId, rect -> cardSlots[status to taskId] = rect },
+                            onCardDisposed = { taskId -> cardSlots.remove(status to taskId) },
                             onDragStart = ::startDrag,
                             onDragMove = ::moveDrag,
                             onDragEnd = ::endDrag,
@@ -623,6 +643,7 @@ private fun KanbanColumn(
     onDeleteTask: (Tasks) -> Unit,
     onColumnBounds: (Rect) -> Unit,
     onCardBounds: (Long, Rect) -> Unit,
+    onCardDisposed: (Long) -> Unit = {},
     onDragStart: (Tasks, Offset) -> Unit,
     onDragMove: (Offset) -> Unit,
     onDragEnd: () -> Unit,
@@ -739,6 +760,9 @@ private fun KanbanColumn(
                         items(tasks.size, key = { "kb-${status}-${tasks[it].task._id}" }) { idx ->
                             val ms = tasks[idx]
                             val t = ms.task
+                            DisposableEffect(status, t._id) {
+                                onDispose { onCardDisposed(t._id) }
+                            }
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 if (highlighted && insertIndex == idx) {
                                     Box(Modifier.fillMaxWidth().height(2.5.dp).background(accent, RoundedCornerShape(1.5.dp)))
@@ -896,27 +920,19 @@ private fun KanbanCard(
                             Icon(Icons.Filled.MoreVert, "卡片更多操作", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.outline)
                         }
                         DesktopContextMenu(expanded = iconMenuOpen, offset = DpOffset(0.dp, 0.dp), onDismissRequest = { iconMenuOpen = false }) {
-                            DesktopMenuItem("打开详情", Icons.Filled.Edit) { iconMenuOpen = false; onEdit() }
-                            KanbanStatus.ALL.forEach { target ->
-                                val current = ProjectMath.TaskExecStatus.normalize(t.exec_status, t.done)
-                                if (target != current) {
-                                    DesktopMenuItem("移至「${KanbanStatus.label(target)}」", Icons.Filled.Check) {
-                                        iconMenuOpen = false
-                                        onMoveToStatus(target)
-                                    }
-                                }
-                            }
-                            DesktopMenuDivider()
-                            DesktopMenuItem("设置跟进日期…") { iconMenuOpen = false; onOpenFollowUpDialog() }
-                            if (t.follow_up_date != null) {
-                                DesktopMenuItem("清除跟进日期") { iconMenuOpen = false; onSetFollowUpDate(null) }
-                            }
-                            DesktopMenuDivider()
-                            DesktopMenuItem("上移", Icons.Filled.KeyboardArrowUp) { iconMenuOpen = false; onMoveUp() }
-                            DesktopMenuItem("下移", Icons.Filled.KeyboardArrowDown) { iconMenuOpen = false; onMoveDown() }
-                            DesktopMenuItem("改期…") { iconMenuOpen = false; onOpenRescheduleDialog() }
-                            DesktopMenuDivider()
-                            DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.dangerColor(dark)) { iconMenuOpen = false; onDelete() }
+                            KanbanCardMenuItems(
+                                dark = dark,
+                                t = t,
+                                onClose = { iconMenuOpen = false },
+                                onEdit = onEdit,
+                                onMoveToStatus = onMoveToStatus,
+                                onOpenFollowUpDialog = onOpenFollowUpDialog,
+                                onSetFollowUpDate = onSetFollowUpDate,
+                                onMoveUp = onMoveUp,
+                                onMoveDown = onMoveDown,
+                                onOpenRescheduleDialog = onOpenRescheduleDialog,
+                                onDelete = onDelete,
+                            )
                         }
                     }
                 }
@@ -994,7 +1010,59 @@ private fun KanbanCard(
                 }
             }
         }
+        DesktopContextMenu(expanded = menuOpen, offset = menuOffset, onDismissRequest = { menuOpen = false }) {
+            KanbanCardMenuItems(
+                dark = dark,
+                t = t,
+                onClose = { menuOpen = false },
+                onEdit = onEdit,
+                onMoveToStatus = onMoveToStatus,
+                onOpenFollowUpDialog = onOpenFollowUpDialog,
+                onSetFollowUpDate = onSetFollowUpDate,
+                onMoveUp = onMoveUp,
+                onMoveDown = onMoveDown,
+                onOpenRescheduleDialog = onOpenRescheduleDialog,
+                onDelete = onDelete,
+            )
+        }
     }
+}
+
+@Composable
+private fun KanbanCardMenuItems(
+    dark: Boolean,
+    t: Tasks,
+    onClose: () -> Unit,
+    onEdit: () -> Unit,
+    onMoveToStatus: (Long) -> Unit,
+    onOpenFollowUpDialog: () -> Unit,
+    onSetFollowUpDate: (Long?) -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
+    onOpenRescheduleDialog: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    DesktopMenuItem("打开详情", Icons.Filled.Edit) { onClose(); onEdit() }
+    KanbanStatus.ALL.forEach { target ->
+        val current = ProjectMath.TaskExecStatus.normalize(t.exec_status, t.done)
+        if (target != current) {
+            DesktopMenuItem("移至「${KanbanStatus.label(target)}」", Icons.Filled.Check) {
+                onClose()
+                onMoveToStatus(target)
+            }
+        }
+    }
+    DesktopMenuDivider()
+    DesktopMenuItem("设置跟进日期…") { onClose(); onOpenFollowUpDialog() }
+    if (t.follow_up_date != null) {
+        DesktopMenuItem("清除跟进日期") { onClose(); onSetFollowUpDate(null) }
+    }
+    DesktopMenuDivider()
+    DesktopMenuItem("上移", Icons.Filled.KeyboardArrowUp) { onClose(); onMoveUp() }
+    DesktopMenuItem("下移", Icons.Filled.KeyboardArrowDown) { onClose(); onMoveDown() }
+    DesktopMenuItem("改期…") { onClose(); onOpenRescheduleDialog() }
+    DesktopMenuDivider()
+    DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.dangerColor(dark)) { onClose(); onDelete() }
 }
 
 /**
@@ -1422,7 +1490,7 @@ private fun PriorityCard(
 /**
  * 项目内「日历」视图（Phase 5.1）：
  * 聚焦当前项目已排期主任务的月历网格 + 选中日待办清单 + 「+ 在此日新建」+
- * 可折叠待规划待办条（一键排期到选中日，调用 ProjectActions.scheduleMainTask）。
+ * 可折叠待排期待办条（一键排期到选中日，调用 ProjectActions.scheduleMainTask）。
  */
 @Composable
 fun ProjectCalendarView(
@@ -1659,7 +1727,7 @@ fun ProjectCalendarView(
                             ) {
                                 Text(if (unscheduledExpanded) "▾" else "▸", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                                 Spacer(Modifier.width(4.dp))
-                                Text("待规划 (${unscheduled.size}) · 一键排期到选中日", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("待排期 (${unscheduled.size}) · 一键排期到选中日", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             if (unscheduledExpanded) {
                                 Spacer(Modifier.height(4.dp))

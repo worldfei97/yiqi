@@ -227,6 +227,19 @@ object IdeaActions {
         return noteId
     }
 
+    /** 批量归档：保留各条想法与附件的一对多关系，目标清单失效时不写入。 */
+    fun archiveIdeas(db: Db, ids: Set<Long>, targetListId: Long, now: Long): Int {
+        var count = 0
+        db.yiqi.transaction {
+            val valid = db.yiqi.listsQueries.selectAliveLists().executeAsList()
+                .any { it._id == targetListId && it.default_kind == 2L }
+            if (valid) ids.forEach { id ->
+                if (archiveIdeaToNote(db, id, targetListId, now) != null) count++
+            }
+        }
+        return count
+    }
+
     /** 待办 → 退回想法：将待办标题、备注与未删子任务合并为想法，软删原待办及其子表。 */
     fun returnTaskToIdea(
         db: Db,

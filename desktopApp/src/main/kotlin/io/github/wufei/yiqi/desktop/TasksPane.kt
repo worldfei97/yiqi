@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -235,7 +236,7 @@ internal fun taskListPageTitle(listKey: String, listName: String? = null): Strin
 
 internal fun taskListEmptyText(listKey: String, searchQuery: String): String = when {
     searchQuery.isNotBlank() -> "没有匹配的待办"
-    listKey == "today" -> "今天的待办都清空啦"
+    listKey == "today" -> "今天暂无安排"
     listKey == "week" -> "未来 7 天还没有待办"
     listKey == "plan" -> "优先级视图中还没有待办"
     listKey == "done" -> "还没有已完成的待办"
@@ -305,6 +306,7 @@ private data class TaskRowActionHandlers(
     val onMoveToProject: () -> Unit,
     val onAddSubtask: () -> Unit,
     val onDuplicate: () -> Unit,
+    val onDuplicateAt: () -> Unit,
     val onReturnToIdea: () -> Unit,
     val onConvertLegacy: () -> Unit,
     val onDelete: () -> Unit,
@@ -324,6 +326,10 @@ fun TasksPane(
         onEdit(-1L, draft.due, draft.priority.toLong())
         onSaved()
     },
+    pendingView: SavedTaskView? = null,
+    onViewConsumed: () -> Unit = {},
+    onOpenSavedView: (SavedTaskView) -> Unit = {},
+    onOverviewHabit: (Long) -> Unit = {},
     onOpenCalendar: () -> Unit = {},
     onOpenProjectTask: (Long) -> Unit = {},
     onOpenProject: (Long) -> Unit = {},
@@ -384,6 +390,8 @@ fun TasksPane(
 
     var showReschedule by remember { mutableStateOf(false) }
     var showBatchPriority by remember { mutableStateOf(false) }
+    var duplicateSource by remember { mutableStateOf<Tasks?>(null) }
+    var batchReminders by remember { mutableStateOf<Set<Long>?>(null) }
     var datePickerTargets by remember { mutableStateOf<List<Long>?>(null) }
     var deletingTask by remember { mutableStateOf<Tasks?>(null) }
     var confirmBatchDelete by remember { mutableStateOf(false) }
@@ -419,7 +427,8 @@ fun TasksPane(
     var weekDragPointer by remember { mutableStateOf<Offset?>(null) }
     var weekDragTarget by remember { mutableStateOf<LocalDate?>(null) }
 
-    val localModalOpen = showReschedule || showBatchPriority || datePickerTargets != null ||
+    var showViews by remember { mutableStateOf(false) }
+    val localModalOpen = duplicateSource != null || batchReminders != null || showViews || showReschedule || showBatchPriority || datePickerTargets != null ||
         deletingTask != null || confirmBatchDelete || moveTaskIds != null ||
         legacyConvertInitial != null || showNewQuickProject
     LaunchedEffect(localModalOpen) { onModalStateChange(localModalOpen) }
@@ -451,6 +460,37 @@ fun TasksPane(
     val filteredTasks = specFiltered
     val selectedFilterProjectName = filterProjectId?.let { id -> aliveProjects.firstOrNull { it._id == id }?.title }
     val filterSummary = summarizeTaskFilters(effectiveFilterSpec, selectedFilterProjectName)
+
+    LaunchedEffect(pendingView) {
+        val view = pendingView ?: return@LaunchedEffect
+        val spec = view.resolve(aliveProjects)
+        if (spec != null && view.scope == listKey) {
+            filterProjectId = spec.projectId
+            filterOnlyNoProject = spec.onlyNoProject
+            filterPriority = spec.priority
+            filterOnlyWithReminders = spec.onlyWithReminders
+            filterOnlyWithSubtasks = spec.onlyWithSubtasks
+            completionFilter = spec.completionFilter
+            collapsedGroups = emptyMap()
+            selectedIds = emptySet()
+            selectingMode = false
+            onSearchChange(view.query)
+        } else {
+            statusNotice = "此视图关联的项目已失效"
+        }
+        onViewConsumed()
+    }
+    if (showViews) {
+        val uuid = projectsById[filterSpec.projectId]?.uuid
+        val canSave = (!filterSpec.isDefault || searchQuery.isNotBlank()) &&
+            (filterSpec.projectId == null || !uuid.isNullOrBlank())
+        SavedViewsDialog(
+            current = if (canSave) SavedTaskView("", listKey, searchQuery, filterSpec.copy(projectId = null), uuid) else null,
+            projects = aliveProjects,
+            onApply = { showViews = false; onOpenSavedView(it) },
+            onClose = { showViews = false },
+        )
+    }
 
     val isPlanBoard = listKey == "plan" && planBoardMode
     val searching = searchQuery.isNotBlank()
@@ -551,6 +591,8 @@ fun TasksPane(
             filterPriority = null
             filterOnlyWithReminders = false
             filterOnlyWithSubtasks = false
+            completionFilter = CompletionFilter.ALL
+        } else if (listKey == "week" && completionFilter == CompletionFilter.COMPLETED) {
             completionFilter = CompletionFilter.ALL
         }
         dayHeaderTopY.clear()
@@ -738,8 +780,7 @@ fun TasksPane(
             warning = warning,
             onUndo = {
                 val undoNow = System.currentTimeMillis()
-                undoStack.removeAction(action)
-                TaskActions.undoBatchAction(db, action, undoNow)
+                undoStack.undoActionFromBanner(db, action, undoNow)
                 undoStackTick++
                 DesktopApp.bump()
             },
@@ -802,13 +843,19 @@ fun TasksPane(
         DesktopApp.bump()
     }
 
-    fun duplicateTaskAction(task: Tasks) {
+    fun duplicateTaskAction(task: Tasks, date: LocalDate? = null) {
         val now = System.currentTimeMillis()
-        val newId = TaskActions.duplicateTask(db, task._id, now)
+        val newId = TaskActions.duplicateTask(db, task._id, now, targetDate = date, zone = desktopZone)
         if (newId != null) {
             focusedRowTaskId = newId
             statusNotice = "已复制「${task.title}」"
-            undoStack.pushCustom("复制待办") {
+            undoStack.pushCustom(
+                "复制待办",
+                redoBlock = {
+                    val redoNow = System.currentTimeMillis()
+                    runCatching { db.yiqi.tasksQueries.restoreTask(redoNow, newId) }
+                },
+            ) {
                 val undoNow = System.currentTimeMillis()
                 if (runCatching { db.yiqi.tasksQueries.softDeleteTask(undoNow, undoNow, newId) }.isSuccess) {
                     DesktopApp.bump()
@@ -949,6 +996,7 @@ fun TasksPane(
             onMoveToProject = { moveTaskIds = listOf(task._id) },
             onAddSubtask = { onAddSubtask(task._id) },
             onDuplicate = { duplicateTaskAction(task) },
+            onDuplicateAt = { duplicateSource = task },
             onReturnToIdea = { returnToIdeaAction(task) },
             onConvertLegacy = { legacyConvertInitial = task._id },
             onDelete = { deletingTask = task },
@@ -1170,9 +1218,26 @@ fun TasksPane(
         projectName = quickProjectId?.let { projectsById[it]?.title },
     )
 
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    var overviewEnabled by remember { mutableStateOf(DesktopApp.prefValue("today_overview", "true").toBoolean()) }
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        val overview = showTodayOverview(maxWidth.value, listKey, hasDetailDrawerOpen, overviewEnabled)
+        val overviewWidth = if (overview) 326.dp else 0.dp
+        val bodyWidth = if (isPlanBoard) 1480.dp else 1280.dp
+        if (overview) {
+            Box(Modifier.widthIn(max = bodyWidth + overviewWidth).fillMaxSize()) {
+                TodayOverview(
+                    tasks = viewRawTasks,
+                    snapshot = snapshot,
+                    onTask = { onEdit(it, null, null) },
+                    onHabit = onOverviewHabit,
+                    onCalendar = onOpenCalendar,
+                    modifier = Modifier.align(Alignment.TopEnd).width(overviewWidth).fillMaxHeight()
+                        .padding(start = 12.dp, end = 20.dp, top = DesignTokens.pagePaddingV, bottom = 16.dp),
+                )
+            }
+        }
         BoxWithConstraints(
-            Modifier.widthIn(max = if (isPlanBoard) 1480.dp else 1180.dp)
+            Modifier.widthIn(max = bodyWidth + overviewWidth).padding(end = overviewWidth)
                 .fillMaxSize()
                 .padding(horizontal = DesignTokens.pagePaddingH, vertical = DesignTokens.pagePaddingV),
         ) {
@@ -1183,6 +1248,8 @@ fun TasksPane(
             val searchingInCompactBar = compactBar && showSearchBox
             val compactActions = toolbarLayout.compactActions || searchingInCompactBar
             val reserveRowActions = maxWidth >= 640.dp
+            val showTodayDate = maxWidth >= 860.dp
+            val projectWidth = (maxWidth * 0.19f).coerceIn(92.dp, 240.dp)
             LaunchedEffect(compactBar, searchQuery) {
                 if (compactBar && searchQuery.isNotBlank()) compactSearchExpanded = true
             }
@@ -1193,6 +1260,13 @@ fun TasksPane(
                 }
             }
             Column(Modifier.fillMaxSize()) {
+                if (listKey == "today" && DesktopPetController.offerPet.value) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("启用桌宠陪伴和提醒？可随时在设置中更改。", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { DesktopPetController.setEnabled(false) }) { Text("暂不开启") }
+                        TextButton(onClick = { DesktopPetController.setEnabled(true) }) { Text("启用桌宠") }
+                    }
+                }
                 // 单行精简顶栏：标题（+数量） + 搜索 + 筛选（按需浮层） + 视图菜单 + 新建待办
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1209,7 +1283,13 @@ fun TasksPane(
                             modifier = Modifier.widthIn(max = if (compactActions) 112.dp else 158.dp),
                         )
                     }
-                    if (visibleTaskIds.isNotEmpty() && !compactActions) {
+                    if (listKey == "today" && showTodayDate && !searching && filterSummary.isDefault) {
+                        val done = viewRawTasks.count { it.done != 0L }
+                        Text(
+                            "${dateHead(timeAnchorMs)}  ·  待办 ${viewRawTasks.size - done}  已完成 $done",
+                            fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                        )
+                    } else if (visibleTaskIds.isNotEmpty() && !compactActions) {
                         Text(
                             "${visibleTaskIds.size}",
                             fontSize = 13.5.sp,
@@ -1314,6 +1394,7 @@ fun TasksPane(
                                 onCompletionFilterChange = { completionFilter = it },
                                 isDefault = filterSummary.isDefault,
                                 onReset = { paletteReset(); filterPopoverOpen = false },
+                                onViews = { filterPopoverOpen = false; showViews = true },
                             )
                         }
                     } else {
@@ -1349,6 +1430,15 @@ fun TasksPane(
                             onDismissRequest = { viewMenuOpen = false },
                         ) {
                             if (listKey == "today") {
+                                DesktopMenuItem(
+                                    label = "宽屏显示今日概览",
+                                    icon = if (overviewEnabled) Icons.Filled.Check else null,
+                                ) {
+                                    overviewEnabled = !overviewEnabled
+                                    DesktopApp.setPref("today_overview", overviewEnabled.toString())
+                                    viewMenuOpen = false
+                                }
+                                DesktopMenuDivider()
                                 Text(
                                     "分组方式",
                                     fontSize = 12.sp,
@@ -1896,6 +1986,15 @@ fun TasksPane(
                             var batchMoreOpen by remember { mutableStateOf(false) }
                             TextButton(enabled = selectedIds.isNotEmpty(), onClick = { batchMoreOpen = true }) { Text("更多", fontSize = 12.5.sp, maxLines = 1, softWrap = false) }
                             DropdownMenu(expanded = batchMoreOpen, onDismissRequest = { batchMoreOpen = false }) {
+                                DropdownMenuItem(text = { Text("批量设置提醒…") }, onClick = {
+                                    batchMoreOpen = false
+                                    val ids = all.filter { it._id in selectedIds && it.done == 0L && it.due != null }.map { it._id }.toSet()
+                                    when {
+                                        ids.isEmpty() -> statusNotice = "请选择未完成且已排期的待办"
+                                        selectedTaskId in ids -> statusNotice = "请先关闭正在编辑的待办"
+                                        else -> batchReminders = ids
+                                    }
+                                })
                                 DropdownMenuItem(text = { Text("退回想法") }, onClick = {
                                     batchMoreOpen = false
                                     if (selectedTaskId != null && selectedTaskId in selectedIds) {
@@ -2099,6 +2198,7 @@ fun TasksPane(
                                             val actions = rowActionsFor(task)
                                             TaskRow(
                                                 reserveRowActions = reserveRowActions,
+                                                projectWidth = projectWidth,
                                                 modifier = Modifier.dissolveTarget(dKey).then(
                                                     if (dropHighlighted) {
                                                         Modifier.border(
@@ -2181,6 +2281,7 @@ fun TasksPane(
                                             TaskEmptyKind.NO_TASKS -> {
                                                 EmptyMascotState(
                                                     text = taskListEmptyText(listKey, ""),
+                                                    hint = if (listKey == "today" && all.isEmpty()) "在上方输入第一条待办，按 Enter 添加" else null,
                                                     mood = if (listKey == "today") MascotMood.HAPPY else MascotMood.IDLE,
                                                     kind = DomainKind.TASK,
                                                 )
@@ -2231,6 +2332,58 @@ fun TasksPane(
             dark = dark,
             onDismissUndo = { undoBanner = null },
             modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 20.dp, vertical = 14.dp),
+        )
+    }
+
+    duplicateSource?.let { source ->
+        val state = rememberDatePickerState()
+        DatePickerDialog(
+            onDismissRequest = { duplicateSource = null },
+            confirmButton = {
+                TextButton(enabled = state.selectedDateMillis != null, onClick = {
+                    state.selectedDateMillis?.let { picked ->
+                        duplicateTaskAction(source, Instant.fromEpochMilliseconds(picked).toLocalDateTime(TimeZone.UTC).date)
+                    }
+                    duplicateSource = null
+                }) { Text("复制到这一天") }
+            },
+            dismissButton = { TextButton(onClick = { duplicateSource = null }) { Text("取消") } },
+        ) { DatePicker(state) }
+    }
+    batchReminders?.let { targets ->
+        var choice by remember { mutableStateOf<Int?>(null) }
+        AlertDialog(
+            onDismissRequest = { batchReminders = null },
+            title = { Text("批量设置提醒") },
+            text = {
+                Column {
+                    Text("将替换 ${targets.size} 条已排期且未完成待办的全部提醒。已完成和未排期项不变。")
+                    Spacer(Modifier.height(12.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        (listOf(-1, 0) + Reminds.PRESETS.toList()).forEach { minutes ->
+                            val label = when (minutes) {
+                                -1 -> "不提醒"
+                                0 -> "准时"
+                                else -> Reminds.PRESET_NAMES[Reminds.PRESETS.indexOf(minutes)]
+                            }
+                            QuickDatePill(label, choice == minutes, dark) { choice = minutes }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = choice != null, onClick = {
+                    val offsets = listOfNotNull(choice?.takeIf { it >= 0 })
+                    val changed = TaskActions.replaceScheduledReminders(db, targets, offsets, System.currentTimeMillis())
+                    if (changed > 0) DesktopApp.bump()
+                    statusNotice = "已更新 $changed 条待办的提醒"
+                    batchReminders = null
+                    selectedIds = emptySet()
+                    selectionAnchorId = null
+                    selectingMode = false
+                }) { Text("替换提醒") }
+            },
+            dismissButton = { TextButton(onClick = { batchReminders = null }) { Text("取消") } },
         )
     }
 
@@ -2330,7 +2483,17 @@ fun TasksPane(
                     else -> "未移动任何待办"
                 }
                 if (snapshot.entries.isNotEmpty()) {
-                    undoStack.pushCustom("移动至项目") {
+                    undoStack.pushCustom(
+                        "移动至项目",
+                        redoBlock = {
+                            ProjectActions.moveTasksToProject(
+                                db,
+                                snapshot.entries.map { it.taskId },
+                                snapshot.targetProjectId,
+                                System.currentTimeMillis(),
+                            )
+                        },
+                    ) {
                         ProjectActions.undoMoveTasksToProject(db, snapshot, System.currentTimeMillis())
                         DesktopApp.bump()
                     }
@@ -2339,7 +2502,7 @@ fun TasksPane(
                 undoBanner = DesktopUndoBanner(
                     message = message,
                     warning = if (skipped.isNotEmpty()) {
-                        "有 ${skipped.size} 条待规划待办尚未设置日期，已跳过移出；请先设日期后再移出项目"
+                        "有 ${skipped.size} 条待排期待办尚未设置日期，已跳过移出；请先设日期后再移出项目"
                     } else null,
                     onUndo = if (snapshot.entries.isNotEmpty()) {
                         {
@@ -2419,6 +2582,7 @@ private fun TaskFilterPopover(
     hideCompletedOption: Boolean = false,
     onCompletionFilterChange: (CompletionFilter) -> Unit,
     isDefault: Boolean,
+    onViews: () -> Unit,
     onReset: () -> Unit,
 ) {
     val selectedProject = filterProjectId?.let { id -> aliveProjects.firstOrNull { it._id == id } }
@@ -2439,6 +2603,10 @@ private fun TaskFilterPopover(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text("筛选待办", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                TextButton(onClick = onViews, modifier = Modifier.height(28.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp)) {
+                    Text("自定义视图", fontSize = 12.sp)
+                }
                 if (!isDefault) {
                     TextButton(
                         onClick = onReset,
@@ -2689,6 +2857,7 @@ private fun TaskRowMenuContent(
     DesktopMenuItem("添加子任务", Icons.Filled.Add) { onDismiss(); actions.onAddSubtask() }
     // 8. 复制待办
     DesktopMenuItem("复制待办") { onDismiss(); actions.onDuplicate() }
+    DesktopMenuItem("复制到指定日期…") { onDismiss(); actions.onDuplicateAt() }
     // 9. 退回想法（未完成）/ 旧版转换（适用时）
     if (!actions.done) {
         DesktopMenuItem("退回想法", IcIdea) { onDismiss(); actions.onReturnToIdea() }
@@ -2738,6 +2907,7 @@ private fun MenuQuickActionChip(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TaskRow(
+    projectWidth: androidx.compose.ui.unit.Dp,
     reserveRowActions: Boolean,
     modifier: Modifier,
     dark: Boolean,
@@ -3058,7 +3228,7 @@ private fun TaskRow(
                                         color = Pal.projectTextTint(rawColor, dark),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 104.dp),
+                                        modifier = Modifier.widthIn(max = projectWidth),
                                     )
                                 }
                             }

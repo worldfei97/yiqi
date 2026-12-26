@@ -9,6 +9,7 @@ import io.github.wufei.yiqi.db.Projects
 import io.github.wufei.yiqi.db.Subs
 import io.github.wufei.yiqi.db.Tasks
 import kotlinx.datetime.TimeZone
+import kotlinx.datetime.daysUntil
 import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.toLocalDateTime
 import kotlin.time.ExperimentalTime
@@ -371,7 +372,7 @@ data class DesktopProjectSummary(
 /**
  * 桌面端显式多项目纯计算模型（Phase 2）：
  * - 项目只来自正式 `projects` 表（`deleted == 0`），不再由「有子任务」推断；
- * - 待规划（`due == null && done == 0`）与普通无项目待办完全隔离，不计入今天/逾期/提醒；
+ * - 待排期（`due == null && done == 0`）与普通无项目待办完全隔离，不计入今天/逾期/提醒；
  * - 提供旧版「有子任务即项目」候选识别，供用户手动确认转换（绝不自动批量迁移）。
  */
 object ExplicitProjectModel {
@@ -522,4 +523,37 @@ object DesktopTaskFilters {
 
         return if (completedTodayPlan.isEmpty()) base else base + ("今日已完成" to completedTodayPlan)
     }
+}
+
+internal enum class CrossProjectView(val label: String) {
+    UNSCHEDULED("待排期"), WAITING("等待反馈"), UPCOMING("即将到期"),
+}
+
+internal data class CrossProjectTask(val project: Projects, val task: Tasks)
+
+/** 只聚合进行中项目的未完成主任务，各筛选相互独立，不改排期或提醒。 */
+internal fun crossProjectTasks(
+    items: List<DesktopProjectSummary>,
+    query: String,
+    today: kotlinx.datetime.LocalDate,
+): Map<CrossProjectView, List<CrossProjectTask>> {
+    val q = query.trim()
+    val matches = items.filter { it.summary.project.status == ProjectMath.ProjectStatus.ACTIVE }.flatMap { item ->
+        val project = item.summary.project
+        val projectMatches = q.isEmpty() || project.title.contains(q, true) || project.description.contains(q, true)
+        item.allTasks.mapNotNull { entry ->
+            val t = entry.task
+            if (t.done != 0L || (!projectMatches && !t.title.contains(q, true) && !t.note.contains(q, true) &&
+                    item.subsByTask[t._id].orEmpty().none { it.title.contains(q, true) })) null
+            else CrossProjectTask(project, t)
+        }
+    }
+    return mapOf(
+        CrossProjectView.UNSCHEDULED to matches.filter { it.task.due == null },
+        CrossProjectView.WAITING to matches.filter { it.task.exec_status == ProjectMath.TaskExecStatus.WAITING }
+            .sortedBy { it.task.follow_up_date ?: Long.MAX_VALUE },
+        CrossProjectView.UPCOMING to matches.filter { row ->
+            row.task.due?.let { today.daysUntil(local(it).date) in 0..6 } == true
+        }.sortedBy { it.task.due },
+    )
 }

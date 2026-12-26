@@ -512,7 +512,7 @@ object ProjectGraphLayout {
 
     /**
      * 显式多项目真实 4 层连接图布局：`项目(PROJECT_GROUP) → 待办(TASK) → 子任务(SUBTASK) → 下级子任务`。
-     * - [focusedProjectId] != null：单项目详情，以该项目为起点卡片展开名下全部主任务（已排期 + 待规划）；
+     * - [focusedProjectId] != null：单项目详情，以该项目为起点卡片展开名下全部主任务（已排期 + 待排期）；
      * - [focusedProjectId] == null：总览，`ROOT(全部项目) → PROJECT_GROUP → TASK → SUBTASK`；
      * - 保证所有坐标非负、节点零重叠、连线精确贴合父节点右边中点与子节点左边中点。
      */
@@ -1632,7 +1632,22 @@ fun ProjectHierarchyGraphCanvas(
                 panX = fit.panX
                 panY = fit.panY
             }
-            LaunchedEffect(focusedProjectId, projects.isEmpty(), viewW, viewH) { fitReadable() }
+            var initialFitDone by remember(focusedProjectId, projects.isEmpty()) { mutableStateOf(false) }
+            LaunchedEffect(focusedProjectId, projects.isEmpty(), viewW, viewH) {
+                if (!initialFitDone && viewW > 1f && viewH > 1f) {
+                    fitReadable()
+                    initialFitDone = true
+                }
+            }
+            LaunchedEffect(focusedTaskId, initialFitDone, layout.nodes) {
+                val fid = focusedTaskId ?: return@LaunchedEffect
+                if (!initialFitDone || viewW <= 1f || viewH <= 1f) return@LaunchedEffect
+                val node = layout.nodes.firstOrNull { it.id == "task-$fid" } ?: return@LaunchedEffect
+                val cx = with(density) { (node.x + node.width / 2f).dp.toPx() }
+                val cy = with(density) { (node.y + node.height / 2f).dp.toPx() }
+                panX = viewW / 2f - cx * scale
+                panY = viewH / 2f - cy * scale
+            }
 
             Box(
                 Modifier.fillMaxSize()
@@ -2002,7 +2017,7 @@ private fun HierarchyProjectCard(
                         Box(Modifier.fillMaxWidth(project.summary.progress.coerceIn(0f, 1f)).height(5.dp).clip(RoundedCornerShape(Pal.radiusCapsule)).background(tint))
                     }
                     Text(
-                        "主任务 ${project.summary.doneTasks}/${project.summary.totalTasks} · 待规划 ${project.summary.unscheduledCount}",
+                        "主任务 ${project.summary.doneTasks}/${project.summary.totalTasks} · 待排期 ${project.summary.unscheduledCount}",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.outline,
                         maxLines = 1,
@@ -2095,7 +2110,7 @@ private fun HierarchyTaskCard(
                             Text(Pal.priorityLabel(task.priority), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = accent)
                         }
                         Text(
-                            if (task.due == null) "待规划" else badge.text,
+                            if (task.due == null) "待排期" else badge.text,
                             fontSize = 12.sp,
                             color = when {
                                 task.due == null -> MaterialTheme.colorScheme.outline

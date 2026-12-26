@@ -36,22 +36,60 @@ internal class TaskUndoStack(private val maxEntries: Int = 30) {
         trim()
     }
 
-    /** 弹出栈顶并执行撤销；若带 redoBlock 或可重放，压入重做栈。空栈返回 false。 */
+    private fun captureCurrentAction(db: Db, action: TaskActions.BatchActionUndo): TaskActions.BatchActionUndo {
+        val currentSnapshots = action.snapshots.mapNotNull { s ->
+            val current = db.yiqi.tasksQueries.selectTaskById(s.id).executeAsOneOrNull() ?: return@mapNotNull null
+            val reminders = db.yiqi.remindersQueries.selectForTask(s.id).executeAsList()
+            TaskActions.TaskSnapshot(
+                id = current._id,
+                done = current.done,
+                completed = current.completed,
+                priority = current.priority,
+                due = current.due,
+                end = current.end,
+                deleted = current.deleted,
+                reminderSnoozes = reminders.associate { it._id to it.snooze },
+                execStatus = current.exec_status,
+                followUpDate = current.follow_up_date,
+            )
+        }
+        return TaskActions.BatchActionUndo(action.summary, currentSnapshots)
+    }
+
+    /** 弹出栈顶并执行撤销；若为 Action 快照自动捕获撤销前状态以支持重做。空栈返回 false。 */
     fun popAndUndo(db: Db, nowMillis: Long): Boolean {
         val entry = entries.removeLastOrNull() ?: return false
         when (entry) {
-            is Entry.Action -> TaskActions.undoBatchAction(db, entry.action, nowMillis)
-            is Entry.Custom -> entry.undoBlock()
-        }
-        val hasRedo = when (entry) {
-            is Entry.Action -> entry.redoBlock != null
-            is Entry.Custom -> entry.redoBlock != null
-        }
-        if (hasRedo) {
-            redoEntries.addLast(entry)
-            trim()
+            is Entry.Action -> {
+                val redoFn: () -> Unit = entry.redoBlock ?: captureCurrentAction(db, entry.action).let { after ->
+                    { TaskActions.undoBatchAction(db, after, System.currentTimeMillis()) }
+                }
+                TaskActions.undoBatchAction(db, entry.action, nowMillis)
+                redoEntries.addLast(Entry.Action(entry.action, redoFn))
+                trim()
+            }
+            is Entry.Custom -> {
+                entry.undoBlock()
+                if (entry.redoBlock != null) {
+                    redoEntries.addLast(entry)
+                    trim()
+                }
+            }
         }
         return true
+    }
+
+    /** 横幅按钮精确撤销：移除栈中对应条目、执行撤销，并将撤销前快照压入重做栈以支持 Ctrl+Y 重做。 */
+    fun undoActionFromBanner(db: Db, action: TaskActions.BatchActionUndo, nowMillis: Long) {
+        val after = captureCurrentAction(db, action)
+        removeAction(action)
+        TaskActions.undoBatchAction(db, action, nowMillis)
+        redoEntries.addLast(
+            Entry.Action(action) {
+                TaskActions.undoBatchAction(db, after, System.currentTimeMillis())
+            },
+        )
+        trim()
     }
 
     /** 弹出重做栈顶并重新应用；空栈返回 false。 */

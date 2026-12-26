@@ -61,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import io.github.wufei.yiqi.core.ProjectMath
 import io.github.wufei.yiqi.core.TaskTime
 import io.github.wufei.yiqi.db.Habits
@@ -75,6 +76,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 private sealed interface SearchRow {
+    data class More(val title: String, val remaining: Int) : SearchRow
     data class Header(val title: String, val count: Int) : SearchRow
     data class TaskRow(val task: Tasks) : SearchRow
     data class ProjectRow(val project: Projects) : SearchRow
@@ -84,6 +86,7 @@ private sealed interface SearchRow {
 }
 
 private fun SearchRow.key(): String? = when (this) {
+    is SearchRow.More -> "more-$title"
     is SearchRow.Header -> null
     is SearchRow.TaskRow -> "t-${task._id}"
     is SearchRow.ProjectRow -> "p-${project._id}"
@@ -135,7 +138,8 @@ fun DesktopGlobalSearchDialog(
     var completedQuery by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
 
-    LaunchedEffect(q) {
+    val version = DesktopApp.dataVersion.value
+    LaunchedEffect(q, version) {
         if (q.isEmpty()) {
             result = NoteUtils.GlobalSearchResult()
             subCountsByTask = emptyMap()
@@ -147,18 +151,11 @@ fun DesktopGlobalSearchDialog(
         searching = true
         delay(100)
         val loaded = withContext(Dispatchers.IO) {
-            val res = NoteUtils.searchAcrossDomains(db, q, limitPerGroup = 20)
-            val subCounts = if (res.tasks.isEmpty()) {
-                emptyMap()
-            } else {
-                db.yiqi.subsQueries.selectAliveSubsForTasks(res.tasks.map { it._id }).executeAsList()
-                    .groupBy { it.task }
-                    .mapValues { (_, list) -> list.count { it.done != 0L } to list.size }
-            }
-            val projects = db.yiqi.projectsQueries.selectAliveProjects().executeAsList().filter { p ->
-                p.title.contains(q, ignoreCase = true) || p.description.contains(q, ignoreCase = true)
-            }.let { ProjectMath.sortProjects(it) }
-            Triple(res, subCounts, projects)
+            val res = NoteUtils.searchAcrossDomains(db, q, limitPerGroup = Int.MAX_VALUE)
+            val now = System.currentTimeMillis()
+            val ranked = res.copy(tasks = rankSearchTasks(res.tasks, q, now))
+            // 与主窗口共用快照，避免大结果集触发 SQLite IN 参数上限。
+            Triple(ranked, DesktopDataCache.getOrLoad(db, version).subCountsByTask, ProjectMath.sortProjects(res.projects))
         }
         result = loaded.first
         subCountsByTask = loaded.second
@@ -176,41 +173,38 @@ fun DesktopGlobalSearchDialog(
     val showHabits = domainFilter == 0 || domainFilter == 3
     val showNotes = domainFilter == 0 || domainFilter == 4
 
-    val rows = remember(q, domainFilter, effectiveResult, effectiveProjectResults) {
-        buildList {
-            if (q.isEmpty()) return@buildList
-            if (showTasks && effectiveResult.tasks.isNotEmpty()) {
-                add(SearchRow.Header("待办", effectiveResult.tasks.size))
-                effectiveResult.tasks.forEach { add(SearchRow.TaskRow(it)) }
+    var expanded by remember(q, domainFilter) { mutableStateOf(emptySet<String>()) }
+    val rows = remember(q, domainFilter, effectiveResult, effectiveProjectResults, expanded, searchPending) {
+        buildList<SearchRow> {
+            if (q.isEmpty() || searchPending) return@buildList
+            fun <T> group(title: String, matches: List<T>, toRow: (T) -> SearchRow) {
+                if (matches.isEmpty()) return
+                add(SearchRow.Header(title, matches.size))
+                val count = if (title in expanded) matches.size else minOf(20, matches.size)
+                for (i in 0 until count) add(toRow(matches[i]))
+                if (count < matches.size) add(SearchRow.More(title, matches.size - count))
             }
-            if (showProjects && effectiveProjectResults.isNotEmpty()) {
-                add(SearchRow.Header("项目", effectiveProjectResults.size))
-                effectiveProjectResults.forEach { add(SearchRow.ProjectRow(it)) }
-            }
-            if (showIdeas && effectiveResult.ideas.isNotEmpty()) {
-                add(SearchRow.Header("想法", effectiveResult.ideas.size))
-                effectiveResult.ideas.forEach { add(SearchRow.IdeaRow(it)) }
-            }
-            if (showHabits && effectiveResult.habits.isNotEmpty()) {
-                add(SearchRow.Header("习惯", effectiveResult.habits.size))
-                effectiveResult.habits.forEach { add(SearchRow.HabitRow(it)) }
-            }
-            if (showNotes && effectiveResult.notes.isNotEmpty()) {
-                add(SearchRow.Header("记事", effectiveResult.notes.size))
-                effectiveResult.notes.forEach { add(SearchRow.NoteRow(it)) }
-            }
+            if (showTasks) group("待办", effectiveResult.tasks, SearchRow::TaskRow)
+            if (showProjects) group("项目", effectiveProjectResults, SearchRow::ProjectRow)
+            if (showIdeas) group("想法", effectiveResult.ideas, SearchRow::IdeaRow)
+            if (showHabits) group("习惯", effectiveResult.habits, SearchRow::HabitRow)
+            if (showNotes) group("记事", effectiveResult.notes, SearchRow::NoteRow)
         }
     }
     val selectableKeys = remember(rows) { rows.mapNotNull { it.key() } }
     var selectedKey by remember(q, domainFilter) { mutableStateOf<String?>(null) }
+    var revealIndex by remember(q, domainFilter) { mutableStateOf<Int?>(null) }
     LaunchedEffect(selectableKeys) {
+        val next = revealIndex
+        revealIndex = null
+        if (next != null) selectedKey = selectableKeys.getOrNull(next)
         if (selectedKey !in selectableKeys) selectedKey = selectableKeys.firstOrNull()
     }
     val listState = rememberLazyListState()
     LaunchedEffect(selectedKey) {
         val key = selectedKey ?: return@LaunchedEffect
         val idx = rows.indexOfFirst { it.key() == key }
-        if (idx >= 0) listState.animateScrollToItem(idx)
+        if (idx >= 0) listState.animateScrollToItem(if (idx == 1) 0 else idx)
     }
 
     fun moveSelection(delta: Int) {
@@ -226,7 +220,12 @@ fun DesktopGlobalSearchDialog(
     }
 
     fun activate(key: String?) {
-        if (key == null) return
+        if (key == null || searchPending) return
+        if (key.startsWith("more-")) {
+            revealIndex = selectableKeys.indexOf(key)
+            expanded = expanded + key.removePrefix("more-")
+            return
+        }
         onClose()
         if (q.isNotEmpty()) recordRecent(q)
         when {
@@ -242,10 +241,12 @@ fun DesktopGlobalSearchDialog(
         if (ev.type != KeyEventType.KeyDown) return false
         return when {
             ev.key == Key.DirectionDown -> {
+                if (ev.imeComposing(query.composition)) return false
                 moveSelection(1)
                 true
             }
             ev.key == Key.DirectionUp -> {
+                if (ev.imeComposing(query.composition)) return false
                 moveSelection(-1)
                 true
             }
@@ -257,7 +258,12 @@ fun DesktopGlobalSearchDialog(
                     false
                 }
             }
-            ev.key == Key.Escape || (ev.isCtrlPressed && ev.key == Key.K) -> {
+            ev.key == Key.Escape -> {
+                if (ev.imeComposing(query.composition)) return false
+                onClose()
+                true
+            }
+            ev.isCtrlPressed && ev.key == Key.K -> {
                 onClose()
                 true
             }
@@ -265,7 +271,7 @@ fun DesktopGlobalSearchDialog(
         }
     }
 
-    Dialog(onDismissRequest = onClose) {
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -273,13 +279,13 @@ fun DesktopGlobalSearchDialog(
             tonalElevation = 8.dp,
             modifier = Modifier.onPreviewKeyEvent { keyHandler(it) },
         ) {
-            Column(Modifier.width(560.dp).heightIn(max = 600.dp).padding(20.dp)) {
+            Column(Modifier.width(560.dp).heightIn(max = 520.dp).padding(20.dp)) {
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                    placeholder = { Text("全局搜索想法、待办、项目、习惯、记事…") },
+                    placeholder = { Text("搜索全部内容") },
                     singleLine = true,
                     leadingIcon = { Icon(Icons.Filled.Search, null, Modifier.size(18.dp)) },
                     trailingIcon = {
@@ -298,11 +304,11 @@ fun DesktopGlobalSearchDialog(
                 ) {
                     listOf(
                         0 to "全部",
-                        1 to "想法${if (q.isNotEmpty()) " (${effectiveResult.ideas.size})" else ""}",
-                        2 to "待办${if (q.isNotEmpty()) " (${effectiveResult.tasks.size})" else ""}",
-                        5 to "项目${if (q.isNotEmpty()) " (${effectiveProjectResults.size})" else ""}",
-                        3 to "习惯${if (q.isNotEmpty()) " (${effectiveResult.habits.size})" else ""}",
-                        4 to "记事${if (q.isNotEmpty()) " (${effectiveResult.notes.size})" else ""}",
+                        1 to "想法${if (q.isNotEmpty() && !searchPending) " (${effectiveResult.ideas.size})" else ""}",
+                        2 to "待办${if (q.isNotEmpty() && !searchPending) " (${effectiveResult.tasks.size})" else ""}",
+                        5 to "项目${if (q.isNotEmpty() && !searchPending) " (${effectiveProjectResults.size})" else ""}",
+                        3 to "习惯${if (q.isNotEmpty() && !searchPending) " (${effectiveResult.habits.size})" else ""}",
+                        4 to "记事${if (q.isNotEmpty() && !searchPending) " (${effectiveResult.notes.size})" else ""}",
                     ).forEach { (idx, label) ->
                         val active = domainFilter == idx
                         Box(
@@ -386,6 +392,12 @@ fun DesktopGlobalSearchDialog(
                                 },
                             ) { _, row ->
                                 when (row) {
+                                    is SearchRow.More -> SearchResultRow(
+                                        selected = selectedKey == row.key(),
+                                        onClick = { activate(row.key()) },
+                                    ) {
+                                        Text("查看剩余 ${row.remaining} 条${row.title}", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp)
+                                    }
                                     is SearchRow.Header -> Text(
                                         "${row.title} (${row.count})",
                                         fontSize = 12.sp,
@@ -402,7 +414,7 @@ fun DesktopGlobalSearchDialog(
                                         ) {
                                             Box(Modifier.size(8.dp).background(Pal.priorityColor(t.priority, dark), CircleShape))
                                             Spacer(Modifier.width(10.dp))
-                                            Text(t.title, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(rememberHighlightedText(t.title, q, MaterialTheme.colorScheme.primary), fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             if (subProg != null && subProg.second > 0) {
                                                 Text(
                                                     "子任务 ${subProg.first}/${subProg.second}",
@@ -449,7 +461,7 @@ fun DesktopGlobalSearchDialog(
                                         ) {
                                             Box(Modifier.size(9.dp).clip(CircleShape).background(tint))
                                             Spacer(Modifier.width(10.dp))
-                                            Text(p.title, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(rememberHighlightedText(p.title, q, MaterialTheme.colorScheme.primary), fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             if (p.description.isNotBlank()) {
                                                 Text(
                                                     p.description,
@@ -489,7 +501,7 @@ fun DesktopGlobalSearchDialog(
                                         ) {
                                             Icon(listIcon(h.icon), null, Modifier.size(16.dp), tint = Pal.paint(Color(h.color.toInt()), dark))
                                             Spacer(Modifier.width(10.dp))
-                                            Text(h.title, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(rememberHighlightedText(h.title, q, MaterialTheme.colorScheme.primary), fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             if (h.archived != 0L) {
                                                 Text("已归档", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                                             }
@@ -532,6 +544,24 @@ fun DesktopGlobalSearchDialog(
     }
 }
 
+internal fun findHighlightRanges(text: String, query: String): List<IntRange> {
+    if (text.isEmpty() || query.isBlank()) return emptyList()
+    val ranges = ArrayList<IntRange>()
+    var start = 0
+    while (start < text.length) {
+        val idx = text.indexOf(query, startIndex = start, ignoreCase = true)
+        if (idx < 0) break
+        val endExclusive = (idx + query.length).coerceAtMost(text.length)
+        if (endExclusive > idx) {
+            ranges.add(idx until endExclusive)
+            start = endExclusive
+        } else {
+            break
+        }
+    }
+    return ranges
+}
+
 @Composable
 private fun rememberHighlightedText(
     text: String,
@@ -540,21 +570,16 @@ private fun rememberHighlightedText(
 ) = remember(text, query, accent) {
     if (query.isBlank()) buildAnnotatedString { append(text) }
     else buildAnnotatedString {
-        val lowerText = text.lowercase()
-        val lowerQuery = query.lowercase()
-        var start = 0
-        while (start < text.length) {
-            val idx = lowerText.indexOf(lowerQuery, start)
-            if (idx < 0) {
-                append(text.substring(start))
-                break
-            }
-            if (idx > start) append(text.substring(start, idx))
+        val ranges = findHighlightRanges(text, query)
+        var cursor = 0
+        for (range in ranges) {
+            if (range.first > cursor) append(text.substring(cursor, range.first))
             withStyle(SpanStyle(color = accent, fontWeight = FontWeight.SemiBold, background = accent.copy(alpha = 0.14f))) {
-                append(text.substring(idx, idx + query.length))
+                append(text.substring(range.first, range.last + 1))
             }
-            start = idx + query.length
+            cursor = range.last + 1
         }
+        if (cursor < text.length) append(text.substring(cursor))
     }
 }
 
@@ -572,5 +597,18 @@ private fun SearchResultRow(
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         content = content,
+    )
+}
+
+/** 优先精确标题，其次未完成的今天和近期日程，待排期独立排序。 */
+internal fun rankSearchTasks(tasks: List<Tasks>, query: String, now: Long): List<Tasks> {
+    val today = local(now).date
+    return tasks.sortedWith(
+        compareByDescending<Tasks> { it.title.equals(query, ignoreCase = true) }
+            .thenBy { it.done != 0L }
+            .thenBy { it.due == null }
+            .thenBy { it.due?.let { ms -> local(ms).date != today } }
+            .thenBy { it.due?.let { ms -> kotlin.math.abs(ms - now) } }
+            .thenBy { it._id },
     )
 }
