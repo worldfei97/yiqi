@@ -1,6 +1,12 @@
 package io.github.wufei.yiqi.desktop
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Surface
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -93,6 +99,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.wufei.yiqi.core.HabitMath
+import io.github.wufei.yiqi.db.Db
 import io.github.wufei.yiqi.db.Habits
 import io.github.wufei.yiqi.notes.IdeaActions
 import kotlinx.datetime.DatePeriod
@@ -137,8 +144,10 @@ object HabitCheckIn {
         return "%02d:%02d".format(m / 60, m % 60)
     }
 
-    fun setDayCount(habit: Habits, ymd: Long, newCount: Int, nowMillis: Long) {
-        val db = DesktopApp.db
+    fun setDayCount(habit: Habits, ymd: Long, newCount: Int, nowMillis: Long) =
+        setDayCountIn(DesktopApp.db, habit, ymd, newCount, nowMillis)
+
+    internal fun setDayCountIn(db: Db, habit: Habits, ymd: Long, newCount: Int, nowMillis: Long) {
         val clamped = newCount.coerceAtLeast(0).toLong()
         db.yiqi.transaction {
             val existing = db.yiqi.habit_logsQueries.selectLogForDay(habit._id, ymd).executeAsOneOrNull()
@@ -167,17 +176,21 @@ object HabitCheckIn {
         }
     }
 
-    fun incrementDay(habit: Habits, ymd: Long, delta: Int, nowMillis: Long): Int {
-        val db = DesktopApp.db
+    fun incrementDay(habit: Habits, ymd: Long, delta: Int, nowMillis: Long): Int =
+        incrementDayIn(DesktopApp.db, habit, ymd, delta, nowMillis)
+
+    internal fun incrementDayIn(db: Db, habit: Habits, ymd: Long, delta: Int, nowMillis: Long): Int {
         val current = db.yiqi.habit_logsQueries.selectLogForDay(habit._id, ymd).executeAsOneOrNull()
             ?.takeIf { it.deleted == 0L }?.count?.toInt() ?: 0
         val next = (current + delta).coerceAtLeast(0)
-        setDayCount(habit, ymd, next, nowMillis)
+        setDayCountIn(db, habit, ymd, next, nowMillis)
         return next
     }
 
-    fun toggleSingleOrIncrement(habit: Habits, ymd: Long, nowMillis: Long): Int {
-        val db = DesktopApp.db
+    fun toggleSingleOrIncrement(habit: Habits, ymd: Long, nowMillis: Long): Int =
+        toggleSingleOrIncrementIn(DesktopApp.db, habit, ymd, nowMillis)
+
+    internal fun toggleSingleOrIncrementIn(db: Db, habit: Habits, ymd: Long, nowMillis: Long): Int {
         val current = db.yiqi.habit_logsQueries.selectLogForDay(habit._id, ymd).executeAsOneOrNull()
             ?.takeIf { it.deleted == 0L }?.count?.toInt() ?: 0
         val target = habit.target_count.toInt().coerceAtLeast(1)
@@ -186,7 +199,7 @@ object HabitCheckIn {
         } else {
             current + 1
         }
-        setDayCount(habit, ymd, next, nowMillis)
+        setDayCountIn(db, habit, ymd, next, nowMillis)
         return next
     }
 }
@@ -333,6 +346,30 @@ fun HabitsPane(
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                 Column(Modifier.fillMaxSize().verticalScroll(habitScroll).padding(end = 10.dp)) {
                     if (filterMode == 0) {
+                        if (todayTotal > 0 && pending == 0 && completed == todayTotal) {
+                            val habitInk = Candy.ink(DomainKind.HABIT, dark)
+                            val habitSoft = Candy.soft(DomainKind.HABIT, dark)
+                            Surface(
+                                shape = RoundedCornerShape(DesignTokens.card),
+                                color = habitSoft,
+                                border = BorderStroke(1.dp, habitInk.copy(alpha = 0.25f)),
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                ) {
+                                    Icon(Icons.Filled.Check, contentDescription = null, tint = habitInk, modifier = Modifier.size(16.dp))
+                                    Text(
+                                        "今日 $completed 项习惯已全部达成，明天继续轻装上阵",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = habitInk,
+                                    )
+                                }
+                            }
+                        }
                         if (todayCards.isEmpty() && quotaMet.isEmpty()) {
                             Text(
                                 if (hideDone && completed > 0) "今日打卡已完成" else "今天没有待打卡的习惯，切到「全部」可看休息日与已归档习惯",
@@ -691,19 +728,43 @@ internal fun habitColumnCount(widthDp: Float) = when {
 @Composable
 private fun HabitCheckButton(todayCount: Int, targetCount: Int, completed: Boolean, accent: Color, onClick: () -> Unit) {
     val track = MaterialTheme.colorScheme.outlineVariant
+    val scale = remember { Animatable(1f) }
+    var prevCount by remember { mutableIntStateOf(todayCount) }
+    LaunchedEffect(todayCount, completed) {
+        val progressed = todayCount > prevCount
+        prevCount = todayCount
+        if (progressed && Pal.dynamicMotion) {
+            scale.animateTo(1.18f, animationSpec = tween(90))
+            scale.animateTo(0.95f, animationSpec = tween(80))
+            scale.animateTo(1f, animationSpec = spring(dampingRatio = 0.55f, stiffness = 500f))
+        } else if (!Pal.dynamicMotion && scale.value != 1f) {
+            scale.snapTo(1f)
+        }
+    }
     Box(
         Modifier.size(42.dp).clip(CircleShape).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         if (targetCount <= 1) {
             Box(
-                Modifier.size(26.dp).background(if (completed) accent else Color.Transparent, CircleShape)
+                Modifier.size(26.dp)
+                    .graphicsLayer {
+                        scaleX = scale.value
+                        scaleY = scale.value
+                    }
+                    .background(if (completed) accent else Color.Transparent, CircleShape)
                     .border(2.dp, if (completed) accent else track, CircleShape),
                 contentAlignment = Alignment.Center,
             ) { if (completed) Icon(Icons.Filled.Check, null, Modifier.size(15.dp), tint = Pal.onAccent(accent)) }
         } else {
             val progress = (todayCount.toFloat() / targetCount.toFloat()).coerceIn(0f, 1f)
-            Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+            Box(
+                Modifier.size(32.dp).graphicsLayer {
+                    scaleX = scale.value
+                    scaleY = scale.value
+                },
+                contentAlignment = Alignment.Center,
+            ) {
                 Canvas(Modifier.fillMaxSize()) {
                     val stroke = 3.dp.toPx()
                     drawArc(track.copy(alpha = 0.6f), -90f, 360f, false, style = androidx.compose.ui.graphics.drawscope.Stroke(stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round))
@@ -1152,11 +1213,49 @@ fun HabitDetailDialog(
                     }
 
                     val isQuota = habit.freq_type.toInt() == HabitMath.FreqType.WEEKLY_QUOTA
+                    val periodOverview = remember(habit, logs, today) { computeHabitPeriodOverview(habit, logs, today) }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         StatMetric(if (isQuota) "${stats.currentWeekStreak}周" else "${stats.currentDayStreak}天", "当前连续", habitColor, Modifier.weight(1f))
                         StatMetric(if (isQuota) "${stats.bestStreak}周" else "${stats.bestStreak}天", "历史最长", MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
                         StatMetric(if (isQuota) "${stats.weekCompletedDays}/${habit.freq_value.coerceIn(1, 7)}" else "${stats.weekCompletedDays}天", "本周完成", MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
                         StatMetric("${stats.totalCompletedDays}天", "累计达标", MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
+                    }
+
+                    // 近期节奏：近 7 天 / 近 30 天完成率与历史最佳对比（正向趋势，不堆积逾期焦虑）
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Pal.subtleSurfaceBg(dark),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("近期节奏", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            HabitRateRow("近 7 天", periodOverview.last7, habitColor)
+                            HabitRateRow("近 30 天", periodOverview.last30, habitColor)
+                            if (periodOverview.bestStreak > 0) {
+                                val unitStr = if (periodOverview.isWeeklyQuota) "周" else "天"
+                                val ratio = (periodOverview.currentStreak.toFloat() / periodOverview.bestStreak.toFloat()).coerceIn(0f, 1f)
+                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(
+                                        if (periodOverview.currentStreak >= periodOverview.bestStreak) {
+                                            "已追平历史最佳连续（${periodOverview.bestStreak}$unitStr）"
+                                        } else {
+                                            "当前连续 ${periodOverview.currentStreak} / 历史最佳 ${periodOverview.bestStreak}$unitStr"
+                                        },
+                                        fontSize = 11.5.sp,
+                                        color = if (periodOverview.currentStreak >= periodOverview.bestStreak) habitColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    LinearProgressIndicator(
+                                        progress = { ratio },
+                                        color = habitColor,
+                                        trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     // 月度日历
@@ -1358,6 +1457,31 @@ fun HabitDetailDialog(
         Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Panel(Modifier.widthIn(max = 720.dp).fillMaxHeight(0.92f).padding(horizontal = 12.dp))
         }
+    }
+}
+
+@Composable
+private fun HabitRateRow(label: String, rate: HabitWindowRate, accent: Color) {
+    val pct = (rate.rate * 100f).toInt().coerceIn(0, 100)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(54.dp))
+        LinearProgressIndicator(
+            progress = { rate.rate },
+            color = accent,
+            trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+            modifier = Modifier.weight(1f).height(6.dp).clip(CircleShape),
+        )
+        Text(
+            if (rate.scheduledDays > 0) "$pct% (${rate.completedDays}/${rate.scheduledDays}天)" else "未开始",
+            fontSize = 11.5.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 

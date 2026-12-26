@@ -123,6 +123,7 @@ import io.github.wufei.yiqi.core.ProjectActions
 import io.github.wufei.yiqi.core.ProjectMath
 import io.github.wufei.yiqi.core.QuickAdd
 import io.github.wufei.yiqi.core.Reminds
+import io.github.wufei.yiqi.core.HabitMath
 import io.github.wufei.yiqi.core.TaskActions
 import io.github.wufei.yiqi.core.TaskFilterSpec
 import io.github.wufei.yiqi.core.TaskGrouper
@@ -1157,6 +1158,37 @@ fun TasksPane(
                 onEdit(t._id, null, null)
                 return true
             }
+            TaskListShortcut.RESCHEDULE_TODAY -> {
+                val targets = if (selectedIds.isNotEmpty()) selectedIds.toList()
+                else listOfNotNull(focusedRowTaskId ?: selectedTaskId).filter { it in visibleTaskIds }
+                if (targets.isEmpty()) return false
+                rescheduleTasks(targets, local(now).date)
+                return true
+            }
+            TaskListShortcut.RESCHEDULE_TOMORROW -> {
+                val targets = if (selectedIds.isNotEmpty()) selectedIds.toList()
+                else listOfNotNull(focusedRowTaskId ?: selectedTaskId).filter { it in visibleTaskIds }
+                if (targets.isEmpty()) return false
+                rescheduleTasks(targets, local(now).date.plus(DatePeriod(days = 1)))
+                return true
+            }
+            TaskListShortcut.PRIORITY_HIGH,
+            TaskListShortcut.PRIORITY_MEDIUM,
+            TaskListShortcut.PRIORITY_LOW,
+            TaskListShortcut.PRIORITY_NONE,
+            -> {
+                val targets = if (selectedIds.isNotEmpty()) selectedIds.toList()
+                else listOfNotNull(focusedRowTaskId ?: selectedTaskId).filter { it in visibleTaskIds }
+                if (targets.isEmpty()) return false
+                val prio = when (action) {
+                    TaskListShortcut.PRIORITY_HIGH -> 3L
+                    TaskListShortcut.PRIORITY_MEDIUM -> 2L
+                    TaskListShortcut.PRIORITY_LOW -> 1L
+                    else -> 0L
+                }
+                setPriority(targets, prio)
+                return true
+            }
         }
     }
 
@@ -1218,7 +1250,26 @@ fun TasksPane(
         projectName = quickProjectId?.let { projectsById[it]?.title },
     )
 
-    var overviewEnabled by remember { mutableStateOf(DesktopApp.prefValue("today_overview", "true").toBoolean()) }
+    val overviewEnabled = DesktopApp.todayOverviewEnabled.value
+    var pendingJumpToOverdue by remember { mutableStateOf(false) }
+    LaunchedEffect(pendingJumpToOverdue, sections, collapsedGroups, listKey, searching) {
+        if (!pendingJumpToOverdue) return@LaunchedEffect
+        if (listKey != "today" || searching) return@LaunchedEffect
+        val isWeekViewForIdx = false
+        val meta = sections.map { section ->
+            val defaultCollapsed = section.defaultCollapsed || (section.title == "已完成" && listKey != "done")
+            val collapsed = collapsedGroups[section.key] ?: defaultCollapsed
+            val itemCount = if (section.tasks.isEmpty() && isWeekViewForIdx && section.targetDate != null) 1 else section.tasks.size
+            Triple(section.key, itemCount, collapsed)
+        }
+        val targetIdx = findSectionHeaderLazyIndex(meta, "overdue")
+        if (targetIdx != null) {
+            pendingJumpToOverdue = false
+            listState.animateScrollToItem(targetIdx)
+        } else {
+            pendingJumpToOverdue = false
+        }
+    }
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         val overview = showTodayOverview(maxWidth.value, listKey, hasDetailDrawerOpen, overviewEnabled)
         val overviewWidth = if (overview) 326.dp else 0.dp
@@ -1231,6 +1282,29 @@ fun TasksPane(
                     onTask = { onEdit(it, null, null) },
                     onHabit = onOverviewHabit,
                     onCalendar = onOpenCalendar,
+                    onToggleTaskDone = { task -> toggleTaskDone(task) },
+                    onCheckInHabit = { habit ->
+                        val checkInNow = System.currentTimeMillis()
+                        val todayYmd = HabitMath.todayYmd(checkInNow, desktopZone).toLong()
+                        val next = HabitCheckIn.toggleSingleOrIncrement(habit, todayYmd, checkInNow)
+                        val target = habit.target_count.toInt().coerceAtLeast(1)
+                        DesktopApp.bump()
+                        if (target <= 1) {
+                            statusNotice = if (next >= 1) "已打卡「${habit.title}」" else "已取消今日打卡「${habit.title}」"
+                        } else {
+                            val unit = habit.unit.trim()
+                            statusNotice = "已打卡「${habit.title}」$next/$target${if (unit.isNotEmpty()) " $unit" else ""}"
+                        }
+                        if (next >= target) {
+                            DesktopPetController.onYiqiGoalCompleted(habit.title)
+                        }
+                    },
+                    onJumpToOverdue = {
+                        if (searchQuery.isNotBlank()) onSearchChange("")
+                        if (!filterSummary.isDefault) paletteReset()
+                        collapsedGroups = collapsedGroups + ("overdue" to false)
+                        pendingJumpToOverdue = true
+                    },
                     modifier = Modifier.align(Alignment.TopEnd).width(overviewWidth).fillMaxHeight()
                         .padding(start = 12.dp, end = 20.dp, top = DesignTokens.pagePaddingV, bottom = 16.dp),
                 )
@@ -1434,8 +1508,7 @@ fun TasksPane(
                                     label = "宽屏显示今日概览",
                                     icon = if (overviewEnabled) Icons.Filled.Check else null,
                                 ) {
-                                    overviewEnabled = !overviewEnabled
-                                    DesktopApp.setPref("today_overview", overviewEnabled.toString())
+                                    DesktopApp.setTodayOverviewEnabled(!overviewEnabled)
                                     viewMenuOpen = false
                                 }
                                 DesktopMenuDivider()

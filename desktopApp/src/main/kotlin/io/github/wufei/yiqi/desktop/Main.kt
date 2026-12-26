@@ -95,6 +95,7 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.utf16CodePoint
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.isSecondaryPressed
@@ -391,12 +392,14 @@ fun main(args: Array<String>) {
         var visible by remember { mutableStateOf(!startInTray) }
         var showRequestSeq by remember { mutableStateOf(0L) }
         var showGlobalSearch by remember { mutableStateOf(false) }
+        var showShortcutSheet by remember { mutableStateOf(false) }
         var hasActiveModal by remember { mutableStateOf(false) }
         var noteBodyFocused by remember { mutableStateOf(false) }
         var taskDrawerTextFocused by remember { mutableStateOf(false) }
         var domainShortcutHandler by remember { mutableStateOf<(Int) -> Unit>({}) }
         var sidebarToggleHandler by remember { mutableStateOf({}) }
         var noteFocusToggleHandler by remember { mutableStateOf<(() -> Boolean)?>(null) }
+        var noteFindReplaceHandler by remember { mutableStateOf<((Boolean, Boolean) -> Boolean)?>(null) }
         var shellEscapeHandler by remember { mutableStateOf<(() -> Boolean)?>(null) }
         var taskShortcutContext by remember { mutableStateOf(TaskShortcutContext()) }
         var taskShortcutExecutor by remember { mutableStateOf<((TaskListShortcut) -> Boolean)?>(null) }
@@ -470,6 +473,16 @@ fun main(args: Array<String>) {
             onPreviewKeyEvent = { ev ->
                 if (ev.type != KeyEventType.KeyDown) {
                     false
+                } else if (showShortcutSheet) {
+                    if (ev.key == Key.Escape ||
+                        (ev.isCtrlPressed && !ev.isShiftPressed && !ev.isAltPressed && ev.key == Key.Slash)
+                    ) {
+                        showShortcutSheet = false
+                        true
+                    } else false
+                } else if (!hasActiveModal && ev.isCtrlPressed && !ev.isShiftPressed && !ev.isAltPressed && ev.key == Key.Slash) {
+                    showShortcutSheet = true
+                    true
                 } else {
                     val existingHandled = if (!hasActiveModal && ev.isCtrlPressed && !ev.isAltPressed) {
                         when (ev.key) {
@@ -483,10 +496,16 @@ fun main(args: Array<String>) {
                             Key.F -> {
                                 if (ev.isShiftPressed) {
                                     noteFocusToggleHandler?.invoke() ?: false
+                                } else if (noteFindReplaceHandler?.invoke(false, noteBodyFocused) == true) {
+                                    true
                                 } else {
                                     runCatching { searchFocus.requestFocus() }
                                     true
                                 }
+                            }
+                            Key.H -> {
+                                if (ev.isShiftPressed) false
+                                else noteFindReplaceHandler?.invoke(true, noteBodyFocused) ?: false
                             }
                             Key.Backslash -> {
                                 if (ev.isShiftPressed) false
@@ -586,6 +605,22 @@ fun main(args: Array<String>) {
                     }
                 }
             },
+            onKeyEvent = { ev ->
+                if (ev.type == KeyEventType.KeyDown &&
+                    !showShortcutSheet &&
+                    !hasActiveModal &&
+                    !noteBodyFocused &&
+                    !taskDrawerTextFocused &&
+                    !taskShortcutContext.textInputFocused &&
+                    !ev.isCtrlPressed &&
+                    isShortcutOverlayTrigger(ev.key, false, ev.isShiftPressed, ev.isAltPressed, ev.utf16CodePoint)
+                ) {
+                    showShortcutSheet = true
+                    true
+                } else {
+                    false
+                }
+            },
         ) {
             fun reopenWindow() {
                 DesktopApp.onWindowRestored()
@@ -622,12 +657,16 @@ fun main(args: Array<String>) {
                             showGlobalSearch = showGlobalSearch,
                             onOpenGlobalSearch = { showGlobalSearch = true },
                             onCloseGlobalSearch = { showGlobalSearch = false },
+                            showShortcutSheet = showShortcutSheet,
+                            onOpenShortcutSheet = { showShortcutSheet = true },
+                            onCloseShortcutSheet = { showShortcutSheet = false },
                             onModalStateChange = { hasActiveModal = it },
                             onNoteBodyFocusChange = { noteBodyFocused = it },
                             onTaskDrawerTextFocusChange = { taskDrawerTextFocused = it },
                             onRegisterDomainShortcut = { domainShortcutHandler = it },
                             onRegisterSidebarToggle = { sidebarToggleHandler = it },
                             onRegisterNoteFocusToggle = { noteFocusToggleHandler = it },
+                            onRegisterNoteFindReplace = { noteFindReplaceHandler = it },
                             onRegisterShellEscape = { shellEscapeHandler = it },
                             onTaskShortcutContextChange = { taskShortcutContext = it },
                             onRegisterTaskShortcutExecutor = { taskShortcutExecutor = it },
@@ -698,12 +737,16 @@ fun MainRoot(
     showGlobalSearch: Boolean,
     onOpenGlobalSearch: () -> Unit,
     onCloseGlobalSearch: () -> Unit,
+    showShortcutSheet: Boolean = false,
+    onOpenShortcutSheet: () -> Unit = {},
+    onCloseShortcutSheet: () -> Unit = {},
     onModalStateChange: (Boolean) -> Unit = {},
     onNoteBodyFocusChange: (Boolean) -> Unit = {},
     onTaskDrawerTextFocusChange: (Boolean) -> Unit = {},
     onRegisterDomainShortcut: ((Int) -> Unit) -> Unit = {},
     onRegisterSidebarToggle: (() -> Unit) -> Unit = {},
     onRegisterNoteFocusToggle: ((() -> Boolean)?) -> Unit = {},
+    onRegisterNoteFindReplace: (((Boolean, Boolean) -> Boolean)?) -> Unit = {},
     onRegisterShellEscape: ((() -> Boolean)?) -> Unit = {},
     onTaskShortcutContextChange: (TaskShortcutContext) -> Unit = {},
     onRegisterTaskShortcutExecutor: (((TaskListShortcut) -> Boolean)?) -> Unit = {},
@@ -779,7 +822,7 @@ fun MainRoot(
 
     // 右栏抽屉（编辑已有待办、习惯详情）不拦截主界面交互，不计入 modal
     val taskDrawerOpen = editing != null && editing!! > 0
-    val modalOpen = pendingNavigation != null || pendingTaskSwitch != null || pendingExit || showGlobalSearch ||
+    val modalOpen = pendingNavigation != null || pendingTaskSwitch != null || pendingExit || showGlobalSearch || showShortcutSheet ||
         (editing != null && !taskDrawerOpen) || noteEditing != null || showNewList || styleList != null || renameList != null ||
         deleteList != null || habitEditing != null || paneModalOpen ||
         showNewProjectDialog || editingProjectTarget != null || archivingProjectTarget != null || deletingProjectTarget != null
@@ -910,8 +953,15 @@ fun MainRoot(
                 true
             } else false
         }
+        onRegisterNoteFindReplace { replace, bodyFocused ->
+            if (pane == "notes" && !modalOpen && (replace || bodyFocused || noteFocusMode) && noteEditorController.openFindReplace != null) {
+                noteEditorController.openFindReplace?.invoke(replace)
+                true
+            } else false
+        }
         onRegisterShellEscape {
             when {
+                pane == "notes" && noteEditorController.closeFindBar?.invoke() == true -> true
                 projectNotesDrawerProjectId != null -> { projectNotesDrawerProjectId = null; true }
                 habitDetail != null -> { habitDetail = null; true }
                 pane == "notes" && noteFocusMode -> { noteFocusMode = false; true }
@@ -1470,6 +1520,32 @@ fun MainRoot(
                     modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp).widthIn(max = 560.dp),
                 )
             }
+            val qcNotice = DesktopApp.quickCaptureNotice.value
+            LaunchedEffect(qcNotice) {
+                if (qcNotice != null) {
+                    delay(2600L)
+                    if (DesktopApp.quickCaptureNotice.value == qcNotice) {
+                        DesktopApp.quickCaptureNotice.value = null
+                    }
+                }
+            }
+            if (qcNotice != null) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.inverseSurface,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp).widthIn(max = 560.dp),
+                ) {
+                    Text(
+                        qcNotice,
+                        color = MaterialTheme.colorScheme.inverseOnSurface,
+                        fontSize = 12.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
+            }
             if (habitDetail != null && !activeFocusMode) {
                 val id = habitDetail!!
                 HabitDetailDialog(
@@ -1540,6 +1616,38 @@ fun MainRoot(
     }
 
     if (showGlobalSearch) {
+        val signedIn = DesktopApp.syncEngine.currentSession() != null
+        val overviewOn = DesktopApp.todayOverviewEnabled.value
+        val paletteCommands = listOf(
+            // 新建
+            DesktopCommand("new_task", "新建待办", "创建带日期的单次待办", DesktopCommandCategory.CREATE, listOf("task", "todo", "add", "create", "任务")),
+            DesktopCommand("new_idea", "快速记想法", "打开独立速记浮条捕获灵感", DesktopCommandCategory.CREATE, listOf("idea", "capture", "灵感", "速记"), shortcut = DesktopApp.prefHotkeySpec().label()),
+            DesktopCommand("new_note", "新建记事", "打开新的 Markdown 记事编辑器", DesktopCommandCategory.CREATE, listOf("note", "markdown", "文档", "笔记")),
+            DesktopCommand("new_project", "新建项目", "创建多任务项目空间", DesktopCommandCategory.CREATE, listOf("project", "空间")),
+            // 跳转
+            DesktopCommand("go_ideas", "前往想法", "灵感暂存池", DesktopCommandCategory.NAVIGATE, listOf("ideas", "灵感"), shortcut = "Ctrl+1"),
+            DesktopCommand("go_today", "前往今天", "今日待办日程", DesktopCommandCategory.NAVIGATE, listOf("today", "tasks", "待办", "今日"), shortcut = "Ctrl+2"),
+            DesktopCommand("go_week", "前往未来 7 天", "近一周待办安排", DesktopCommandCategory.NAVIGATE, listOf("week", "7", "七天")),
+            DesktopCommand("go_plan", "前往计划", "按优先级/列表规划待办", DesktopCommandCategory.NAVIGATE, listOf("plan", "四象限", "优先级")),
+            DesktopCommand("go_habits", "前往习惯", "今日打卡与习惯统计", DesktopCommandCategory.NAVIGATE, listOf("habits", "打卡"), shortcut = "Ctrl+3"),
+            DesktopCommand("go_notes", "前往记事", "全部记事与多媒体附件", DesktopCommandCategory.NAVIGATE, listOf("notes", "笔记"), shortcut = "Ctrl+4"),
+            DesktopCommand("go_projects", "前往项目", "全部项目总览", DesktopCommandCategory.NAVIGATE, listOf("projects", "总览"), shortcut = "Ctrl+5"),
+            DesktopCommand("go_calendar", "前往日历", "月/周/日时间轴视图", DesktopCommandCategory.NAVIGATE, listOf("calendar", "时间轴"), shortcut = "Ctrl+6"),
+            DesktopCommand("go_settings", "打开设置", "外观、提醒、同步与备份", DesktopCommandCategory.NAVIGATE, listOf("settings", "preferences", "偏好"), shortcut = "Ctrl+,"),
+            DesktopCommand("go_trash", "打开回收站", "恢复或彻底删除已删内容", DesktopCommandCategory.NAVIGATE, listOf("trash", "bin", "删除")),
+            // 外观与布局
+            DesktopCommand("theme_light", "切换浅色主题", "奶油暖白纸感界面", DesktopCommandCategory.VIEW, listOf("theme", "light", "白天", "明亮")),
+            DesktopCommand("theme_dark", "切换深色主题", "柔和暖暗夜间界面", DesktopCommandCategory.VIEW, listOf("theme", "dark", "夜间", "暗色")),
+            DesktopCommand("theme_system", "主题跟随系统", "自动匹配 Windows 深浅色", DesktopCommandCategory.VIEW, listOf("theme", "system", "auto", "自动")),
+            DesktopCommand("toggle_sidebar", "收起 / 展开侧边栏", "切换左侧导航栏宽度", DesktopCommandCategory.VIEW, listOf("sidebar", "nav", "侧栏"), shortcut = "Ctrl+\\"),
+            DesktopCommand("toggle_today_overview", if (overviewOn) "隐藏右侧今日概览" else "显示右侧今日概览", "宽屏待办页「今天」右侧工作台", DesktopCommandCategory.VIEW, listOf("overview", "概览", "右栏", "工作台")),
+            DesktopCommand("toggle_note_focus", if (noteFocusMode) "退出记事专注模式" else "进入记事专注模式", "隐藏导航与列表，居中沉浸写作", DesktopCommandCategory.VIEW, listOf("focus", "zen", "专注", "写作"), shortcut = "Ctrl+Shift+F", available = pane == "notes"),
+            // 同步与系统
+            DesktopCommand("sync_now", "立即同步", if (signedIn) "与服务端执行增量同步" else "当前未登录，将打开账号与同步设置", DesktopCommandCategory.SYNC, listOf("sync", "云同步", "刷新")),
+            DesktopCommand("open_sync_settings", "账号与同步设置", "登录、服务器地址与自动同步", DesktopCommandCategory.SYNC, listOf("sync", "account", "login", "账号")),
+            DesktopCommand("open_backup_settings", "数据与备份设置", "导出/恢复 ZIP 离线完整备份", DesktopCommandCategory.SYNC, listOf("backup", "zip", "export", "import", "备份")),
+            DesktopCommand("show_shortcuts", "查看快捷键速查", "全局、待办与记事快捷键总览", DesktopCommandCategory.SYNC, listOf("shortcut", "hotkey", "help", "快捷键", "帮助"), shortcut = "Ctrl+/"),
+        )
         DesktopGlobalSearchDialog(
             onOpenTask = { id ->
                 guardedNavigate {
@@ -1590,7 +1698,57 @@ fun MainRoot(
                     searchQuery = ""
                 }
             },
+            commands = paletteCommands,
+            onExecuteCommand = { cmdId ->
+                when (cmdId) {
+                    "new_task" -> openTaskEditor(-1L, null, null)
+                    "new_idea" -> DesktopApp.openQuickCapture()
+                    "new_note" -> guardedNavigate {
+                        pane = "notes"
+                        listKey = "note:all"
+                        pendingOpenNoteId = -1L
+                        searchQuery = ""
+                    }
+                    "new_project" -> showNewProjectDialog = true
+                    "go_ideas" -> guardedNavigate { pane = "ideas"; searchQuery = "" }
+                    "go_today" -> guardedNavigate { pane = "tasks"; listKey = "today"; searchQuery = "" }
+                    "go_week" -> guardedNavigate { pane = "tasks"; listKey = "week"; searchQuery = "" }
+                    "go_plan" -> guardedNavigate { pane = "tasks"; listKey = "plan"; searchQuery = "" }
+                    "go_habits" -> guardedNavigate { pane = "habits"; habitsFilter = 0; searchQuery = "" }
+                    "go_notes" -> guardedNavigate { pane = "notes"; listKey = "note:all"; searchQuery = "" }
+                    "go_projects" -> guardedNavigate { pane = "projects"; listKey = "projects"; selectedProjectId = null; focusedProjectTaskId = null; searchQuery = "" }
+                    "go_calendar" -> guardedNavigate { pane = "calendar"; searchQuery = "" }
+                    "go_settings" -> guardedNavigate { pane = "settings" }
+                    "go_trash" -> guardedNavigate { pane = "trash" }
+                    "theme_light" -> { Pal.themeMode = 1; DesktopApp.setPref("theme_mode", "1") }
+                    "theme_dark" -> { Pal.themeMode = 2; DesktopApp.setPref("theme_mode", "2") }
+                    "theme_system" -> { Pal.themeMode = 0; DesktopApp.setPref("theme_mode", "0") }
+                    "toggle_sidebar" -> {
+                        if (pane == "notes" && noteFocusMode) noteFocusMode = false
+                        else toggleSidebarCollapsed()
+                    }
+                    "toggle_today_overview" -> DesktopApp.setTodayOverviewEnabled(!DesktopApp.todayOverviewEnabled.value)
+                    "toggle_note_focus" -> if (pane == "notes") noteFocusMode = !noteFocusMode
+                    "sync_now" -> {
+                        if (DesktopApp.syncEngine.currentSession() != null) {
+                            DesktopApp.syncNowAsync()
+                        } else {
+                            guardedNavigate { pane = "settings"; settingsCategory = SettingsCategory.SYNC }
+                        }
+                    }
+                    "open_sync_settings" -> guardedNavigate { pane = "settings"; settingsCategory = SettingsCategory.SYNC }
+                    "open_backup_settings" -> guardedNavigate { pane = "settings"; settingsCategory = SettingsCategory.BACKUP }
+                    "show_shortcuts" -> onOpenShortcutSheet()
+                }
+            },
             onClose = onCloseGlobalSearch,
+        )
+    }
+    if (showShortcutSheet) {
+        ShortcutCheatSheetDialog(
+            quickCaptureLabel = DesktopApp.prefHotkeySpec().label(),
+            dark = dark,
+            onClose = onCloseShortcutSheet,
         )
     }
     pendingTaskSwitch?.let { pending ->

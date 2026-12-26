@@ -16,6 +16,12 @@ enum class TaskListShortcut {
     MOVE_UP,
     MOVE_DOWN,
     OPEN_DETAIL,
+    RESCHEDULE_TODAY,
+    RESCHEDULE_TOMORROW,
+    PRIORITY_HIGH,
+    PRIORITY_MEDIUM,
+    PRIORITY_LOW,
+    PRIORITY_NONE,
     ESCAPE,
 }
 
@@ -92,6 +98,12 @@ internal fun resolveTaskListShortcut(
         Key.DirectionUp -> TaskListShortcut.MOVE_UP
         Key.DirectionDown -> TaskListShortcut.MOVE_DOWN
         Key.Enter -> if (focusedTaskId != null) TaskListShortcut.OPEN_DETAIL else TaskListShortcut.NONE
+        Key.T -> if (hasTarget) TaskListShortcut.RESCHEDULE_TODAY else TaskListShortcut.NONE
+        Key.M -> if (hasTarget) TaskListShortcut.RESCHEDULE_TOMORROW else TaskListShortcut.NONE
+        Key.One -> if (hasTarget) TaskListShortcut.PRIORITY_HIGH else TaskListShortcut.NONE
+        Key.Two -> if (hasTarget) TaskListShortcut.PRIORITY_MEDIUM else TaskListShortcut.NONE
+        Key.Three -> if (hasTarget) TaskListShortcut.PRIORITY_LOW else TaskListShortcut.NONE
+        Key.Zero -> if (hasTarget) TaskListShortcut.PRIORITY_NONE else TaskListShortcut.NONE
         else -> TaskListShortcut.NONE
     }
 }

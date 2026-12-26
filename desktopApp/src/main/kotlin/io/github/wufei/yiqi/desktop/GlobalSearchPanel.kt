@@ -83,6 +83,7 @@ private sealed interface SearchRow {
     data class IdeaRow(val idea: Ideas) : SearchRow
     data class HabitRow(val habit: Habits) : SearchRow
     data class NoteRow(val note: Notes) : SearchRow
+    data class CommandRow(val command: DesktopCommand) : SearchRow
 }
 
 private fun SearchRow.key(): String? = when (this) {
@@ -93,10 +94,11 @@ private fun SearchRow.key(): String? = when (this) {
     is SearchRow.IdeaRow -> "i-${idea._id}"
     is SearchRow.HabitRow -> "h-${habit._id}"
     is SearchRow.NoteRow -> "n-${note._id}"
+    is SearchRow.CommandRow -> "cmd-${command.id}"
 }
 
 /**
- * 全局搜索：支持 ↑/↓ 选择、Enter 打开、Esc/Ctrl+K 关闭；
+ * 全局搜索与命令面板：输入 `>` 切换命令模式；支持 ↑/↓ 选择、Enter 执行/打开、Esc/Ctrl+K 关闭；
  * 想法结果直接打开对应编辑弹窗，而不是只切到想法页。
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -107,6 +109,8 @@ fun DesktopGlobalSearchDialog(
     onOpenNote: (Long) -> Unit,
     onOpenIdea: (Long) -> Unit,
     onOpenProject: (Long) -> Unit = {},
+    commands: List<DesktopCommand> = emptyList(),
+    onExecuteCommand: (String) -> Unit = {},
     onClose: () -> Unit,
 ) {
     val db = DesktopApp.db
@@ -131,7 +135,9 @@ fun DesktopGlobalSearchDialog(
         delay(50)
         runCatching { focus.requestFocus() }
     }
-    val q = query.text.trim()
+    val commandMode = isCommandPaletteQuery(query.text)
+    val cmdQuery = if (commandMode) stripCommandPrefix(query.text) else ""
+    val q = if (commandMode) "" else query.text.trim()
     var result by remember { mutableStateOf(NoteUtils.GlobalSearchResult()) }
     var subCountsByTask by remember { mutableStateOf(emptyMap<Long, Pair<Int, Int>>()) }
     var projectResults by remember { mutableStateOf(emptyList<Projects>()) }
@@ -139,8 +145,8 @@ fun DesktopGlobalSearchDialog(
     var searching by remember { mutableStateOf(false) }
 
     val version = DesktopApp.dataVersion.value
-    LaunchedEffect(q, version) {
-        if (q.isEmpty()) {
+    LaunchedEffect(commandMode, q, version) {
+        if (commandMode || q.isEmpty()) {
             result = NoteUtils.GlobalSearchResult()
             subCountsByTask = emptyMap()
             projectResults = emptyList()
@@ -163,7 +169,10 @@ fun DesktopGlobalSearchDialog(
         completedQuery = q
         searching = false
     }
-    val searchPending = q.isNotEmpty() && (searching || completedQuery != q)
+    val searchPending = !commandMode && q.isNotEmpty() && (searching || completedQuery != q)
+    val filteredCommands = remember(commandMode, commands, cmdQuery) {
+        if (!commandMode) emptyList() else filterDesktopCommands(commands, cmdQuery)
+    }
     val effectiveResult = result
     val effectiveSubCounts = subCountsByTask
     val effectiveProjectResults = projectResults
@@ -173,9 +182,19 @@ fun DesktopGlobalSearchDialog(
     val showHabits = domainFilter == 0 || domainFilter == 3
     val showNotes = domainFilter == 0 || domainFilter == 4
 
-    var expanded by remember(q, domainFilter) { mutableStateOf(emptySet<String>()) }
-    val rows = remember(q, domainFilter, effectiveResult, effectiveProjectResults, expanded, searchPending) {
+    var expanded by remember(q, domainFilter, commandMode) { mutableStateOf(emptySet<String>()) }
+    val rows = remember(commandMode, cmdQuery, filteredCommands, q, domainFilter, effectiveResult, effectiveProjectResults, expanded, searchPending) {
         buildList<SearchRow> {
+            if (commandMode) {
+                DesktopCommandCategory.entries.forEach { category ->
+                    val matches = filteredCommands.filter { it.category == category }
+                    if (matches.isNotEmpty()) {
+                        add(SearchRow.Header(category.label, matches.size))
+                        matches.forEach { add(SearchRow.CommandRow(it)) }
+                    }
+                }
+                return@buildList
+            }
             if (q.isEmpty() || searchPending) return@buildList
             fun <T> group(title: String, matches: List<T>, toRow: (T) -> SearchRow) {
                 if (matches.isEmpty()) return
@@ -192,8 +211,8 @@ fun DesktopGlobalSearchDialog(
         }
     }
     val selectableKeys = remember(rows) { rows.mapNotNull { it.key() } }
-    var selectedKey by remember(q, domainFilter) { mutableStateOf<String?>(null) }
-    var revealIndex by remember(q, domainFilter) { mutableStateOf<Int?>(null) }
+    var selectedKey by remember(commandMode, cmdQuery, q, domainFilter) { mutableStateOf<String?>(null) }
+    var revealIndex by remember(commandMode, cmdQuery, q, domainFilter) { mutableStateOf<Int?>(null) }
     LaunchedEffect(selectableKeys) {
         val next = revealIndex
         revealIndex = null
@@ -227,6 +246,10 @@ fun DesktopGlobalSearchDialog(
             return
         }
         onClose()
+        if (key.startsWith("cmd-")) {
+            onExecuteCommand(key.removePrefix("cmd-"))
+            return
+        }
         if (q.isNotEmpty()) recordRecent(q)
         when {
             key.startsWith("t-") -> onOpenTask(key.removePrefix("t-").toLongOrNull() ?: return)
@@ -285,7 +308,7 @@ fun DesktopGlobalSearchDialog(
                     onValueChange = { query = it },
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                    placeholder = { Text("搜索全部内容") },
+                    placeholder = { Text(if (commands.isNotEmpty()) "搜索全部内容，或输入 > 执行命令" else "搜索全部内容") },
                     singleLine = true,
                     leadingIcon = { Icon(Icons.Filled.Search, null, Modifier.size(18.dp)) },
                     trailingIcon = {
@@ -302,7 +325,37 @@ fun DesktopGlobalSearchDialog(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    listOf(
+                    if (commands.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (commandMode) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceContainerLow,
+                                )
+                                .clickable {
+                                    if (commandMode) {
+                                        val rest = stripCommandPrefix(query.text)
+                                        query = TextFieldValue(rest, TextRange(rest.length))
+                                    } else {
+                                        val next = if (query.text.isBlank()) "> " else "> ${query.text.trimStart()}"
+                                        query = TextFieldValue(next, TextRange(next.length))
+                                    }
+                                    runCatching { focus.requestFocus() }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                "> 命令",
+                                fontSize = 12.sp,
+                                fontWeight = if (commandMode) FontWeight.Medium else FontWeight.Normal,
+                                color = if (commandMode) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                    if (!commandMode) listOf(
                         0 to "全部",
                         1 to "想法${if (q.isNotEmpty() && !searchPending) " (${effectiveResult.ideas.size})" else ""}",
                         2 to "待办${if (q.isNotEmpty() && !searchPending) " (${effectiveResult.tasks.size})" else ""}",
@@ -334,13 +387,20 @@ fun DesktopGlobalSearchDialog(
                 }
                 Spacer(Modifier.height(10.dp))
                 Box(Modifier.weight(1f, fill = false).fillMaxWidth()) {
-                    if (q.isEmpty()) {
+                    if (!commandMode && q.isEmpty()) {
                         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
                                 "输入关键词即可同时检索想法、待办、项目、习惯与记事",
                                 fontSize = 13.sp,
                                 color = MaterialTheme.colorScheme.outline,
                             )
+                            if (commands.isNotEmpty()) {
+                                Text(
+                                    "提示：输入 > 可切换命令面板，直接新建或切页",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                             if (recentSearches.isNotEmpty()) {
                                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                                     Text("最近搜索", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.weight(1f))
@@ -375,7 +435,7 @@ fun DesktopGlobalSearchDialog(
                             modifier = Modifier.padding(12.dp),
                         )
                     } else if (rows.isEmpty()) {
-                        EmptyMascotState("没有找到「$q」")
+                        EmptyMascotState(if (commandMode) "没有匹配的命令" else "没有找到「$q」")
                     } else {
                         LazyColumn(
                             state = listState,
@@ -528,6 +588,48 @@ fun DesktopGlobalSearchDialog(
                                             )
                                         }
                                     }
+                                    is SearchRow.CommandRow -> {
+                                        val cmd = row.command
+                                        SearchResultRow(
+                                            selected = selectedKey == row.key(),
+                                            onClick = { activate(row.key()) },
+                                        ) {
+                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                                Text(
+                                                    rememberHighlightedText(cmd.title, cmdQuery, MaterialTheme.colorScheme.primary),
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                if (cmd.subtitle.isNotBlank()) {
+                                                    Text(
+                                                        rememberHighlightedText(cmd.subtitle, cmdQuery, MaterialTheme.colorScheme.primary),
+                                                        fontSize = 12.sp,
+                                                        color = MaterialTheme.colorScheme.outline,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                            cmd.shortcut?.let { sc ->
+                                                Spacer(Modifier.width(10.dp))
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = Pal.subtleSurfaceBg(dark),
+                                                ) {
+                                                    Text(
+                                                        sc,
+                                                        fontSize = 11.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -535,7 +637,7 @@ fun DesktopGlobalSearchDialog(
                     DesktopVerticalScrollbar(listState)
                 }
                 Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
-                    Text("↑↓ 选择 · Enter 打开", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                    Text(if (commandMode) "↑↓ 选择 · Enter 执行" else "↑↓ 选择 · Enter 打开", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = onClose) { Text("关闭", maxLines = 1, softWrap = false) }
                 }

@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -42,7 +43,9 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -295,6 +298,93 @@ internal fun NoteEditorPanel(
     val bodyFocus = remember { FocusRequester() }
     var bodyFocused by remember { mutableStateOf(false) }
 
+    // 正文内查找与替换状态（切换记事时复位）
+    var findBarOpen by remember(noteId) { mutableStateOf(false) }
+    var replaceRowOpen by remember(noteId) { mutableStateOf(false) }
+    var findQuery by remember(noteId) { mutableStateOf("") }
+    var replaceQuery by remember(noteId) { mutableStateOf("") }
+    var findMatchCase by remember(noteId) { mutableStateOf(false) }
+    var activeMatchIndex by remember(noteId) { mutableIntStateOf(-1) }
+    var findNotice by remember(noteId) { mutableStateOf("") }
+    val findInputFocus = remember { FocusRequester() }
+    var pendingFindFocus by remember(noteId) { mutableStateOf(false) }
+    val findMatches = remember(body, findQuery, findMatchCase) {
+        findNoteMatches(body, findQuery, findMatchCase)
+    }
+    LaunchedEffect(findMatches) {
+        activeMatchIndex = when {
+            findMatches.isEmpty() -> -1
+            activeMatchIndex !in findMatches.indices -> 0
+            else -> activeMatchIndex
+        }
+    }
+    LaunchedEffect(pendingFindFocus, findBarOpen) {
+        if (pendingFindFocus && findBarOpen) {
+            delay(40)
+            runCatching { findInputFocus.requestFocus() }
+            pendingFindFocus = false
+        }
+    }
+    fun jumpToFindMatch(index: Int) {
+        val match = findMatches.getOrNull(index) ?: return
+        activeMatchIndex = index
+        findNotice = ""
+        val frac = estimateScrollFractionForOffset(body, match.start)
+        scope.launch {
+            if (viewMode == NoteViewMode.EDIT || viewMode == NoteViewMode.SPLIT) {
+                editScrollState.animateScrollTo((frac * editScrollState.maxValue).toInt())
+            }
+            if (viewMode == NoteViewMode.READ || viewMode == NoteViewMode.SPLIT) {
+                previewScrollState.animateScrollTo((frac * previewScrollState.maxValue).toInt())
+            }
+        }
+        if (viewMode != NoteViewMode.READ) {
+            bodyValue = bodyValue.copy(selection = TextRange(match.start, match.endExclusive))
+        }
+    }
+    fun openFindBar(withReplace: Boolean) {
+        if (findQuery.isEmpty()) {
+            val selMin = bodyValue.selection.min.coerceIn(0, body.length)
+            val selMax = bodyValue.selection.max.coerceIn(selMin, body.length)
+            if (selMax > selMin) {
+                val selected = body.substring(selMin, selMax)
+                if ('\n' !in selected && selected.length <= 80) {
+                    findQuery = selected
+                }
+            }
+        }
+        if (withReplace && viewMode == NoteViewMode.READ) {
+            viewMode = NoteViewMode.EDIT
+        }
+        findBarOpen = true
+        if (withReplace) replaceRowOpen = true
+        findNotice = ""
+        pendingFindFocus = true
+    }
+    fun replaceCurrentMatch() {
+        if (viewMode == NoteViewMode.READ || findMatches.isEmpty()) return
+        val idx = activeMatchIndex.takeIf { it in findMatches.indices } ?: 0
+        val target = findMatches[idx]
+        val (nextText, replacedRange) = replaceMatchAt(body, target, replaceQuery)
+        val selEnd = replacedRange.last + 1
+        updateBodyValue(
+            TextFieldValue(nextText, TextRange(replacedRange.first, selEnd.coerceAtLeast(replacedRange.first))),
+            forceHistory = true,
+        )
+        val remaining = findNoteMatches(nextText, findQuery, findMatchCase)
+        activeMatchIndex = if (remaining.isEmpty()) -1 else idx.coerceIn(0, remaining.lastIndex)
+        findNotice = "已替换 1 处"
+    }
+    fun replaceAllNoteMatches() {
+        if (viewMode == NoteViewMode.READ || findMatches.isEmpty()) return
+        val (nextText, count) = replaceAllMatches(body, findQuery, replaceQuery, findMatchCase)
+        if (count > 0) {
+            updateBodyValue(TextFieldValue(nextText, TextRange(0)), forceHistory = true)
+            activeMatchIndex = -1
+            findNotice = "已替换 $count 处"
+        }
+    }
+
     LaunchedEffect(viewMode, editScrollState.value, editScrollState.maxValue, previewScrollState.maxValue) {
         if (viewMode == NoteViewMode.SPLIT && editScrollState.isScrollInProgress && editScrollState.maxValue > 0 && previewScrollState.maxValue > 0) {
             syncingScrollFromEdit = true
@@ -385,6 +475,8 @@ internal fun NoteEditorPanel(
             onBodyFocusChange(false)
             controller.hasChanges = false
             controller.canSave = false
+            controller.openFindReplace = null
+            controller.closeFindBar = null
             NoteDraftRegistry.unregister(controller)
         }
     }
@@ -629,6 +721,14 @@ internal fun NoteEditorPanel(
         selectedListId = savedListId
     }
     controller.requestClose = requestClose
+    controller.openFindReplace = { withReplace -> openFindBar(withReplace) }
+    controller.closeFindBar = {
+        if (findBarOpen) {
+            findBarOpen = false
+            findNotice = ""
+            true
+        } else false
+    }
 
     // 1.8s 防抖自动保存（录音中、空白新建或无改动时跳过；Ctrl+S 仍立即保存）
     LaunchedEffect(title, body, selectedListId, bodyFormat, stagedAddedMedia, stagedDeletedIds, audioRecorder.recording) {
@@ -712,12 +812,25 @@ internal fun NoteEditorPanel(
             )
             .onPreviewKeyEvent { ev ->
                 if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (ev.key == Key.Escape && findBarOpen) {
+                    findBarOpen = false
+                    findNotice = ""
+                    return@onPreviewKeyEvent true
+                }
                 if (!embedded && ev.key == Key.Escape) {
                     requestClose()
                     return@onPreviewKeyEvent true
                 }
-                if (ev.isCtrlPressed) {
+                if (ev.isCtrlPressed && !ev.isAltPressed) {
                     when {
+                        !ev.isShiftPressed && ev.key == Key.F -> {
+                            openFindBar(withReplace = false)
+                            return@onPreviewKeyEvent true
+                        }
+                        !ev.isShiftPressed && ev.key == Key.H -> {
+                            openFindBar(withReplace = true)
+                            return@onPreviewKeyEvent true
+                        }
                         ev.key == Key.S -> {
                             commitSave(closeAfter = false)
                             return@onPreviewKeyEvent true
@@ -956,6 +1069,13 @@ internal fun NoteEditorPanel(
                                     toolbarExpanded = !toolbarExpanded
                                 }
                             }
+                            DesktopMenuItem(
+                                label = if (viewMode == NoteViewMode.READ) "查找 (Ctrl+F)" else "查找与替换 (Ctrl+F / H)",
+                                icon = Icons.Filled.Search,
+                            ) {
+                                headerMoreOpen = false
+                                openFindBar(withReplace = viewMode != NoteViewMode.READ)
+                            }
                             if (currentNoteId != null) {
                                 DesktopMenuDivider()
                                 DesktopMenuItem(
@@ -1175,6 +1295,200 @@ internal fun NoteEditorPanel(
                                     }
                                 },
                             )
+                        }
+                    }
+                }
+
+                if (findBarOpen) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Pal.subtleSurfaceBg(darkSurface),
+                        border = Pal.subtleCardBorder(MaterialTheme.colorScheme),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    ) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(
+                                    Icons.Filled.Search,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Box(
+                                    Modifier.weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MaterialTheme.colorScheme.surface)
+                                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    if (findQuery.isEmpty()) {
+                                        Text("查找正文…", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.outline)
+                                    }
+                                    BasicTextField(
+                                        value = findQuery,
+                                        onValueChange = {
+                                            findQuery = it
+                                            findNotice = ""
+                                        },
+                                        singleLine = true,
+                                        textStyle = LocalTextStyle.current.copy(
+                                            fontSize = 12.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        ),
+                                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                        modifier = Modifier.fillMaxWidth()
+                                            .focusRequester(findInputFocus)
+                                            .onPreviewKeyEvent { ev ->
+                                                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                                if (ev.imeComposing(null)) return@onPreviewKeyEvent false
+                                                when {
+                                                    ev.key == Key.Enter && ev.isShiftPressed -> {
+                                                        jumpToFindMatch(stepMatchIndex(activeMatchIndex, findMatches.size, -1))
+                                                        true
+                                                    }
+                                                    ev.key == Key.Enter -> {
+                                                        jumpToFindMatch(stepMatchIndex(activeMatchIndex, findMatches.size, 1))
+                                                        true
+                                                    }
+                                                    ev.key == Key.Escape -> {
+                                                        findBarOpen = false
+                                                        findNotice = ""
+                                                        true
+                                                    }
+                                                    else -> false
+                                                }
+                                            },
+                                    )
+                                }
+                                Text(
+                                    when {
+                                        findQuery.isEmpty() -> ""
+                                        findMatches.isEmpty() -> "无匹配"
+                                        else -> "${(activeMatchIndex.coerceAtLeast(0)) + 1}/${findMatches.size}"
+                                    },
+                                    fontSize = 11.5.sp,
+                                    color = if (findQuery.isNotEmpty() && findMatches.isEmpty()) Pal.dangerColor(darkSurface) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                                DesktopTooltip("区分大小写") {
+                                    Box(
+                                        Modifier.clip(RoundedCornerShape(6.dp))
+                                            .background(if (findMatchCase) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                                            .clickable { findMatchCase = !findMatchCase }
+                                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                                    ) {
+                                        Text(
+                                            "Aa",
+                                            fontSize = 12.sp,
+                                            fontWeight = if (findMatchCase) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (findMatchCase) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                ToolbarChip("↑") {
+                                    jumpToFindMatch(stepMatchIndex(activeMatchIndex, findMatches.size, -1))
+                                }
+                                ToolbarChip("↓") {
+                                    jumpToFindMatch(stepMatchIndex(activeMatchIndex, findMatches.size, 1))
+                                }
+                                ToolbarChip(
+                                    when {
+                                        viewMode == NoteViewMode.READ -> "编辑替换"
+                                        replaceRowOpen -> "收起替换"
+                                        else -> "替换"
+                                    },
+                                ) {
+                                    if (viewMode == NoteViewMode.READ) {
+                                        viewMode = NoteViewMode.EDIT
+                                        replaceRowOpen = true
+                                    } else {
+                                        replaceRowOpen = !replaceRowOpen
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        findBarOpen = false
+                                        findNotice = ""
+                                    },
+                                    modifier = Modifier.size(24.dp),
+                                ) {
+                                    Icon(Icons.Filled.Close, contentDescription = "关闭查找", modifier = Modifier.size(15.dp))
+                                }
+                            }
+                            if (viewMode != NoteViewMode.READ && replaceRowOpen) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Spacer(Modifier.width(21.dp))
+                                    Box(
+                                        Modifier.weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(MaterialTheme.colorScheme.surface)
+                                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                                        contentAlignment = Alignment.CenterStart,
+                                    ) {
+                                        if (replaceQuery.isEmpty()) {
+                                            Text("替换为…", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.outline)
+                                        }
+                                        BasicTextField(
+                                            value = replaceQuery,
+                                            onValueChange = {
+                                                replaceQuery = it
+                                                findNotice = ""
+                                            },
+                                            singleLine = true,
+                                            textStyle = LocalTextStyle.current.copy(
+                                                fontSize = 12.5.sp,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            ),
+                                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                            modifier = Modifier.fillMaxWidth().onPreviewKeyEvent { ev ->
+                                                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                                if (ev.imeComposing(null)) return@onPreviewKeyEvent false
+                                                when (ev.key) {
+                                                    Key.Enter -> {
+                                                        replaceCurrentMatch()
+                                                        true
+                                                    }
+                                                    Key.Escape -> {
+                                                        findBarOpen = false
+                                                        findNotice = ""
+                                                        true
+                                                    }
+                                                    else -> false
+                                                }
+                                            },
+                                        )
+                                    }
+                                    if (findNotice.isNotEmpty()) {
+                                        Text(findNotice, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.primary, maxLines = 1, softWrap = false)
+                                    }
+                                    TextButton(
+                                        onClick = { replaceCurrentMatch() },
+                                        enabled = findMatches.isNotEmpty(),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(26.dp),
+                                    ) { Text("替换", fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                                    TextButton(
+                                        onClick = { replaceAllNoteMatches() },
+                                        enabled = findMatches.isNotEmpty(),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(26.dp),
+                                    ) { Text("全部替换", fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                                }
+                            }
                         }
                     }
                 }

@@ -127,6 +127,8 @@ class NoteEditorController {
     var commitSave: ((closeAfter: Boolean) -> Unit)? = null
     var discardStaged: (() -> Unit)? = null
     var requestClose: (() -> Unit)? = null
+    var openFindReplace: ((replace: Boolean) -> Unit)? = null
+    var closeFindBar: (() -> Boolean)? = null
 }
 
 internal fun noteCardTime(updated: Long, now: Long): String {

@@ -421,6 +421,12 @@ object DesktopApp {
     val sidebarWidthOverrideDp = mutableStateOf<Float?>(null)
     val drawerWidthOverrideDp = mutableStateOf<Float?>(null)
     val sidebarCollapsedState = mutableStateOf(false)
+    val todayOverviewEnabled = mutableStateOf(true)
+    val quickCaptureNotice = mutableStateOf<String?>(null)
+
+    fun postQuickCaptureNotice(message: String) {
+        quickCaptureNotice.value = message
+    }
 
     private val scheduler = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "yiqi-reminders") }
     /** 响铃播放独立线程：音频设备唤醒阻塞时不拖慢提醒巡检。 */
@@ -691,6 +697,7 @@ object DesktopApp {
         sidebarWidthOverrideDp.value = prefSidebarWidthDp()
         drawerWidthOverrideDp.value = prefDrawerWidthDp()
         sidebarCollapsedState.value = prefSidebarCollapsed()
+        todayOverviewEnabled.value = prefTodayOverviewEnabled()
         lastAutoBackupMs.value = prefLastAutoBackupMs()
         systemDark.value = querySystemDark()
         lastRolloverDay = TaskTime.localDateOf(System.currentTimeMillis(), TimeZone.currentSystemDefault())
@@ -776,6 +783,11 @@ object DesktopApp {
     fun setSidebarCollapsed(collapsed: Boolean) {
         sidebarCollapsedState.value = collapsed
         setPref("sidebar_collapsed", collapsed.toString())
+    }
+    fun prefTodayOverviewEnabled(): Boolean = prefs.getProperty("today_overview", "true").toBoolean()
+    fun setTodayOverviewEnabled(enabled: Boolean) {
+        todayOverviewEnabled.value = enabled
+        setPref("today_overview", enabled.toString())
     }
     fun prefSidebarSectionCollapsed(section: String): Boolean = prefs.getProperty("sidebar_sec_$section", "false").toBoolean()
     fun setSidebarSectionCollapsed(section: String, collapsed: Boolean) = setPref("sidebar_sec_$section", collapsed.toString())

@@ -42,6 +42,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -618,6 +619,7 @@ fun DesktopQuickCaptureWindow(
     onClose: () -> Unit,
 ) {
     var input by remember { mutableStateOf(TextFieldValue("")) }
+    var captureMode by remember(seq) { mutableStateOf(QuickCaptureMode.IDEA) }
     var pendingAttachments by remember { mutableStateOf<List<StagedDesktopMedia>>(emptyList()) }
     var pasteHint by remember { mutableStateOf("") }
     var confirmOpenMainDiscard by remember { mutableStateOf(false) }
@@ -627,9 +629,21 @@ fun DesktopQuickCaptureWindow(
     val scope = rememberCoroutineScope()
     val attachScroll = rememberScrollState()
 
-    val hasExtraRow = pendingAttachments.isNotEmpty() || pasteHint.isNotBlank() || audioRecorder.recording
+    val isTaskMode = captureMode == QuickCaptureMode.TASK
+    val taskPreview = remember(input.text, seq, captureMode) {
+        if (isTaskMode) parseQuickCaptureTask(input.text, System.currentTimeMillis(), desktopZone) else null
+    }
+    val hasExtraRow = if (isTaskMode) {
+        taskPreview != null || pendingAttachments.isNotEmpty() || audioRecorder.recording
+    } else {
+        pendingAttachments.isNotEmpty() || pasteHint.isNotBlank() || audioRecorder.recording
+    }
     val barWidth = 568
-    val barHeight = if (hasExtraRow) 332 else 260
+    val barHeight = when {
+        isTaskMode && taskPreview != null && pendingAttachments.isNotEmpty() -> 352
+        hasExtraRow -> 332
+        else -> 260
+    }
     val pos = remember(seq) {
         runCatching {
             val bounds = activeMonitorWorkBounds()
@@ -700,17 +714,32 @@ fun DesktopQuickCaptureWindow(
     }
 
     fun submitAndClose() {
+        val now = System.currentTimeMillis()
+        if (isTaskMode) {
+            val preview = parseQuickCaptureTask(input.text, now, desktopZone) ?: return
+            if (!submitThrottle.tryAcquire(input.text.trim(), now)) return
+            input = TextFieldValue("")
+            scope.launch(Dispatchers.Swing) {
+                withContext(Dispatchers.IO) {
+                    saveQuickCaptureTask(DesktopApp.db, preview, now)
+                }
+                DesktopApp.bump()
+                DesktopPetController.showBubble("已创建待办：${preview.title}", 2400L)
+                DesktopApp.postQuickCaptureNotice("已创建待办「${preview.title}」· ${preview.summaryLabel}")
+                onClose()
+            }
+            return
+        }
         if (audioRecorder.recording) {
             stopRecordingToPending()
         }
         val text = input.text.trim()
         if (text.isEmpty() && pendingAttachments.isEmpty()) return
-        if (!submitThrottle.tryAcquire(text, System.currentTimeMillis())) return
+        if (!submitThrottle.tryAcquire(text, now)) return
         val stagedSnapshot = pendingAttachments.toList()
         pendingAttachments = emptyList()
         pasteHint = ""
         input = TextFieldValue("")
-        val now = System.currentTimeMillis()
         scope.launch(Dispatchers.Swing) {
             withContext(Dispatchers.IO) {
                 val toSave = stagedSnapshot.map { m ->
@@ -728,6 +757,7 @@ fun DesktopQuickCaptureWindow(
                 IdeaActions.createIdea(DesktopApp.db, text, toSave, now)
             }
             DesktopApp.bump()
+            DesktopApp.postQuickCaptureNotice("已记录想法")
             onClose()
         }
     }
@@ -738,7 +768,7 @@ fun DesktopQuickCaptureWindow(
 
     Window(
         onCloseRequest = ::closeWithCleanup,
-        title = "意栖 · 快速记想法",
+        title = if (isTaskMode) "意栖 · 快速建待办" else "意栖 · 快速记想法",
         undecorated = true,
         transparent = true,
         resizable = false,
@@ -773,13 +803,47 @@ fun DesktopQuickCaptureWindow(
                         BrandIconTile(size = 22.dp)
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            "意栖 · 快速记想法",
+                            if (isTaskMode) "意栖 · 快速建待办" else "意栖 · 快速记想法",
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             softWrap = false,
                         )
+                        Spacer(Modifier.width(10.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            listOf(
+                                QuickCaptureMode.IDEA to "想法",
+                                QuickCaptureMode.TASK to "待办",
+                            ).forEach { (mode, label) ->
+                                val active = captureMode == mode
+                                val kind = if (mode == QuickCaptureMode.IDEA) DomainKind.IDEA else DomainKind.TASK
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (active) Candy.soft(kind, dark) else Pal.subtleSurfaceBg(dark),
+                                    border = if (active) BorderStroke(1.dp, Candy.ink(kind, dark).copy(alpha = 0.35f)) else null,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable {
+                                            captureMode = mode
+                                            runCatching { focusRequester.requestFocus() }
+                                        },
+                                ) {
+                                    Text(
+                                        label,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (active) Candy.ink(kind, dark) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
                         Spacer(Modifier.weight(1f))
                         TextButton(
                             onClick = {
@@ -807,7 +871,13 @@ fun DesktopQuickCaptureWindow(
                         value = input,
                         onValueChange = { input = it },
                         shape = RoundedCornerShape(DesignTokens.card),
-                        placeholder = { Text("闪念、待办、截图随手记下来…", fontSize = 13.5.sp) },
+                        placeholder = {
+                            Text(
+                                if (isTaskMode) "例：明天 15:00 开会 !高（不写日期默认今天）"
+                                else "闪念、灵感、截图随手记下来…",
+                                fontSize = 13.5.sp,
+                            )
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
@@ -816,11 +886,15 @@ fun DesktopQuickCaptureWindow(
                             .onPreviewKeyEvent { ev ->
                                 if (ev.type == KeyEventType.KeyDown) {
                                     when {
+                                        ev.key == Key.Tab && !ev.isCtrlPressed && !ev.isAltPressed && !ev.isShiftPressed && !ev.imeComposing(input.composition) -> {
+                                            captureMode = if (isTaskMode) QuickCaptureMode.IDEA else QuickCaptureMode.TASK
+                                            true
+                                        }
                                         ev.shouldCommitOnEnter(input.composition) -> {
                                             submitAndClose()
                                             true
                                         }
-                                        ev.isCtrlPressed && ev.key == Key.V &&
+                                        !isTaskMode && ev.isCtrlPressed && ev.key == Key.V &&
                                             (WindowsMedia.hasClipboardMedia() || (ev.isShiftPressed && WindowsMedia.hasClipboardText())) -> {
                                             if (ev.isShiftPressed) {
                                                 val text = WindowsMedia.readClipboardText()
@@ -847,8 +921,54 @@ fun DesktopQuickCaptureWindow(
                         maxLines = 4,
                     )
 
-                    // 粘贴附件胶囊行（有附件时展示）
-                    if (pendingAttachments.isNotEmpty() || pasteHint.isNotBlank()) {
+                    // 待办模式：自然语言实时解析预览条
+                    if (isTaskMode && taskPreview != null) {
+                        val taskSoft = Candy.soft(DomainKind.TASK, dark)
+                        val taskInk = Candy.ink(DomainKind.TASK, dark)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = taskSoft,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Icon(Icons.Filled.DateRange, null, tint = taskInk, modifier = Modifier.size(14.dp))
+                                Text(
+                                    taskPreview.summaryLabel,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = taskInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (taskPreview.title != input.text.trim()) {
+                                    Text(
+                                        "· 标题：${taskPreview.title}",
+                                        fontSize = 11.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (isTaskMode && (pendingAttachments.isNotEmpty() || audioRecorder.recording)) {
+                        Text(
+                            "已有暂存附件（仅想法模式保存，切回想法可继续使用）",
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.outline,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    // 粘贴附件胶囊行（仅想法模式展示）
+                    if (!isTaskMode && (pendingAttachments.isNotEmpty() || pasteHint.isNotBlank())) {
                         Box(Modifier.fillMaxWidth().heightIn(max = 88.dp)) {
                         Column(Modifier.fillMaxSize().verticalScroll(attachScroll)) {
                         FlowRow(
@@ -907,49 +1027,51 @@ fun DesktopQuickCaptureWindow(
                     // 底部快捷键提示 + 语音按钮 + 记录按钮
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            if (audioRecorder.recording) {
-                                "正在录音 ${WindowsAudio.formatAudioTime(audioRecorder.elapsedMs)} · 点击麦克风完成"
-                            } else {
-                                "Enter 记录 · Shift+Enter 换行 · Ctrl+V 贴图 · Esc 关闭"
+                            when {
+                                isTaskMode -> "Enter 创建待办 · Tab 切想法 · Esc 关闭"
+                                audioRecorder.recording -> "正在录音 ${WindowsAudio.formatAudioTime(audioRecorder.elapsedMs)} · 点击麦克风完成"
+                                else -> "Enter 记录 · Tab 切待办 · Shift+Enter 换行 · Ctrl+V 贴图"
                             },
                             fontSize = 12.sp,
-                            color = if (audioRecorder.recording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline,
+                            color = if (!isTaskMode && audioRecorder.recording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        Spacer(Modifier.width(6.dp))
-                        DesktopTooltip(if (audioRecorder.recording) "停止录音" else "开始语音记录") {
-                            IconButton(
-                                onClick = {
-                                    if (audioRecorder.recording) {
-                                        stopRecordingToPending()
-                                    } else {
-                                        DesktopAudioPlayer.stop()
-                                        if (!audioRecorder.start() && audioRecorder.errorHint.isNotBlank()) {
-                                            pasteHint = audioRecorder.errorHint
+                        if (!isTaskMode) {
+                            Spacer(Modifier.width(6.dp))
+                            DesktopTooltip(if (audioRecorder.recording) "停止录音" else "开始语音记录") {
+                                IconButton(
+                                    onClick = {
+                                        if (audioRecorder.recording) {
+                                            stopRecordingToPending()
+                                        } else {
+                                            DesktopAudioPlayer.stop()
+                                            if (!audioRecorder.start() && audioRecorder.errorHint.isNotBlank()) {
+                                                pasteHint = audioRecorder.errorHint
+                                            }
                                         }
-                                    }
-                                },
-                                modifier = Modifier.size(32.dp),
-                            ) {
-                                Icon(
-                                    IcMic,
-                                    if (audioRecorder.recording) "停止录音" else "语音录音",
-                                    modifier = Modifier.size(18.dp),
-                                    tint = if (audioRecorder.recording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                                )
+                                    },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        IcMic,
+                                        if (audioRecorder.recording) "停止录音" else "语音录音",
+                                        modifier = Modifier.size(18.dp),
+                                        tint = if (audioRecorder.recording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                    )
+                                }
                             }
                         }
                         Spacer(Modifier.width(6.dp))
                         Button(
-                            enabled = input.text.isNotBlank() || pendingAttachments.isNotEmpty() || audioRecorder.recording,
+                            enabled = if (isTaskMode) input.text.isNotBlank() else (input.text.isNotBlank() || pendingAttachments.isNotEmpty() || audioRecorder.recording),
                             onClick = ::submitAndClose,
                             shape = RoundedCornerShape(DesignTokens.button),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                             modifier = Modifier.height(32.dp),
                         ) {
-                            Text("记录", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+                            Text(if (isTaskMode) "创建待办" else "记录", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
                         }
                     }
                 }
