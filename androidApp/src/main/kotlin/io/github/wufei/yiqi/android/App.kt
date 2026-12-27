@@ -28,6 +28,9 @@ import io.github.wufei.yiqi.sync.SyncResult
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -58,8 +61,30 @@ class App : Application() {
     val syncVersion = mutableIntStateOf(0)
     val syncRunning = mutableStateOf(false)
 
+    /** 后台写库（通知栏完成/打卡/延后、系统分享入库）后递增，驱动前台 Root 刷新缓存与数据版本。 */
+    val dataChangedVersion = mutableIntStateOf(0)
+
+    /** 系统分享入库成功后递增：驱动前台切回想法页并刷新列表（Activity 旋转重建不丢失）。 */
+    val sharedImportedVersion = mutableIntStateOf(0)
+
+    /** 应用级 IO 作用域：与 Activity 生命周期解耦，旋转重建不会取消图片拷贝/写库。 */
+    val appScope: CoroutineScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
+
     fun notifySyncStateChanged() {
         mainHandler.post { syncVersion.intValue++ }
+    }
+
+    fun notifyDataChanged() {
+        AndroidDataCache.invalidate(db)
+        mainHandler.post { dataChangedVersion.intValue++ }
+    }
+
+    fun notifySharedImported() {
+        AndroidDataCache.invalidate(db)
+        mainHandler.post {
+            dataChangedVersion.intValue++
+            sharedImportedVersion.intValue++
+        }
     }
 
     private fun setSyncRunning(running: Boolean) {

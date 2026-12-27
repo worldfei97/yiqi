@@ -42,7 +42,10 @@ class ReminderMaintenanceJob : JobService() {
                         val due = r.task_due ?: continue
                         val trigger = r.snooze ?: (due - r.minutes * 60_000L)
                         if (trigger in (windowStart + 1)..now) {
+                            // 已正常触发 / 已关闭 / 已延后 / 已完成的同一触发点不再重复补偿
+                            if (Reminders.isTaskFired(applicationContext, r._id, trigger)) continue
                             Reminders.post(applicationContext, r._id)
+                            Reminders.markTaskFired(applicationContext, r._id, trigger)
                         }
                     }
 
@@ -62,7 +65,9 @@ class ReminderMaintenanceJob : JobService() {
                         if (!HabitMath.shouldFireHabitReminder(h, todayLog, today, weekDone)) continue
                         val todayTrigger = today.atTime(remindMin / 60, remindMin % 60).toInstant(Ui.zone).toEpochMilliseconds()
                         if (todayTrigger in (windowStart + 1)..now) {
+                            if (Reminders.isHabitFired(applicationContext, h._id, todayTrigger)) continue
                             Reminders.postHabit(applicationContext, h._id)
+                            Reminders.markHabitFired(applicationContext, h._id, todayTrigger)
                         }
                     }
 

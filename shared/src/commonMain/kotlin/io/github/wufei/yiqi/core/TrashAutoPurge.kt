@@ -75,8 +75,42 @@ object TrashAutoPurge {
 
         db.yiqi.transaction {
             for (p in expiredProjects) {
-                // 先解绑名下任务，避免悬空 project_id 外键；同时硬删项目-记事关联行（绝不删除原记事）
-                db.yiqi.tasksQueries.unassignProjectTasks(nowMillis, p._id)
+                // 硬删项目时绝不把未排期任务解绑为 project_id=NULL && due=NULL 的孤儿任务
+                val projectTasks = db.yiqi.tasksQueries.selectAllTasks().executeAsList()
+                    .filter { it.project_id == p._id }
+                for (t in projectTasks) {
+                    if (t.deleted != 0L) {
+                        db.yiqi.remindersQueries.deleteForTask(t._id)
+                        db.yiqi.subsQueries.deleteForTask(t._id)
+                        db.yiqi.tagsQueries.deleteForTask(t._id)
+                        db.yiqi.tasksQueries.deleteTaskHard(t._id)
+                    } else if (t.due == null) {
+                        val subs = db.yiqi.subsQueries.selectForTask(t._id).executeAsList()
+                        val checklist = subs.mapNotNull { s ->
+                            val st = s.title.trim()
+                            if (st.isEmpty()) null else if (s.done != 0L) "- [x] $st" else "- [ ] $st"
+                        }.joinToString("\n")
+                        val content = listOf(t.title.trim(), t.note.trim(), checklist)
+                            .filter { it.isNotEmpty() }
+                            .joinToString("\n")
+                        if (content.isNotBlank()) {
+                            @OptIn(kotlin.uuid.ExperimentalUuidApi::class)
+                            db.yiqi.ideasQueries.insertIdea(
+                                content = content,
+                                created = t.created,
+                                uuid = kotlin.uuid.Uuid.random().toString(),
+                                updated_at = nowMillis,
+                            )
+                        }
+                        db.yiqi.remindersQueries.deleteForTask(t._id)
+                        db.yiqi.subsQueries.deleteForTask(t._id)
+                        db.yiqi.tagsQueries.deleteForTask(t._id)
+                        db.yiqi.tasksQueries.deleteTaskHard(t._id)
+                    } else {
+                        db.yiqi.tasksQueries.setTaskProject(null, nowMillis, t._id)
+                        db.yiqi.tasksQueries.setTaskSort(0L, nowMillis, t._id)
+                    }
+                }
                 db.yiqi.project_notesQueries.deleteForProjectHard(p._id)
                 db.yiqi.projectsQueries.deleteProjectHard(p._id)
             }

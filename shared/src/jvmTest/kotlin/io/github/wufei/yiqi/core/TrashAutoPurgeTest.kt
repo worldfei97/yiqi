@@ -148,13 +148,17 @@ class TrashAutoPurgeTest {
         val recentAt = now - 29 * dayMs
         val createdAt = now - 40 * dayMs
 
-        // 过期软删项目 + 名下残留任务（含仍活跃的任务与已软删的任务）
+        // 过期软删项目 + 名下残留任务（存活已排期 / 存活未排期 / 已软删）
         db.yiqi.projectsQueries.insertProject(
             "过期项目", "", 1L, 0L, null, 0L, 0L, 0L, createdAt, "pj-expired", expiredAt,
         )
         val expiredProjectId = db.yiqi.projectsQueries.selectProjectIdByUuid("pj-expired").executeAsOne()
         db.yiqi.projectsQueries.softDeleteProject(expiredAt, expiredAt, expiredProjectId)
-        db.yiqi.tasksQueries.insertProjectTask("项目内残留任务", "", 0L, createdAt, null, null, expiredProjectId, 0L, "pt-left", createdAt)
+        db.yiqi.tasksQueries.insertProjectTask("已排期任务", "", 0L, createdAt, now + dayMs, null, expiredProjectId, 0L, "pt-left-scheduled", createdAt)
+        db.yiqi.tasksQueries.insertProjectTask("待规划任务", "", 0L, createdAt, null, null, expiredProjectId, 0L, "pt-left-unscheduled", createdAt)
+        db.yiqi.tasksQueries.insertProjectTask("已删任务", "", 0L, createdAt, null, null, expiredProjectId, 0L, "pt-left-deleted", createdAt)
+        val deletedTaskId = db.yiqi.tasksQueries.selectTaskIdByUuid("pt-left-deleted").executeAsOne()
+        db.yiqi.tasksQueries.softDeleteTask(expiredAt, expiredAt, deletedTaskId)
 
         // 最近软删项目（29 天，不应清理）
         db.yiqi.projectsQueries.insertProject(
@@ -167,13 +171,22 @@ class TrashAutoPurgeTest {
         val result = TrashAutoPurge.purgeExpired(db, nowMillis = now)
 
         assertEquals(1, result.purgedProjects)
-        assertEquals(0, result.purgedTasks, "名下任务行不随项目硬删，仅解绑")
-        assertEquals(1, result.totalPurged)
+        assertEquals(1, result.purgedTasks, "过期软删任务随项目清理")
+        assertEquals(2, result.totalPurged)
 
-        // 过期项目已硬删；名下任务先解绑（project_id = NULL），行本身保留
+        // 过期项目已硬删；存活已排期任务解绑保留，存活未排期任务转回想法，已软删任务硬删
         assertTrue(db.yiqi.projectsQueries.selectAllProjects().executeAsList().none { it.uuid == "pj-expired" })
-        val leftTask = db.yiqi.tasksQueries.selectAllTasks().executeAsList().first { it.uuid == "pt-left" }
-        assertNull(leftTask.project_id, "硬删项目前应先 unassign 避免悬空外键")
+        val scheduledTask = db.yiqi.tasksQueries.selectAllTasks().executeAsList().first { it.uuid == "pt-left-scheduled" }
+        assertNull(scheduledTask.project_id, "已排期任务应先 unassign 避免悬空外键")
+        assertEquals(now + dayMs, scheduledTask.due)
+        assertTrue(db.yiqi.tasksQueries.selectAllTasks().executeAsList().none { it.uuid == "pt-left-unscheduled" })
+        assertTrue(db.yiqi.ideasQueries.selectAllIdeas().executeAsList().any { it.content.contains("待规划任务") })
+        assertTrue(db.yiqi.tasksQueries.selectAllTasks().executeAsList().none { it.uuid == "pt-left-deleted" })
+        assertTrue(
+            db.yiqi.tasksQueries.selectAllTasks().executeAsList()
+                .none { it.deleted == 0L && it.project_id == null && it.due == null },
+            "不得产生 project_id=NULL && due=NULL 孤儿任务",
+        )
 
         // 未过期项目与其任务原样保留
         val recentTask = db.yiqi.tasksQueries.selectAllTasks().executeAsList().first { it.uuid == "pt-recent" }

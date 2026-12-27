@@ -724,7 +724,7 @@ private fun KanbanColumn(
                                 }
                                 true
                             } else false
-                        },
+                        }.trackTextFocus(),
                         decorationBox = { inner ->
                             Box(contentAlignment = Alignment.CenterStart) {
                                 if (quickText.text.isEmpty()) {
@@ -1283,7 +1283,7 @@ private fun PriorityColumn(
                             }
                             true
                         } else false
-                    },
+                    }.trackTextFocus(),
                     decorationBox = { inner ->
                         Box(contentAlignment = Alignment.CenterStart) {
                             if (quickText.text.isEmpty()) {

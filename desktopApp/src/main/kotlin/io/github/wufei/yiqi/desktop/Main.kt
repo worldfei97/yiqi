@@ -612,6 +612,7 @@ fun main(args: Array<String>) {
                     !noteBodyFocused &&
                     !taskDrawerTextFocused &&
                     !taskShortcutContext.textInputFocused &&
+                    !DesktopTextFocusTracker.isTextInputFocused &&
                     !ev.isCtrlPressed &&
                     isShortcutOverlayTrigger(ev.key, false, ev.isShiftPressed, ev.isAltPressed, ev.utf16CodePoint)
                 ) {
@@ -623,7 +624,6 @@ fun main(args: Array<String>) {
             },
         ) {
             fun reopenWindow() {
-                DesktopApp.onWindowRestored()
                 requestShowWindow()
                 bringToFront(window)
             }
@@ -1299,6 +1299,7 @@ fun MainRoot(
                     "calendar" -> CalendarPane(
                         dark = dark,
                         version = version,
+                        externalModalOpen = editing != null || showGlobalSearch || showShortcutSheet,
                         onEdit = { id, pre -> openTaskEditor(id, pre, null) },
                         onModalStateChange = { paneModalOpen = it },
                     )
@@ -2747,17 +2748,26 @@ private fun Sidebar(
                         var menuOffset by remember(l._id) { mutableStateOf(DpOffset(120.dp, 0.dp)) }
 
                         fun moveList(delta: Int) {
-                            val target = idx + delta
-                            if (target !in noteLists.indices) return
+                            // 按 pin 分桶限制移动范围：置顶与未置顶之间绝不跨分界交换
+                            val bucketIndices = noteLists.indices.filter { (noteLists[it].pin != 0L) == (l.pin != 0L) }
+                            val posInBucket = bucketIndices.indexOf(idx)
+                            val targetPos = posInBucket + delta
+                            if (posInBucket < 0 || targetPos !in bucketIndices.indices) return
+                            val targetIdx = bucketIndices[targetPos]
                             val reordered = noteLists.toMutableList()
                             val item = reordered.removeAt(idx)
-                            reordered.add(target, item)
+                            reordered.add(targetIdx, item)
                             val now = System.currentTimeMillis()
-                            reordered.forEachIndexed { i, itemList ->
+                            // 仅重排同桶内 sort，避免污染另一分桶
+                            val bucket = reordered.filter { (it.pin != 0L) == (l.pin != 0L) }
+                            bucket.forEachIndexed { i, itemList ->
                                 db.yiqi.listsQueries.setListSort(i.toLong(), now, itemList._id)
                             }
                             DesktopApp.bump()
                         }
+                        val listBucketIndices = noteLists.indices.filter { (noteLists[it].pin != 0L) == (l.pin != 0L) }
+                        val canMoveListUp = idx > (listBucketIndices.firstOrNull() ?: idx)
+                        val canMoveListDown = idx < (listBucketIndices.lastOrNull() ?: idx)
 
                         Box(Modifier.fillMaxWidth()) {
                             var iconMenuOpen by remember(l._id) { mutableStateOf(false) }
@@ -2833,10 +2843,10 @@ private fun Sidebar(
                                                     DesktopApp.bump()
                                                 },
                                             )
-                                            if (idx > 0) {
+                                            if (canMoveListUp) {
                                                 DesktopMenuItem(label = "上移", icon = Icons.Filled.KeyboardArrowUp, onClick = { iconMenuOpen = false; moveList(-1) })
                                             }
-                                            if (idx < noteLists.lastIndex) {
+                                            if (canMoveListDown) {
                                                 DesktopMenuItem(label = "下移", icon = Icons.Filled.KeyboardArrowDown, onClick = { iconMenuOpen = false; moveList(1) })
                                             }
                                             DesktopMenuItem(label = "样式（颜色与图标）", icon = listIcon(l.icon), onClick = { iconMenuOpen = false; onStyleList(l) })
@@ -2857,10 +2867,10 @@ private fun Sidebar(
                                         DesktopApp.bump()
                                     },
                                 )
-                                if (idx > 0) {
+                                if (canMoveListUp) {
                                     DesktopMenuItem(label = "上移", icon = Icons.Filled.KeyboardArrowUp, onClick = { menuOpen = false; moveList(-1) })
                                 }
-                                if (idx < noteLists.lastIndex) {
+                                if (canMoveListDown) {
                                     DesktopMenuItem(label = "下移", icon = Icons.Filled.KeyboardArrowDown, onClick = { menuOpen = false; moveList(1) })
                                 }
                                 DesktopMenuItem(label = "样式（颜色与图标）", icon = listIcon(l.icon), onClick = { menuOpen = false; onStyleList(l) })

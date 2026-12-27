@@ -647,6 +647,31 @@ fun NotesPane(
                             }
                         }
                     }
+                    Spacer(Modifier.height(6.dp))
+                    // 窄屏同样保留筛选胶囊与升降序切换，避免缩窄窗口后无法取消筛选
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        val chipDark = Pal.isDark(MaterialTheme.colorScheme)
+                        listOf(0 to "全部", 1 to "已置顶", 2 to "含附件").forEach { (fIdx, fLabel) ->
+                            QuickDatePill(
+                                label = fLabel,
+                                selected = noteFilter == fIdx,
+                                dark = chipDark,
+                                onClick = { noteFilter = fIdx },
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        TextButton(
+                            onClick = {
+                                sortAsc = !sortAsc
+                                DesktopApp.setPref("note_sort_asc", sortAsc.toString())
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) { Text(if (sortAsc) "升序 ↑" else "降序 ↓", fontSize = 12.5.sp, maxLines = 1, softWrap = false) }
+                    }
                     Spacer(Modifier.height(12.dp))
 
                     if (filtered.isEmpty()) {

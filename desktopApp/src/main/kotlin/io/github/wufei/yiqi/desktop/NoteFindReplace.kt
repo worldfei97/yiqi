@@ -33,6 +33,12 @@ internal fun stepMatchIndex(currentIndex: Int, matchCount: Int, delta: Int): Int
     return if (mod < 0) mod + matchCount else mod
 }
 
+internal fun nextMatchIndexAfterReplace(remaining: List<NoteFindMatch>, replacedRange: IntRange): Int {
+    if (remaining.isEmpty()) return -1
+    val afterReplaced = remaining.indexOfFirst { it.start >= replacedRange.last + 1 }
+    return if (afterReplaced >= 0) afterReplaced else 0
+}
+
 internal fun replaceMatchAt(
     text: String,
     match: NoteFindMatch,

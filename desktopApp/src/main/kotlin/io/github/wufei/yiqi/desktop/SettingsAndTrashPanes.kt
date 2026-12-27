@@ -118,7 +118,7 @@ fun SettingsPane(
         OutlinedTextField(
             value = settingsQuery, onValueChange = { settingsQuery = it }, singleLine = true,
             placeholder = { Text("搜索设置", fontSize = 13.sp) },
-            modifier = modifier.focusRequester(searchFocus),
+            modifier = modifier.focusRequester(searchFocus).trackTextFocus(),
             trailingIcon = if (settingsQuery.isEmpty()) null else ({
                 TextButton(onClick = { settingsQuery = "" }) { Text("×") }
             }),
@@ -217,6 +217,14 @@ fun SettingsPane(
 
     fun performImport(bytes: ByteArray, password: String?) {
         if (backupBusy) return
+        if (DesktopApp.isSyncRunning()) {
+            message = "正在同步，请稍后再导入"
+            return
+        }
+        if (!DesktopApp.beginImport()) {
+            message = if (DesktopApp.isImportInProgress()) "正在导入备份，请稍候" else "正在同步，请稍后再导入"
+            return
+        }
         backupBusy = true
         message = "正在导入备份…"
         scope.launch(Dispatchers.Swing) {
@@ -252,6 +260,7 @@ fun SettingsPane(
                     }
                 }
             } finally {
+                DesktopApp.endImport()
                 backupBusy = false
             }
         }
@@ -1000,7 +1009,7 @@ fun SettingsPane(
                                 Text(if (exportPasswordVisible) "隐藏" else "显示", fontSize = 11.5.sp)
                             }
                         },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().trackTextFocus(),
                     )
                     if (exportPassword.isNotEmpty()) {
                         OutlinedTextField(
@@ -1014,7 +1023,7 @@ fun SettingsPane(
                             isError = exportPasswordError != null,
                             supportingText = exportPasswordError?.let { err -> { Text(err) } },
                             visualTransformation = if (exportPasswordVisible) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().trackTextFocus(),
                         )
                     }
                 }
@@ -1089,7 +1098,7 @@ fun SettingsPane(
                         label = { Text("备份密码") },
                         visualTransformation = PasswordVisualTransformation(),
                         isError = importPasswordError != null,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().trackTextFocus(),
                     )
                     importPasswordError?.let { err ->
                         Text(err, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
@@ -1655,10 +1664,21 @@ fun TrashPane(
                                         .filter { (it.note in noteIdsSnapshot) || (it.idea in ideaIdsSnapshot) || it.deleted != 0L }
                                         .map { it.path }
                                     db.yiqi.transaction {
+                                        val txDeletedProjectIds = db.yiqi.projectsQueries.selectAllProjects().executeAsList()
+                                            .filter { it.deleted != 0L }.map { it._id }
+                                        val txDeletedNoteIds = db.yiqi.notesQueries.selectAllNotes().executeAsList()
+                                            .filter { it.deleted != 0L }.map { it._id }
                                         db.yiqi.tasksQueries.deleteOrphanReminders()
                                         db.yiqi.tasksQueries.deleteOrphanSubs()
                                         db.yiqi.tasksQueries.deleteOrphanTags()
                                         db.yiqi.tasksQueries.purgeDeletedTasks()
+                                        // 与 TrashBatchModel.purgeTrashItemsBatch 一致：事务内查出已软删项目/记事并清理 project_notes 关联
+                                        txDeletedProjectIds.forEach { id ->
+                                            db.yiqi.project_notesQueries.deleteForProjectHard(id)
+                                        }
+                                        txDeletedNoteIds.forEach { id ->
+                                            db.yiqi.project_notesQueries.deleteForNoteHard(id)
+                                        }
                                         db.yiqi.project_notesQueries.purgeDeletedProjectNotes()
                                         db.yiqi.projectsQueries.purgeDeletedProjects()
                                         db.yiqi.notesQueries.deleteOrphanAttachments()

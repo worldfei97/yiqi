@@ -144,8 +144,17 @@ object HabitCheckIn {
         return "%02d:%02d".format(m / 60, m % 60)
     }
 
-    fun setDayCount(habit: Habits, ymd: Long, newCount: Int, nowMillis: Long) =
+    private fun dismissIfGoalReached(habit: Habits, ymd: Long, count: Int, nowMillis: Long) {
+        val todayYmd = HabitMath.todayYmd(nowMillis, desktopZone).toLong()
+        if (ymd == todayYmd && count.toLong() >= habit.target_count.coerceAtLeast(1L)) {
+            DesktopApp.dismissHabitAlertsIfMatches(habit._id)
+        }
+    }
+
+    fun setDayCount(habit: Habits, ymd: Long, newCount: Int, nowMillis: Long) {
         setDayCountIn(DesktopApp.db, habit, ymd, newCount, nowMillis)
+        dismissIfGoalReached(habit, ymd, newCount, nowMillis)
+    }
 
     internal fun setDayCountIn(db: Db, habit: Habits, ymd: Long, newCount: Int, nowMillis: Long) {
         val clamped = newCount.coerceAtLeast(0).toLong()
@@ -176,8 +185,11 @@ object HabitCheckIn {
         }
     }
 
-    fun incrementDay(habit: Habits, ymd: Long, delta: Int, nowMillis: Long): Int =
-        incrementDayIn(DesktopApp.db, habit, ymd, delta, nowMillis)
+    fun incrementDay(habit: Habits, ymd: Long, delta: Int, nowMillis: Long): Int {
+        val next = incrementDayIn(DesktopApp.db, habit, ymd, delta, nowMillis)
+        dismissIfGoalReached(habit, ymd, next, nowMillis)
+        return next
+    }
 
     internal fun incrementDayIn(db: Db, habit: Habits, ymd: Long, delta: Int, nowMillis: Long): Int {
         val current = db.yiqi.habit_logsQueries.selectLogForDay(habit._id, ymd).executeAsOneOrNull()
@@ -187,8 +199,11 @@ object HabitCheckIn {
         return next
     }
 
-    fun toggleSingleOrIncrement(habit: Habits, ymd: Long, nowMillis: Long): Int =
-        toggleSingleOrIncrementIn(DesktopApp.db, habit, ymd, nowMillis)
+    fun toggleSingleOrIncrement(habit: Habits, ymd: Long, nowMillis: Long): Int {
+        val next = toggleSingleOrIncrementIn(DesktopApp.db, habit, ymd, nowMillis)
+        dismissIfGoalReached(habit, ymd, next, nowMillis)
+        return next
+    }
 
     internal fun toggleSingleOrIncrementIn(db: Db, habit: Habits, ymd: Long, nowMillis: Long): Int {
         val current = db.yiqi.habit_logsQueries.selectLogForDay(habit._id, ymd).executeAsOneOrNull()
@@ -952,8 +967,8 @@ fun HabitEditorDialog(
                         Modifier.fillMaxSize().verticalScroll(formScroll).padding(end = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                    OutlinedTextField(title, { title = it }, label = { Text("习惯名称") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(description, { description = it }, label = { Text("备注或动机（可选）") }, minLines = 2, maxLines = 4, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(title, { title = it }, label = { Text("习惯名称") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().trackTextFocus())
+                    OutlinedTextField(description, { description = it }, label = { Text("备注或动机（可选）") }, minLines = 2, maxLines = 4, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().trackTextFocus())
 
                     Text("图标与颜色", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     ColorPickerSection(
@@ -1010,7 +1025,7 @@ fun HabitEditorDialog(
                         TextButton(onClick = { if (targetCount > 1) targetCount-- }, enabled = targetCount > 1) { Text("-") }
                         Text("$targetCount", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                         TextButton(onClick = { targetCount = (targetCount + 1).coerceAtMost(99) }) { Text("+") }
-                        OutlinedTextField(unit, { unit = it.take(8) }, label = { Text("单位") }, singleLine = true, shape = RoundedCornerShape(10.dp), modifier = Modifier.width(96.dp))
+                        OutlinedTextField(unit, { unit = it.take(8) }, label = { Text("单位") }, singleLine = true, shape = RoundedCornerShape(10.dp), modifier = Modifier.width(96.dp).trackTextFocus())
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1034,7 +1049,7 @@ fun HabitEditorDialog(
                                     singleLine = true,
                                     isError = remindEnabled && !remindValid,
                                     shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.width(170.dp),
+                                    modifier = Modifier.width(170.dp).trackTextFocus(),
                                 )
                                 listOf("07:30", "09:00", "12:00", "20:00", "22:00").forEach { preset ->
                                     FilterChip(selected = remindText == preset, onClick = { remindText = preset }, label = { Text(preset, fontSize = 12.sp) })

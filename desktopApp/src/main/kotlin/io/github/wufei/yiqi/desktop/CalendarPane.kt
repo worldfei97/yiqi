@@ -113,6 +113,7 @@ fun CalendarPane(
     version: Long,
     onEdit: (Long, Long?) -> Unit,
     onModalStateChange: (Boolean) -> Unit = {},
+    externalModalOpen: Boolean = false,
 ) {
     val db = DesktopApp.db
     val minuteTick = DesktopApp.minuteTick.value
@@ -138,7 +139,14 @@ fun CalendarPane(
     val rootFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { rootFocus.requestFocus() } }
     val calendarModalOpen = moveTaskIds != null
-    LaunchedEffect(calendarModalOpen) { onModalStateChange(calendarModalOpen) }
+    LaunchedEffect(calendarModalOpen, externalModalOpen) {
+        onModalStateChange(calendarModalOpen)
+        // 任务抽屉或外部弹窗关闭后恢复日历根焦点，避免 ←/→、T、1/2/3、Ctrl+N 快捷键失效
+        if (!calendarModalOpen && !externalModalOpen) {
+            delay(30)
+            runCatching { rootFocus.requestFocus() }
+        }
+    }
     DisposableEffect(Unit) { onDispose { onModalStateChange(false) } }
     // 月/周/日视图统一保留已完成任务（月视图右侧列表带删除线，与周/日时间轴一致）
     val allTasks = remember(tasks) { tasks.filter { it.due != null } }

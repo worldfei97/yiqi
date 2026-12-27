@@ -409,6 +409,7 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
     var confirmBatchPurge by remember { mutableStateOf(false) }
     var confirmEmpty by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     var purgeIdea by remember { mutableStateOf<Ideas?>(null) }
     var purgeTask by remember { mutableStateOf<Tasks?>(null) }
     var purgeHabit by remember { mutableStateOf<Habits?>(null) }
@@ -464,42 +465,53 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
         onBump()
     }
     fun batchPurge() {
-        val now = System.currentTimeMillis()
-        val ideaIds = selectedKeys.filter { it.startsWith("i:") }.mapNotNull { it.substringAfter(':').toLongOrNull() }.toSet()
-        val noteIds = selectedKeys.filter { it.startsWith("n:") }.mapNotNull { it.substringAfter(':').toLongOrNull() }.toSet()
-        val taskIds = selectedKeys.filter { it.startsWith("t:") }.mapNotNull { it.substringAfter(':').toLongOrNull() }.toSet()
-        val habitIds = selectedKeys.filter { it.startsWith("h:") }.mapNotNull { it.substringAfter(':').toLongOrNull() }.toSet()
-        val projectIds = selectedKeys.filter { it.startsWith("p:") }.mapNotNull { it.substringAfter(':').toLongOrNull() }.toSet()
-        val candidatePaths = app.db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
-            .filter { (it.idea != null && it.idea in ideaIds) || (it.note != null && it.note in noteIds) }
-            .map { it.path }
-        app.db.yiqi.transaction {
-            ideaIds.forEach { id ->
-                app.db.yiqi.attachmentsQueries.deleteForIdea(id)
-                app.db.yiqi.ideasQueries.deleteIdeaHard(id)
-            }
-            noteIds.forEach { id ->
-                app.db.yiqi.attachmentsQueries.deleteForNote(id)
-                app.db.yiqi.notesQueries.deleteNoteHard(id)
-            }
-            taskIds.forEach { id ->
-                app.db.yiqi.remindersQueries.deleteForTask(id)
-                app.db.yiqi.subsQueries.deleteForTask(id)
-                app.db.yiqi.tagsQueries.deleteForTask(id)
-                app.db.yiqi.tasksQueries.deleteTaskHard(id)
-            }
-            habitIds.forEach { id ->
-                app.db.yiqi.habit_logsQueries.deleteForHabit(id)
-                app.db.yiqi.habitsQueries.deleteHabitHard(id)
-            }
-            projectIds.forEach { pid ->
-                app.db.yiqi.tasksQueries.unassignProjectTasks(now, pid)
-                app.db.yiqi.projectsQueries.deleteProjectHard(pid)
+        if (clearing) return
+        clearing = true
+        val keysSnapshot = selectedKeys
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val now = System.currentTimeMillis()
+                    val ideaIds = keysSnapshot.filter { it.startsWith("i:") }.mapNotNull { it.substringAfter(':').toLongOrNull() }.toSet()
+                    val noteIds = keysSnapshot.filter { it.startsWith("n:") }.mapNotNull { it.substringAfter(':').toLongOrNull() }.toSet()
+                    val taskIds = keysSnapshot.filter { it.startsWith("t:") }.mapNotNull { it.substringAfter(':').toLongOrNull() }.toSet()
+                    val habitIds = keysSnapshot.filter { it.startsWith("h:") }.mapNotNull { it.substringAfter(':').toLongOrNull() }.toSet()
+                    val projectIds = keysSnapshot.filter { it.startsWith("p:") }.mapNotNull { it.substringAfter(':').toLongOrNull() }.toSet()
+                    val candidatePaths = app.db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
+                        .filter { (it.idea != null && it.idea in ideaIds) || (it.note != null && it.note in noteIds) }
+                        .map { it.path }
+                    app.db.yiqi.transaction {
+                        ideaIds.forEach { id ->
+                            app.db.yiqi.attachmentsQueries.deleteForIdea(id)
+                            app.db.yiqi.ideasQueries.deleteIdeaHard(id)
+                        }
+                        noteIds.forEach { id ->
+                            app.db.yiqi.attachmentsQueries.deleteForNote(id)
+                            app.db.yiqi.project_notesQueries.deleteForNoteHard(id)
+                            app.db.yiqi.notesQueries.deleteNoteHard(id)
+                        }
+                        taskIds.forEach { id ->
+                            app.db.yiqi.remindersQueries.deleteForTask(id)
+                            app.db.yiqi.subsQueries.deleteForTask(id)
+                            app.db.yiqi.tagsQueries.deleteForTask(id)
+                            app.db.yiqi.tasksQueries.deleteTaskHard(id)
+                        }
+                        habitIds.forEach { id ->
+                            app.db.yiqi.habit_logsQueries.deleteForHabit(id)
+                            app.db.yiqi.habitsQueries.deleteHabitHard(id)
+                        }
+                        projectIds.forEach { pid ->
+                            ProjectActions.purgeProjectHardInTx(app.db, pid, now)
+                        }
+                    }
+                    NoteUtils.deleteUnusedMediaFiles(app.db, app.mediaDir, candidatePaths)
+                }
+                selectedKeys = emptySet()
+                onBump()
+            } finally {
+                clearing = false
             }
         }
-        NoteUtils.deleteUnusedMediaFiles(app.db, app.mediaDir, candidatePaths)
-        selectedKeys = emptySet()
-        onBump()
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -773,38 +785,51 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
                         if (trashBusy || dissolve?.hasBusy() == true) return@TextButton
                         confirmEmpty = false
                         clearing = true
-                        try {
-                            val deletedNoteIds = app.db.yiqi.notesQueries.selectAllNotes().executeAsList()
-                                .filter { it.deleted != 0L }.map { it._id }.toSet()
-                            val deletedIdeaIds = app.db.yiqi.ideasQueries.selectAllIdeas().executeAsList()
-                                .filter { it.deleted != 0L }.map { it._id }.toSet()
-                            val allAttachments = app.db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
-                            val deletedAttachmentIds = allAttachments.filter { it.deleted != 0L }.map { it._id }
-                            val candidatePaths = allAttachments
-                                .filter { (it.note != null && it.note in deletedNoteIds) || (it.idea != null && it.idea in deletedIdeaIds) || it.deleted != 0L }
-                                .map { it.path }
-                            val now = System.currentTimeMillis()
-                            app.db.yiqi.transaction {
-                                app.db.yiqi.tasksQueries.deleteOrphanReminders()
-                                app.db.yiqi.tasksQueries.deleteOrphanSubs()
-                                app.db.yiqi.tasksQueries.deleteOrphanTags()
-                                app.db.yiqi.tasksQueries.purgeDeletedTasks()
-                                app.db.yiqi.notesQueries.deleteOrphanAttachments()
-                                app.db.yiqi.notesQueries.purgeDeletedNotes()
-                                app.db.yiqi.ideasQueries.deleteOrphanIdeaAttachments()
-                                app.db.yiqi.ideasQueries.purgeDeletedIdeas()
-                                app.db.yiqi.habit_logsQueries.deleteOrphanHabitLogs()
-                                app.db.yiqi.habitsQueries.purgeDeletedHabits()
-                                projects.forEach { app.db.yiqi.tasksQueries.unassignProjectTasks(now, it._id) }
-                                app.db.yiqi.projectsQueries.purgeDeletedProjects()
-                                deletedAttachmentIds.forEach { attId ->
-                                    app.db.yiqi.attachmentsQueries.deleteAttachment(attId)
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    val deletedNoteIds = app.db.yiqi.notesQueries.selectAllNotes().executeAsList()
+                                        .filter { it.deleted != 0L }.map { it._id }.toSet()
+                                    val deletedIdeaIds = app.db.yiqi.ideasQueries.selectAllIdeas().executeAsList()
+                                        .filter { it.deleted != 0L }.map { it._id }.toSet()
+                                    val allAttachments = app.db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
+                                    val deletedAttachmentIds = allAttachments.filter { it.deleted != 0L }.map { it._id }
+                                    val candidatePaths = allAttachments
+                                        .filter { (it.note != null && it.note in deletedNoteIds) || (it.idea != null && it.idea in deletedIdeaIds) || it.deleted != 0L }
+                                        .map { it.path }
+                                    val now = System.currentTimeMillis()
+                                    val deletedProjectIds = app.db.yiqi.projectsQueries.selectAllProjects().executeAsList()
+                                        .filter { it.deleted != 0L }.map { it._id }
+                                    app.db.yiqi.transaction {
+                                        app.db.yiqi.tasksQueries.deleteOrphanReminders()
+                                        app.db.yiqi.tasksQueries.deleteOrphanSubs()
+                                        app.db.yiqi.tasksQueries.deleteOrphanTags()
+                                        app.db.yiqi.tasksQueries.purgeDeletedTasks()
+                                        app.db.yiqi.notesQueries.deleteOrphanAttachments()
+                                        app.db.yiqi.notesQueries.purgeDeletedNotes()
+                                        app.db.yiqi.ideasQueries.deleteOrphanIdeaAttachments()
+                                        app.db.yiqi.ideasQueries.purgeDeletedIdeas()
+                                        app.db.yiqi.habit_logsQueries.deleteOrphanHabitLogs()
+                                        app.db.yiqi.habitsQueries.purgeDeletedHabits()
+                                        deletedProjectIds.forEach { pid ->
+                                            ProjectActions.purgeProjectHardInTx(app.db, pid, now)
+                                        }
+                                        deletedNoteIds.forEach { nid ->
+                                            app.db.yiqi.project_notesQueries.deleteForNoteHard(nid)
+                                        }
+                                        app.db.yiqi.project_notesQueries.purgeDeletedProjectNotes()
+                                        app.db.yiqi.projectsQueries.purgeDeletedProjects()
+                                        deletedAttachmentIds.forEach { attId ->
+                                            app.db.yiqi.attachmentsQueries.deleteAttachment(attId)
+                                        }
+                                    }
+                                    NoteUtils.deleteUnusedMediaFiles(app.db, app.mediaDir, candidatePaths)
                                 }
+                                selectedKeys = emptySet()
+                                onBump()
+                            } finally {
+                                clearing = false
                             }
-                            NoteUtils.deleteUnusedMediaFiles(app.db, app.mediaDir, candidatePaths)
-                            onBump()
-                        } finally {
-                            clearing = false
                         }
                     },
                 ) {
@@ -825,16 +850,27 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
             text = { Text("彻底删除想法「$preview」？关联附件一并清理，不可恢复。") },
             confirmButton = {
                 TextButton(onClick = {
+                    if (clearing) return@TextButton
                     purgeIdea = null
-                    val commit = {
-                        val candidatePaths = app.db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
-                            .filter { it.idea == idea._id }.map { it.path }
-                        app.db.yiqi.transaction {
-                            app.db.yiqi.attachmentsQueries.deleteForIdea(idea._id)
-                            app.db.yiqi.ideasQueries.deleteIdeaHard(idea._id)
+                    val commit: () -> Unit = {
+                        clearing = true
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    val candidatePaths = app.db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
+                                        .filter { it.idea == idea._id }.map { it.path }
+                                    app.db.yiqi.transaction {
+                                        app.db.yiqi.attachmentsQueries.deleteForIdea(idea._id)
+                                        app.db.yiqi.ideasQueries.deleteIdeaHard(idea._id)
+                                    }
+                                    NoteUtils.deleteUnusedMediaFiles(app.db, app.mediaDir, candidatePaths)
+                                }
+                                selectedKeys = selectedKeys - "i:${idea._id}"
+                                onBump()
+                            } finally {
+                                clearing = false
+                            }
                         }
-                        NoteUtils.deleteUnusedMediaFiles(app.db, app.mediaDir, candidatePaths)
-                        onBump()
                     }
                     if (dissolve != null) dissolve.trigger("trash-i-${idea._id}", DissolvePreset.DUST, commit) else commit()
                 }) { Text("永久删除", color = MaterialTheme.colorScheme.error) }
@@ -849,13 +885,26 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
             text = { Text("彻底删除「${t.title}」？不可恢复。") },
             confirmButton = {
                 TextButton(onClick = {
+                    if (clearing) return@TextButton
                     purgeTask = null
-                    val commit = {
-                        app.db.yiqi.remindersQueries.deleteForTask(t._id)
-                        app.db.yiqi.subsQueries.deleteForTask(t._id)
-                        app.db.yiqi.tagsQueries.deleteForTask(t._id)
-                        app.db.yiqi.tasksQueries.deleteTaskHard(t._id)
-                        onBump()
+                    val commit: () -> Unit = {
+                        clearing = true
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    app.db.yiqi.transaction {
+                                        app.db.yiqi.remindersQueries.deleteForTask(t._id)
+                                        app.db.yiqi.subsQueries.deleteForTask(t._id)
+                                        app.db.yiqi.tagsQueries.deleteForTask(t._id)
+                                        app.db.yiqi.tasksQueries.deleteTaskHard(t._id)
+                                    }
+                                }
+                                selectedKeys = selectedKeys - "t:${t._id}"
+                                onBump()
+                            } finally {
+                                clearing = false
+                            }
+                        }
                     }
                     if (dissolve != null) dissolve.trigger("trash-t-${t._id}", DissolvePreset.SHATTER, commit) else commit()
                 }) { Text("永久删除", color = MaterialTheme.colorScheme.error) }
@@ -891,16 +940,28 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
             text = { Text("彻底删除「${n.title.ifBlank { "(无标题)" }}」？附件媒体一并删除，不可恢复。") },
             confirmButton = {
                 TextButton(onClick = {
+                    if (clearing) return@TextButton
                     purgeNote = null
-                    val commit = {
-                        val candidatePaths = app.db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
-                            .filter { it.note == n._id }.map { it.path }
-                        app.db.yiqi.transaction {
-                            app.db.yiqi.attachmentsQueries.deleteForNote(n._id)
-                            app.db.yiqi.notesQueries.deleteNoteHard(n._id)
+                    val commit: () -> Unit = {
+                        clearing = true
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    val candidatePaths = app.db.yiqi.attachmentsQueries.selectAllAttachments().executeAsList()
+                                        .filter { it.note == n._id }.map { it.path }
+                                    app.db.yiqi.transaction {
+                                        app.db.yiqi.attachmentsQueries.deleteForNote(n._id)
+                                        app.db.yiqi.project_notesQueries.deleteForNoteHard(n._id)
+                                        app.db.yiqi.notesQueries.deleteNoteHard(n._id)
+                                    }
+                                    NoteUtils.deleteUnusedMediaFiles(app.db, app.mediaDir, candidatePaths)
+                                }
+                                selectedKeys = selectedKeys - "n:${n._id}"
+                                onBump()
+                            } finally {
+                                clearing = false
+                            }
                         }
-                        NoteUtils.deleteUnusedMediaFiles(app.db, app.mediaDir, candidatePaths)
-                        onBump()
                     }
                     if (dissolve != null) dissolve.trigger("trash-n-${n._id}", DissolvePreset.SHATTER, commit) else commit()
                 }) { Text("永久删除", color = MaterialTheme.colorScheme.error) }
@@ -915,20 +976,24 @@ fun TrashScreen(dataVersion: Int, onBump: () -> Unit, onClose: () -> Unit) {
             text = { Text("彻底删除项目「${p.title}」及名下已删除的主任务（含提醒与子任务）？不可恢复。") },
             confirmButton = {
                 TextButton(onClick = {
+                    if (clearing) return@TextButton
                     purgeProject = null
-                    val commit = {
-                        val doomed = app.db.yiqi.tasksQueries.selectAllTasks().executeAsList()
-                            .filter { it.project_id == p._id && it.deleted != 0L }
-                        app.db.yiqi.transaction {
-                            doomed.forEach { t ->
-                                app.db.yiqi.remindersQueries.deleteForTask(t._id)
-                                app.db.yiqi.subsQueries.deleteForTask(t._id)
-                                app.db.yiqi.tagsQueries.deleteForTask(t._id)
-                                app.db.yiqi.tasksQueries.deleteTaskHard(t._id)
+                    val commit: () -> Unit = {
+                        clearing = true
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    val now = System.currentTimeMillis()
+                                    app.db.yiqi.transaction {
+                                        ProjectActions.purgeProjectHardInTx(app.db, p._id, now)
+                                    }
+                                }
+                                selectedKeys = selectedKeys - "p:${p._id}"
+                                onBump()
+                            } finally {
+                                clearing = false
                             }
-                            app.db.yiqi.projectsQueries.deleteProjectHard(p._id)
                         }
-                        onBump()
                     }
                     if (dissolve != null) dissolve.trigger("trash-p-${p._id}", DissolvePreset.SHATTER, commit) else commit()
                 }) { Text("永久删除", color = MaterialTheme.colorScheme.error) }

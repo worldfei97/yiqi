@@ -1037,7 +1037,7 @@ fun ProjectsPane(
                                                     quickSuppressed = true
                                                     true
                                                 } else false
-                                            },
+                                            }.trackTextFocus(),
                                         decorationBox = { inner ->
                                             Box(contentAlignment = Alignment.CenterStart) {
                                                 if (quickText.text.isEmpty()) {
@@ -2045,7 +2045,7 @@ private fun ProjectMainTaskCard(
                                         }
                                         true
                                     } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) false else false
-                                },
+                                }.trackTextFocus(),
                                 decorationBox = { inner ->
                                     Box(contentAlignment = Alignment.CenterStart) {
                                         if (subInput.text.isEmpty()) Text("添加一级子任务，回车连续添加", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, maxLines = 1)
@@ -2224,7 +2224,7 @@ private fun SubRow(
                     } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
                         onCancelEdit(); true
                     } else false
-                },
+                }.trackTextFocus(),
             )
             TextButton(onClick = onCommitEdit) { Text("保存", fontSize = 12.sp) }
         } else {

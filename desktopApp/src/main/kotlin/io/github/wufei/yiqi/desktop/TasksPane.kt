@@ -578,7 +578,7 @@ fun TasksPane(
         selectionAnchorId = selectionAnchorId?.takeIf { it in visibleSet }
         focusedRowTaskId = focusedRowTaskId?.takeIf { it in visibleSet }
     }
-    LaunchedEffect(listKey) {
+    LaunchedEffect(listKey, isPlanBoard) {
         selectingMode = false
         selectedIds = emptySet()
         selectionAnchorId = null
@@ -586,6 +586,9 @@ fun TasksPane(
         filterPopoverOpen = false
         viewMenuOpen = false
         showAllActiveFilterTags = false
+        // 切换列表/三象限视图时重置快捷输入焦点状态，防止残留标记锁死快捷键
+        quickFocused = false
+        boardQuickFocusedKeys = emptySet()
         if (listKey != "today" && listKey != "week" && listKey != "plan") {
             filterProjectId = null
             filterOnlyNoProject = false
@@ -1689,7 +1692,7 @@ fun TasksPane(
                                                     true
                                                 } else false
                                             } else false
-                                        },
+                                        }.trackTextFocus(),
                                     decorationBox = { inner ->
                                         Box(contentAlignment = Alignment.CenterStart) {
                                             if (quickText.text.isEmpty()) {

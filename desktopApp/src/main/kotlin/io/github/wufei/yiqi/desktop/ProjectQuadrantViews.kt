@@ -414,7 +414,7 @@ private fun ProjectQuadrantCard(
                             } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
                                 false
                             } else false
-                        },
+                        }.trackTextFocus(),
                         decorationBox = { inner ->
                             Box(contentAlignment = Alignment.CenterStart) {
                                 if (subInput.text.isEmpty()) Text("+ 回车新增一级子任务", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
@@ -750,7 +750,7 @@ internal fun InlineChildSubInput(
                 } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
                     onCancel(); true
                 } else false
-            },
+            }.trackTextFocus(),
             decorationBox = { inner ->
                 Box(contentAlignment = Alignment.CenterStart) {
                     if (text.text.isEmpty()) Text("输入下级子任务名称，回车确认（Esc 取消）", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)

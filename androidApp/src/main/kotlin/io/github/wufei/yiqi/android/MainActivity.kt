@@ -127,13 +127,28 @@ private data class HabitEditorRequest(
     val prefillDescription: String = "",
 )
 
+private val HabitEditorRequestSaver = androidx.compose.runtime.saveable.Saver<HabitEditorRequest?, List<Any>>(
+    save = { req ->
+        if (req == null) emptyList()
+        else listOf(req.habitId ?: -1L, req.sourceIdeaId ?: -1L, req.prefillTitle, req.prefillDescription)
+    },
+    restore = { values ->
+        if (values.isEmpty()) null
+        else HabitEditorRequest(
+            habitId = (values[0] as? Long)?.takeIf { it >= 0L },
+            sourceIdeaId = (values[1] as? Long)?.takeIf { it >= 0L },
+            prefillTitle = values[2] as? String ?: "",
+            prefillDescription = values[3] as? String ?: "",
+        )
+    },
+)
+
 /** 四个标签页共用抽屉。清单区可滚动，新建清单和设置固定在底部。 */
 class MainActivity : ComponentActivity() {
     private var quickAddSignal by mutableIntStateOf(0)
     private var newTaskSignal by mutableIntStateOf(0)
     private var openTasksSignal by mutableIntStateOf(0)
     private var openHabitsSignal by mutableIntStateOf(0)
-    private var sharedImportedSignal by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -148,7 +163,7 @@ class MainActivity : ComponentActivity() {
         }
         super.onCreate(savedInstanceState)
         consumeIntent(intent, isCreate = true)
-        setContent { Root(quickAddSignal, newTaskSignal, openTasksSignal, openHabitsSignal, sharedImportedSignal) }
+        setContent { Root(quickAddSignal, newTaskSignal, openTasksSignal, openHabitsSignal, 0) }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -162,14 +177,16 @@ class MainActivity : ComponentActivity() {
         if (shared != null) {
             ShareIntake.clearIntent(intent)
             val app = applicationContext.app
-            lifecycleScope.launch {
-                val created = withContext(Dispatchers.IO) {
-                    runCatching { ShareIntake.commitSharedIdea(applicationContext, app, shared) }.getOrNull()
-                }
+            // 应用级 IO 作用域：Activity 旋转重建不会取消图片拷贝与写库
+            app.appScope.launch {
+                val created = runCatching {
+                    ShareIntake.commitSharedIdea(applicationContext, app, shared)
+                }.getOrNull()
                 if (created != null) {
-                    AndroidDataCache.invalidate(app.db)
-                    sharedImportedSignal++
-                    Toast.makeText(this@MainActivity, "已存入想法", Toast.LENGTH_SHORT).show()
+                    app.notifySharedImported()
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        Toast.makeText(applicationContext, "已存入想法", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         }
@@ -183,9 +200,11 @@ class MainActivity : ComponentActivity() {
         }
         if (intent.getBooleanExtra(EXTRA_OPEN_TASKS, false)) {
             if (isCreate) openTasksSignal = 1 else openTasksSignal++
+            intent.removeExtra(EXTRA_OPEN_TASKS)
         }
         if (intent.getBooleanExtra(EXTRA_OPEN_HABITS, false)) {
             if (isCreate) openHabitsSignal = 1 else openHabitsSignal++
+            intent.removeExtra(EXTRA_OPEN_HABITS)
         }
     }
 
@@ -217,8 +236,15 @@ fun Root(
             dataVersion++
         }
     }
-    LaunchedEffect(sharedImportedSignal) {
-        if (sharedImportedSignal > 0) {
+    LaunchedEffect(app.dataChangedVersion.intValue) {
+        if (app.dataChangedVersion.intValue > 0) {
+            AndroidDataCache.invalidate(app.db)
+            dataVersion++
+        }
+    }
+    val effectiveSharedImportedSignal = maxOf(sharedImportedSignal, app.sharedImportedVersion.intValue)
+    LaunchedEffect(effectiveSharedImportedSignal) {
+        if (effectiveSharedImportedSignal > 0) {
             AndroidDataCache.invalidate(app.db)
             dataVersion++
         }
@@ -248,7 +274,7 @@ fun Root(
         }
     }
     MaterialTheme(colorScheme = Pal.colorScheme(dark)) {
-        MainScaffold(dark, dataVersion, quickAddSignal, newTaskSignal, openTasksSignal, openHabitsSignal, sharedImportedSignal, bump)
+        MainScaffold(dark, dataVersion, quickAddSignal, newTaskSignal, openTasksSignal, openHabitsSignal, effectiveSharedImportedSignal, bump)
     }
     // 回到前台即触发节流增量同步（30 秒冷却 + 并发互斥，避免与冷启动轮询重复）
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -340,8 +366,10 @@ fun MainScaffold(
             focusSignal = quickAddSignal
         }
     }
+    var consumedShared by rememberSaveable { mutableIntStateOf(0) }
     LaunchedEffect(sharedImportedSignal) {
-        if (sharedImportedSignal > 0) {
+        if (sharedImportedSignal > consumedShared) {
+            consumedShared = sharedImportedSignal
             tab = 0
             showSettings = false
             showTrash = false
@@ -367,16 +395,17 @@ fun MainScaffold(
     var noteId by rememberSaveable { mutableStateOf<Long?>(null) } // -1 = 新建
     var notePrefillListId by rememberSaveable { mutableStateOf<Long?>(null) }
     var openIdeaId by remember { mutableStateOf<Long?>(null) }
-    var habitEditor by remember { mutableStateOf<HabitEditorRequest?>(null) }
+    var habitEditor by rememberSaveable(stateSaver = HabitEditorRequestSaver) { mutableStateOf<HabitEditorRequest?>(null) }
     var habitDetailId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var showGlobalSearch by remember { mutableStateOf(false) }
-    var showNewList by remember { mutableStateOf(false) }
+    var showGlobalSearch by rememberSaveable { mutableStateOf(false) }
+    var showNewList by rememberSaveable { mutableStateOf(false) }
     var tasksCollapsed by remember { mutableStateOf(app.prefs.getBoolean("drawer_sec_tasks_collapsed", false)) }
     var habitsCollapsed by remember { mutableStateOf(app.prefs.getBoolean("drawer_sec_habits_collapsed", false)) }
     var notesCollapsed by remember { mutableStateOf(app.prefs.getBoolean("drawer_sec_notes_collapsed", false)) }
     // 抽屉快捷项目：长按菜单与项目编辑器 / 删除弹窗宿主（-1 = 新建）
     var drawerMenuProject by remember { mutableStateOf<io.github.wufei.yiqi.db.Projects?>(null) }
-    var drawerProjectEditorId by remember { mutableStateOf<Long?>(null) }
+    var drawerProjectEditorId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var drawerArchiveProject by remember { mutableStateOf<io.github.wufei.yiqi.db.Projects?>(null) }
     var drawerDeleteProject by remember { mutableStateOf<io.github.wufei.yiqi.db.Projects?>(null) }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val screenStateHolder = rememberSaveableStateHolder()
@@ -851,8 +880,10 @@ fun MainScaffold(
                         else -> {
                             val effectiveNoteListId = noteListId?.takeIf { it != unfiledId }
                             val selectedList = noteSorted.firstOrNull { it._id == effectiveNoteListId }
+                            // 选中清单已被删除：回退「全部记事」，避免标题显示全部却渲染空列表
+                            val resolvedNoteListId = if (effectiveNoteListId != null && selectedList == null) null else effectiveNoteListId
                             NotesScreen(
-                                listId = effectiveNoteListId,
+                                listId = resolvedNoteListId,
                                 listName = selectedList?.name ?: "全部记事",
                                 dataVersion = dataVersion,
                                 drawerState = drawerState,
@@ -860,7 +891,7 @@ fun MainScaffold(
                                 onOpenGlobalSearch = { showGlobalSearch = true },
                                 onOpenProject = { pid -> open("project:$pid") },
                                 onEdit = { id ->
-                                    notePrefillListId = noteListId
+                                    notePrefillListId = resolvedNoteListId
                                     noteId = id
                                 },
                             )
@@ -965,6 +996,12 @@ fun MainScaffold(
     }
     // 抽屉快捷项目：长按菜单（编辑/置顶/完成/归档/删除）与编辑器 / 删除双选项弹窗宿主
     drawerMenuProject?.let { p ->
+        val moveGroup = remember(snapshot, p._id, p.pin, p.status) {
+            ProjectMath.sortProjects(
+                snapshot.activeProjects.filter { it.status == p.status && (it.pin != 0L) == (p.pin != 0L) },
+            )
+        }
+        val moveIndex = moveGroup.indexOfFirst { it._id == p._id }
         ProjectMenuDialog(
             project = p,
             onDismiss = { drawerMenuProject = null },
@@ -984,19 +1021,37 @@ fun MainScaffold(
                 bump()
             },
             onArchive = {
-                ProjectActions.setProjectStatus(app.db, p._id, ProjectMath.ProjectStatus.ARCHIVED, System.currentTimeMillis())
                 drawerMenuProject = null
-                bump()
+                drawerArchiveProject = p
             },
             onReopen = {
                 ProjectActions.setProjectStatus(app.db, p._id, ProjectMath.ProjectStatus.ACTIVE, System.currentTimeMillis())
                 drawerMenuProject = null
                 bump()
             },
+            onMoveUp = {
+                ProjectActions.moveProject(app.db, p._id, up = true, nowMillis = System.currentTimeMillis())
+                drawerMenuProject = null
+                bump()
+            },
+            onMoveDown = {
+                ProjectActions.moveProject(app.db, p._id, up = false, nowMillis = System.currentTimeMillis())
+                drawerMenuProject = null
+                bump()
+            },
+            canMoveUp = moveIndex > 0,
+            canMoveDown = moveIndex in 0 until moveGroup.lastIndex,
             onDelete = {
                 drawerMenuProject = null
                 drawerDeleteProject = p
             },
+        )
+    }
+    drawerArchiveProject?.let { p ->
+        ArchiveProjectDialog(
+            project = p,
+            onBump = bump,
+            onDismiss = { drawerArchiveProject = null },
         )
     }
     drawerDeleteProject?.let { p ->

@@ -149,9 +149,13 @@ fun HabitEditorSheet(
     val canSave = title.isNotBlank() &&
         (freqType != HabitMath.FreqType.WEEKLY_DAYS || (weeklyDaysMask and 0x7F) != 0)
 
-    // 未保存退出拦截：新建只要有输入，编辑则与库中原值逐项比较
+    // 未保存退出拦截：新建有任意字段改动即算草稿（含图标/颜色/频率/提醒），编辑则与库中原值逐项比较
     val hasDraft = if (existing == null) {
-        title.isNotBlank() || description.isNotBlank()
+        title.isNotBlank() || description.isNotBlank() ||
+            icon != 0L || color.toArgb().toLong() != Pal.listColors.first().toArgb().toLong() ||
+            periodTag != HabitMath.PeriodTag.ANY || freqType != HabitMath.FreqType.DAILY ||
+            effectiveFreqValue != 1L || targetCount != 1 || unit.trim() != "次" ||
+            remindMinutes != null || archived
     } else {
         title.trim() != existing.title || description.trim() != existing.description ||
             color.toArgb().toLong() != existing.color || icon != existing.icon ||

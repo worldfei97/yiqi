@@ -58,6 +58,8 @@ object TaskEditMerge {
         nowMillis: Long,
     ): TaskEditMergeResult? {
         val current = db.yiqi.tasksQueries.selectTaskById(taskId).executeAsOneOrNull() ?: return null
+        // 已移入回收站（墓碑）的待办绝不静默覆盖；需调用方显式恢复后再保存
+        if (current.deleted != 0L) return null
 
         val title = if (patch.titleTouched) patch.title.trim() else current.title
         if (title.isEmpty()) return null

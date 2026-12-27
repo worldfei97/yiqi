@@ -2,6 +2,7 @@ package io.github.wufei.yiqi.android
 
 import io.github.wufei.yiqi.core.ProjectActions
 import io.github.wufei.yiqi.core.Reminds
+import io.github.wufei.yiqi.core.TodayFocusMath
 import io.github.wufei.yiqi.db.Db
 import io.github.wufei.yiqi.db.Tasks
 import kotlinx.datetime.number
@@ -10,31 +11,39 @@ import kotlinx.datetime.number
 internal object AndroidTodayFocus {
     private const val PREF_DATE = "today_focus_date"
     private const val PREF_IDS = "today_focus_ids"
-    const val MAX_COUNT = 3
+    const val MAX_COUNT = TodayFocusMath.MAX_COUNT
 
     private fun todayKey(): String {
         val d = Ui.local(System.currentTimeMillis()).date
         return "${d.year}-${d.month.number}-${d.day}"
     }
 
-    fun load(app: App): List<Long> {
+    /**
+     * 读取今日重点；传入 [validTodayUndoneIds] 时自动裁剪已完成/已删除/已改期/非今日的失效 ID
+     * 并回写 prefs，避免过期 ID 泄漏占用 3 个名额。
+     */
+    fun load(app: App, validTodayUndoneIds: Set<Long>? = null): List<Long> {
         val storedDate = app.prefs.getString(PREF_DATE, null)
         if (storedDate != todayKey()) return emptyList()
         val raw = app.prefs.getString(PREF_IDS, null) ?: return emptyList()
-        return raw.split(',')
+        val parsed = raw.split(',')
             .mapNotNull { it.trim().toLongOrNull()?.takeIf { id -> id > 0L } }
             .distinct()
             .take(MAX_COUNT)
+        val pruned = TodayFocusMath.prune(parsed, validTodayUndoneIds, MAX_COUNT)
+        if (validTodayUndoneIds != null && pruned != parsed) {
+            app.prefs.edit()
+                .putString(PREF_DATE, todayKey())
+                .putString(PREF_IDS, pruned.joinToString(","))
+                .apply()
+        }
+        return pruned
     }
 
-    /** 切换重点标记，返回 (是否成功加入, 更新后列表)。若已满 3 项且为新增则返回 false。 */
-    fun toggle(app: App, taskId: Long): Pair<Boolean, List<Long>> {
-        val current = load(app)
-        val (added, next) = when {
-            taskId in current -> true to (current - taskId)
-            current.size >= MAX_COUNT -> return false to current
-            else -> true to (current + taskId)
-        }
+    /** 切换重点标记，返回 (是否成功加入, 更新后列表)。若裁剪后仍满 3 项且为新增则返回 false。 */
+    fun toggle(app: App, taskId: Long, validTodayUndoneIds: Set<Long>? = null): Pair<Boolean, List<Long>> {
+        val current = load(app, validTodayUndoneIds)
+        val (added, next) = TodayFocusMath.toggle(current, taskId, validTodayUndoneIds, MAX_COUNT)
         app.prefs.edit()
             .putString(PREF_DATE, todayKey())
             .putString(PREF_IDS, next.joinToString(","))

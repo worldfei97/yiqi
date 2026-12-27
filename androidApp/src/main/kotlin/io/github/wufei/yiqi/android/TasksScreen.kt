@@ -168,7 +168,14 @@ fun TasksScreen(
     var focusedQuadrant by remember { mutableStateOf<TaskGrouper.PlanQuadrant?>(null) }
     var filterSpec by remember { mutableStateOf(TaskGrouper.TaskFilterSpec()) }
     var showFilterSheet by remember { mutableStateOf(false) }
-    var todayFocusIds by remember(dataVersion) { mutableStateOf(AndroidTodayFocus.load(app)) }
+    // 当前今日视图内仍有效且未完成的任务 ID 集合：用于裁剪今日重点中的失效 ID，避免名额泄漏
+    val validTodayUndoneIds = remember(all, dataVersion) {
+        TaskGrouper.group(all, "today", Ui.zone, System.currentTimeMillis())
+            .flatMap { it.second }
+            .filter { it.done == 0L }
+            .mapTo(HashSet()) { it._id }
+    }
+    var todayFocusIds by remember(dataVersion) { mutableStateOf(AndroidTodayFocus.load(app, validTodayUndoneIds)) }
     // 日历选中日期提升到页面层：FAB 新建时按它预填开始日期
     var calendarSelected by remember { mutableStateOf(Ui.local(System.currentTimeMillis()).date) }
     // 左滑删除的确认对象；与想法页同构：滑到底弹确认框，软删进回收站
@@ -270,6 +277,12 @@ fun TasksScreen(
         filterSpec.onlyWithSubtasks,
     ).count { it }
 
+    // 已生效筛选统一在列表态与「计划·三象限」共用
+    val filteredAll = remember(all, filterSpec, snapshot) {
+        if (filterSpec.isDefault) all
+        else TaskGrouper.filterTasks(all, filterSpec, snapshot.reminderTaskIds, snapshot.subtaskTaskIds)
+    }
+
     Scaffold(
         // 外层 Scaffold 已消费系统栏 inset，这里关掉避免双重状态栏留白
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -325,6 +338,36 @@ fun TasksScreen(
                 },
             )
 
+            // 已生效筛选可关闭胶囊条（列表态与计划·三象限共用）
+            if (!calendarMode && !filterSpec.isDefault && listKey in setOf("today", "week", "plan")) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                ) {
+                    if (filterSpec.onlyNoProject) {
+                        RemovableFilterChip("无项目") { filterSpec = filterSpec.copy(onlyNoProject = false) }
+                    } else filterSpec.projectId?.let { pid ->
+                        val pname = projectsById[pid]?.title ?: "项目"
+                        RemovableFilterChip("项目·$pname") { filterSpec = filterSpec.copy(projectId = null) }
+                    }
+                    filterSpec.priority?.let { p ->
+                        val pl = when (p) { 3L -> "高"; 2L -> "中"; else -> "低/无" }
+                        RemovableFilterChip("优先级·$pl") { filterSpec = filterSpec.copy(priority = null) }
+                    }
+                    if (filterSpec.onlyWithReminders) {
+                        RemovableFilterChip("有提醒") { filterSpec = filterSpec.copy(onlyWithReminders = false) }
+                    }
+                    if (filterSpec.onlyWithSubtasks) {
+                        RemovableFilterChip("有子任务") { filterSpec = filterSpec.copy(onlyWithSubtasks = false) }
+                    }
+                    TextButton(
+                        onClick = { filterSpec = TaskGrouper.TaskFilterSpec() },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    ) { Text("清空", fontSize = 12.sp) }
+                }
+            }
+
             if (calendarMode) {
                 // 日历是待办的时间维度视图：看、点选与日时间轴拖拽改时
                 CalendarScreen(
@@ -335,9 +378,23 @@ fun TasksScreen(
                     onEdit = { id, prefill -> onEdit(id, prefill, null, null) },
                 )
             } else if (listKey == "plan" && planQuadrantMode) {
-                val buckets = remember(all, dataVersion) {
-                    TaskGrouper.planQuadrants(all, Ui.zone, System.currentTimeMillis())
+                val buckets = remember(filteredAll, dataVersion) {
+                    TaskGrouper.planQuadrants(filteredAll, Ui.zone, System.currentTimeMillis())
                 }
+                if (buckets.all { it.tasks.isEmpty() } && !filterSpec.isDefault) {
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 32.dp)) {
+                            Text(
+                                "当前筛选条件下没有待办",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            TextButton(onClick = { filterSpec = TaskGrouper.TaskFilterSpec() }) { Text("清除筛选") }
+                        }
+                    }
+                } else {
                 PlanQuadrantsSection(
                     dark = dark,
                     buckets = buckets,
@@ -349,6 +406,7 @@ fun TasksScreen(
                     onEditTask = { id -> onEdit(id, null, null, null) },
                     onToggleDone = ::toggleDone,
                     onMoveQuadrant = { task, target ->
+                        val undo = undoPriorityEntry(task, target.priorityValue)
                         val now = System.currentTimeMillis()
                         app.db.yiqi.tasksQueries.updateOneOff(
                             task.title,
@@ -361,16 +419,14 @@ fun TasksScreen(
                             task._id,
                         )
                         onBump()
+                        showUndo(undo)
                     },
                     onDeleteTask = { deleteFor = it },
                     onOpenProject = { onOpenList("project:$it") },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
+                }
             } else {
-            val filteredAll = remember(all, filterSpec, snapshot) {
-                if (filterSpec.isDefault) all
-                else TaskGrouper.filterTasks(all, filterSpec, snapshot.reminderTaskIds, snapshot.subtaskTaskIds)
-            }
             val groups = remember(filteredAll, listKey, dataVersion) {
                 TaskGrouper.group(filteredAll, listKey, Ui.zone, System.currentTimeMillis())
             }
@@ -448,36 +504,6 @@ fun TasksScreen(
                     }
                 }
             }
-            // 已生效筛选可关闭胶囊条
-            if (!filterSpec.isDefault && listKey in setOf("today", "week", "plan")) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                ) {
-                    if (filterSpec.onlyNoProject) {
-                        RemovableFilterChip("无项目") { filterSpec = filterSpec.copy(onlyNoProject = false) }
-                    } else filterSpec.projectId?.let { pid ->
-                        val pname = projectsById[pid]?.title ?: "项目"
-                        RemovableFilterChip("项目·$pname") { filterSpec = filterSpec.copy(projectId = null) }
-                    }
-                    filterSpec.priority?.let { p ->
-                        val pl = when (p) { 3L -> "高"; 2L -> "中"; else -> "低/无" }
-                        RemovableFilterChip("优先级·$pl") { filterSpec = filterSpec.copy(priority = null) }
-                    }
-                    if (filterSpec.onlyWithReminders) {
-                        RemovableFilterChip("有提醒") { filterSpec = filterSpec.copy(onlyWithReminders = false) }
-                    }
-                    if (filterSpec.onlyWithSubtasks) {
-                        RemovableFilterChip("有子任务") { filterSpec = filterSpec.copy(onlyWithSubtasks = false) }
-                    }
-                    TextButton(
-                        onClick = { filterSpec = TaskGrouper.TaskFilterSpec() },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                    ) { Text("清空", fontSize = 12.sp) }
-                }
-            }
-
             if (groups.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     // 新建/编辑弹窗打开时隐藏，避免小云朵从弹窗上方“半遮半露”地穿帮
@@ -516,7 +542,7 @@ fun TasksScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp),
                         ) {
-                            Icon(Icons.Filled.Star, null, Modifier.size(15.dp), tint = Toy.sunnyDeep)
+                            Icon(Icons.Filled.Star, null, Modifier.size(15.dp), tint = if (dark) Toy.sunny else Toy.sunnyDeep)
                             Spacer(Modifier.width(5.dp))
                             Text("今日重点 ${focusTasks.size}/${AndroidTodayFocus.MAX_COUNT}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -535,7 +561,7 @@ fun TasksScreen(
                             onToggle = { toggleSelect(t._id) },
                             onToggleDone = { toggleDone(t) },
                             onToggleFocus = {
-                                val (_, next) = AndroidTodayFocus.toggle(app, t._id)
+                                val (_, next) = AndroidTodayFocus.toggle(app, t._id, validTodayUndoneIds)
                                 todayFocusIds = next
                             },
                             onQuickReschedule = { due, lbl -> quickReschedule(t, due, lbl) },
@@ -605,7 +631,7 @@ fun TasksScreen(
                                 onToggle = { toggleSelect(t._id) },
                                 onToggleDone = { toggleDone(t) },
                                 onToggleFocus = {
-                                    val (ok, next) = AndroidTodayFocus.toggle(app, t._id)
+                                    val (ok, next) = AndroidTodayFocus.toggle(app, t._id, validTodayUndoneIds)
                                     todayFocusIds = next
                                     if (!ok) {
                                         scope.launch { snackbarHostState.showSnackbar("今日重点最多标记 3 项") }

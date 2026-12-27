@@ -493,7 +493,7 @@ fun IdeasPane(
                             else -> false
                         }
                     } else false
-                },
+                }.trackTextFocus(),
                 placeholder = {
                     Text(
                         if (isDragHovering) "松开鼠标，把文件加入这条想法…"
@@ -926,7 +926,7 @@ fun IdeasPane(
                                 save()
                                 true
                             } else false
-                        },
+                        }.trackTextFocus(),
                         minLines = 4,
                         placeholder = { Text("想法内容（Ctrl+Enter 保存）") },
                     )

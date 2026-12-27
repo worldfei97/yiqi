@@ -307,7 +307,7 @@ fun DesktopGlobalSearchDialog(
                     value = query,
                     onValueChange = { query = it },
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus).trackTextFocus(),
                     placeholder = { Text(if (commands.isNotEmpty()) "搜索全部内容，或输入 > 执行命令" else "搜索全部内容") },
                     singleLine = true,
                     leadingIcon = { Icon(Icons.Filled.Search, null, Modifier.size(18.dp)) },

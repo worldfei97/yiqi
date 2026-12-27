@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.wufei.yiqi.core.TaskReschedule
 import io.github.wufei.yiqi.core.TimelineDragMath
 import io.github.wufei.yiqi.db.Tasks
 import kotlinx.coroutines.delay
@@ -147,8 +148,8 @@ fun CalendarScreen(
         if (newDue == task.due && newEnd == task.end) return
         val now = System.currentTimeMillis()
         // 只改时间，不悄悄补提醒：用户在编辑器里明确选过「不提醒」的任务，
-        // 拖拽改时后依旧保持不提醒（既有提醒由 rescheduleAll 重排）。
-        app.db.yiqi.tasksQueries.setTaskDue(newDue, newEnd, now, task._id)
+        // 拖拽改时后依旧保持不提醒（既有提醒由 rescheduleAll 重排）；同时清除旧 snooze。
+        TaskReschedule.rescheduleTaskRange(app.db, task._id, newDue, newEnd, now)
         Reminders.rescheduleAll(app)
         onBump()
     }

@@ -50,6 +50,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -351,6 +352,10 @@ private fun PlanQuadrantWindow(
     val listState = rememberLazyListState()
     var quickText by remember(quadrant) { mutableStateOf(TextFieldValue("")) }
     val quickThrottle = remember(quadrant) { SubmitThrottle() }
+    // 三象限/列表切换导致象限卸载时，清除其快捷输入焦点标记，避免残留锁死快捷键
+    DisposableEffect(quadrant) {
+        onDispose { onQuickInputFocusChange(quadrant.name, false) }
+    }
 
     fun submitQuick() {
         val clean = quickText.text.trim()
@@ -456,7 +461,7 @@ private fun PlanQuadrantWindow(
                             } else {
                                 false
                             }
-                        },
+                        }.trackTextFocus(),
                     decorationBox = { inner ->
                         Box(contentAlignment = Alignment.CenterStart) {
                             if (quickText.text.isEmpty()) {

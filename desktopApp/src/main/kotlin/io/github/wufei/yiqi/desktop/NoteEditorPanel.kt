@@ -372,7 +372,7 @@ internal fun NoteEditorPanel(
             forceHistory = true,
         )
         val remaining = findNoteMatches(nextText, findQuery, findMatchCase)
-        activeMatchIndex = if (remaining.isEmpty()) -1 else idx.coerceIn(0, remaining.lastIndex)
+        activeMatchIndex = nextMatchIndexAfterReplace(remaining, replacedRange)
         findNotice = "已替换 1 处"
     }
     fun replaceAllNoteMatches() {
@@ -415,6 +415,7 @@ internal fun NoteEditorPanel(
     var showInlineNewList by remember { mutableStateOf(false) }
     var confirmExit by remember { mutableStateOf(false) }
     var confirmDelete by remember(noteId) { mutableStateOf(false) }
+    var pendingAttachmentDelete by remember(noteId) { mutableStateOf<Attachments?>(null) }
     var statusHint by remember { mutableStateOf("") }
     var isDragHovering by remember { mutableStateOf(false) }
     var lightboxIndex by remember(noteId) { mutableStateOf<Int?>(null) }
@@ -1212,7 +1213,7 @@ internal fun NoteEditorPanel(
                         onValueChange = { title = it },
                         textStyle = LocalTextStyle.current.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth().focusRequester(titleFocus),
+                        modifier = Modifier.fillMaxWidth().focusRequester(titleFocus).trackTextFocus(),
                         placeholder = { Text("标题", fontSize = 17.sp, fontWeight = FontWeight.Medium) },
                         singleLine = true,
                     )
@@ -1365,7 +1366,7 @@ internal fun NoteEditorPanel(
                                                     }
                                                     else -> false
                                                 }
-                                            },
+                                            }.trackTextFocus(),
                                     )
                                 }
                                 Text(
@@ -1469,7 +1470,7 @@ internal fun NoteEditorPanel(
                                                     }
                                                     else -> false
                                                 }
-                                            },
+                                            }.trackTextFocus(),
                                         )
                                     }
                                     if (findNotice.isNotEmpty()) {
@@ -1523,7 +1524,7 @@ internal fun NoteEditorPanel(
                                                 ev.isCtrlPressed && ev.isShiftPressed && !ev.isAltPressed && ev.key == Key.Z -> redoBody()
                                                 ev.isCtrlPressed && !ev.isShiftPressed && !ev.isAltPressed && ev.key == Key.Y -> redoBody()
                                                 ev.isCtrlPressed && !ev.isShiftPressed && !ev.isAltPressed && ev.key == Key.Z -> undoBody()
-                                                ev.key == Key.Tab && !ev.isCtrlPressed && !ev.isAltPressed && bodyValue.composition == null -> {
+                                                ev.key == Key.Tab && !ev.isCtrlPressed && !ev.isAltPressed && !ev.imeComposing(bodyValue.composition) -> {
                                                     applyEditResult(
                                                         MarkdownEditorLogic.handleTab(
                                                             bodyValue.text,
@@ -1534,7 +1535,7 @@ internal fun NoteEditorPanel(
                                                     )
                                                     true
                                                 }
-                                                ev.key == Key.Enter && !ev.isCtrlPressed && !ev.isShiftPressed && !ev.isAltPressed && bodyFormat == Markdown.FORMAT && bodyValue.composition == null -> {
+                                                ev.key == Key.Enter && !ev.isCtrlPressed && !ev.isShiftPressed && !ev.isAltPressed && bodyFormat == Markdown.FORMAT && !ev.imeComposing(bodyValue.composition) -> {
                                                     val res = MarkdownEditorLogic.handleEnter(
                                                         bodyValue.text,
                                                         bodyValue.selection.min,
@@ -1547,7 +1548,7 @@ internal fun NoteEditorPanel(
                                                 }
                                                 else -> false
                                             }
-                                        },
+                                        }.trackTextFocus(),
                                     placeholder = {
                                         Text(
                                             if (bodyFormat == Markdown.FORMAT)
@@ -1567,8 +1568,8 @@ internal fun NoteEditorPanel(
                                     NoteMediaBlock(
                                         attachments = galleryAttachments,
                                         compact = false,
-                                        onRemove = { att -> removeAttachmentInEditor(att) },
-                                        onDeleteInViewer = { att -> removeAttachmentInEditor(att) },
+                                        onRemove = { att -> pendingAttachmentDelete = att },
+                                        onDeleteInViewer = { att -> pendingAttachmentDelete = att },
                                         onImageClick = { att ->
                                             val idx = allImages.indexOfFirst { it.path == att.path }
                                             if (idx >= 0) lightboxIndex = idx
@@ -1851,11 +1852,29 @@ internal fun NoteEditorPanel(
             currentIndex = lbIdx.coerceIn(0, allImages.lastIndex),
             onIndexChange = { lightboxIndex = it },
             onDelete = if (viewMode == NoteViewMode.READ) null else { att ->
-                removeAttachmentInEditor(att)
-                if (allImages.size <= 1) lightboxIndex = null
-                else lightboxIndex = lbIdx.coerceAtMost(allImages.size - 2)
+                pendingAttachmentDelete = att
             },
             onClose = { lightboxIndex = null },
+        )
+    }
+
+    // 附件删除确认：避免自动保存后静默落库无法反悔
+    pendingAttachmentDelete?.let { att ->
+        AlertDialog(
+            onDismissRequest = { pendingAttachmentDelete = null },
+            title = { Text("删除附件") },
+            text = { Text("移除附件「${att.path.substringAfterLast('/')}」？相关正文引用会一并清理，保存后无法恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingAttachmentDelete = null
+                    removeAttachmentInEditor(att)
+                    if (lightboxIndex != null) {
+                        if (allImages.size <= 1) lightboxIndex = null
+                        else lightboxIndex = lightboxIndex!!.coerceAtMost((allImages.size - 2).coerceAtLeast(0))
+                    }
+                }) { Text("移除", color = Pal.dangerColor(darkSurface)) }
+            },
+            dismissButton = { TextButton(onClick = { pendingAttachmentDelete = null }) { Text("取消") } },
         )
     }
 

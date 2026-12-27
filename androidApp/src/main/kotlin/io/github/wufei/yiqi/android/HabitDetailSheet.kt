@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -135,16 +136,24 @@ fun HabitDetailSheet(
         onBump()
     }
 
+    fun closeWithMemoSave() {
+        if (memoDraft.trim() != todayMemoStored.trim()) {
+            HabitCheckIn.setDayMemo(app.db, habit, todayYmd, memoDraft, System.currentTimeMillis())
+            onBump()
+        }
+        onClose()
+    }
+
     Dialog(
-        onDismissRequest = onClose,
+        onDismissRequest = { closeWithMemoSave() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         DialogSystemBars(darkBackground = dark)
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
                 TopAppBar(
                     navigationIcon = {
-                        IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
+                        IconButton(onClick = { closeWithMemoSave() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
                     },
                     title = {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -50,6 +51,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -388,14 +392,21 @@ private fun PlanQuadrantTaskRow(
         ) {
             Box(
                 modifier = Modifier
-                    .size(22.dp)
-                    .border(
-                        width = if (task.priority == 3L) 2.4.dp else 2.dp,
-                        color = Pal.priorityRing(task.priority, dark),
-                        shape = CircleShape,
-                    )
-                    .clickable(onClick = onToggleDone),
-            )
+                    .size(48.dp)
+                    .semantics { contentDescription = task.title }
+                    .toggleable(value = task.done != 0L, role = Role.Checkbox, onValueChange = { onToggleDone() }),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .border(
+                            width = if (task.priority == 3L) 2.4.dp else 2.dp,
+                            color = Pal.priorityRing(task.priority, dark),
+                            shape = CircleShape,
+                        ),
+                )
+            }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(

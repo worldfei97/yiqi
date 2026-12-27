@@ -183,6 +183,13 @@ internal class ReminderQueue {
     }
 
     @Synchronized
+    fun removeAllWhere(predicate: (ReminderAlert) -> Boolean): Int {
+        val before = queue.size
+        queue.removeAll(predicate)
+        return before - queue.size
+    }
+
+    @Synchronized
     fun pendingCount(): Int = queue.size
 }
 
@@ -289,8 +296,25 @@ object DesktopApp {
     }
     private val syncExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "yiqi-sync").apply { isDaemon = true } }
     private val activeSyncCount = java.util.concurrent.atomic.AtomicInteger(0)
-    private fun isSyncRunning(): Boolean = activeSyncCount.get() > 0
+    fun isSyncRunning(): Boolean = activeSyncCount.get() > 0
     @Volatile private var lastAutoSyncAttemptMs = 0L
+    @Volatile private var importInProgress: Boolean = false
+    private val importLock = Any()
+
+    fun isImportInProgress(): Boolean = importInProgress
+
+    /** 导入备份前加锁置位：与后台同步互斥，期间抑制周期自动同步。 */
+    fun beginImport(): Boolean = synchronized(importLock) {
+        if (importInProgress || isSyncRunning()) return false
+        importInProgress = true
+        true
+    }
+
+    fun endImport() {
+        synchronized(importLock) {
+            importInProgress = false
+        }
+    }
 
     /** 数据变更版本号：界面读它重组，任何线程 bump。 */
     val dataVersion = mutableStateOf(0L)
@@ -375,7 +399,11 @@ object DesktopApp {
     fun onWindowRestored() {
         val now = System.currentTimeMillis()
         val today = TaskTime.localDateOf(now, TimeZone.currentSystemDefault())
-        if (today != lastRolloverDay) lastRolloverDay = today
+        if (today != lastRolloverDay) {
+            lastRolloverDay = today
+            // 跨天恢复窗口时异步补跑回收站自动清理，不阻塞界面线程
+            scheduler.execute { runCatching { runTrashAutoPurgeIfEnabled() } }
+        }
         refreshFocusDateIfNeeded(now)
         minuteTick.value = now / 60_000L
         try {
@@ -530,7 +558,10 @@ object DesktopApp {
                             client.soTimeout = 1500
                             val cmd = client.getInputStream().bufferedReader(Charsets.UTF_8).readLine()
                             if (cmd == "SHOW") {
-                                SwingUtilities.invokeLater { showWindow() }
+                                SwingUtilities.invokeLater {
+                                    onWindowRestored()
+                                    showWindow()
+                                }
                                 runCatching {
                                     client.getOutputStream().write("OK\n".toByteArray(Charsets.UTF_8))
                                     client.getOutputStream().flush()
@@ -866,7 +897,20 @@ object DesktopApp {
 
     /** 后台执行一次同步；与自动同步共享同一运行态计数，回调在主线程（Compose/Swing）收到结果。 */
     fun syncNowAsync(onDone: (Result<SyncResult>) -> Unit = {}) {
-        activeSyncCount.incrementAndGet()
+        val rejected = synchronized(importLock) {
+            if (importInProgress) {
+                true
+            } else {
+                activeSyncCount.incrementAndGet()
+                false
+            }
+        }
+        if (rejected) {
+            SwingUtilities.invokeLater {
+                onDone(Result.failure(IllegalStateException("正在导入备份，请稍后再同步")))
+            }
+            return
+        }
         lastAutoSyncAttemptMs = System.currentTimeMillis()
         SwingUtilities.invokeLater { autoSyncRunningUi.value = true }
         syncExecutor.execute {
@@ -1206,11 +1250,23 @@ object DesktopApp {
         clearReminderAndShowNext { activeToast.value = null }
     }
 
-    /** 导入备份覆盖整库后清理内存提醒状态，防止新库提醒因旧 ID 缓存被跳过。 */
+    /** 导入备份覆盖整库后清理内存提醒状态与旧库今日重点/同步游标，防止旧 ID 或旧游标污染新库。 */
     fun resetReminderRuntimeAfterImport() {
         fired.clear()
         clearFiredHabitsPrefs()
         stopAlarmSoundLoop()
+        // 旧库自增 _id 在新库可能对应完全不同的任务：清空内存与持久化的今日重点
+        synchronized(prefsLock) {
+            todayFocusDateIso = currentDateIso()
+            todayFocusIds.value = emptyList()
+            prefs.setProperty("today_focus_date", todayFocusDateIso)
+            prefs.setProperty("today_focus_ids", "")
+            storePrefsAtomicLocked()
+        }
+        // 整库恢复后同步游标/已推送修订不再可信：登录态下重置本地同步状态
+        runCatching {
+            if (syncEngine.currentSession() != null) syncEngine.resetLocalSyncState()
+        }
         SwingUtilities.invokeLater {
             Snapshot.withMutableSnapshot {
                 reminderQueue.clear()
@@ -1265,35 +1321,30 @@ object DesktopApp {
         return nextCount
     }
 
-    private fun dismissHabitAlertsIfMatches(habitId: Long) {
-        if (activeAlert.value?.let { it.isHabit && it.habitId == habitId } == true) {
-            SwingUtilities.invokeLater {
-                Snapshot.withMutableSnapshot {
-                    if (activeAlert.value?.let { it.isHabit && it.habitId == habitId } == true) {
-                        stopAlarmSoundLoop()
-                        activeAlert.value = null
-                        showNextQueuedReminder()
-                    }
+    internal fun dismissHabitAlertsIfMatches(habitId: Long) {
+        SwingUtilities.invokeLater {
+            Snapshot.withMutableSnapshot {
+                var changed = false
+                if (activeAlert.value?.let { it.isHabit && it.habitId == habitId } == true) {
+                    stopAlarmSoundLoop()
+                    activeAlert.value = null
+                    changed = true
                 }
-            }
-        }
-        if (activeToast.value?.let { it.isHabit && it.habitId == habitId } == true) {
-            SwingUtilities.invokeLater {
-                Snapshot.withMutableSnapshot {
-                    if (activeToast.value?.let { it.isHabit && it.habitId == habitId } == true) {
-                        activeToast.value = null
-                        showNextQueuedReminder()
-                    }
+                if (activeToast.value?.let { it.isHabit && it.habitId == habitId } == true) {
+                    activeToast.value = null
+                    changed = true
                 }
-            }
-        }
-        val petAlert = DesktopPetController.activeAlert.value
-        if (petAlert is PetBubbleAlert.Yiqi && petAlert.alert.isHabit && petAlert.alert.habitId == habitId) {
-            SwingUtilities.invokeLater {
-                Snapshot.withMutableSnapshot {
+                val petAlert = DesktopPetController.activeAlert.value
+                if (petAlert is PetBubbleAlert.Yiqi && petAlert.alert.isHabit && petAlert.alert.habitId == habitId) {
                     DesktopPetController.syncClearYiqiReminder()
-                    showNextQueuedReminder()
+                    changed = true
                 }
+                val removedQueued = reminderQueue.removeAllWhere { it.isHabit && it.habitId == habitId }
+                if (removedQueued > 0) {
+                    pendingAlertCount.value = reminderQueue.pendingCount()
+                    changed = true
+                }
+                if (changed) showNextQueuedReminder()
             }
         }
     }
@@ -1576,7 +1627,7 @@ object DesktopApp {
         }
         // 自动增量同步：登录且开启自动同步时每 5 分钟一次；
         // 失败写入 autoSyncError 供侧边栏红点提示，无数据变化时只刷新同步状态而不重组全部数据。
-        if (!exiting && prefAutoSyncEnabled() && !isSyncRunning() && syncEngine.currentSession() != null) {
+        if (!exiting && !importInProgress && prefAutoSyncEnabled() && !isSyncRunning() && syncEngine.currentSession() != null) {
             val baseIntervalMs = 5 * 60_000L
             val intervalMs = if (syncEngine.currentState().consecutiveFailures > 0) {
                 maxOf(baseIntervalMs, syncEngine.retryDelayMs())

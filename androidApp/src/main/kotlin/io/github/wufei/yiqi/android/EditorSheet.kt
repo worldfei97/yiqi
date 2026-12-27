@@ -95,6 +95,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.wufei.yiqi.core.PickerDate
 import io.github.wufei.yiqi.core.ProjectActions
 import io.github.wufei.yiqi.core.ProjectMath
 import io.github.wufei.yiqi.core.QuickAdd
@@ -304,15 +305,19 @@ fun EditorSheet(
     }
     var newSubTitle by remember(taskId) { mutableStateOf(restored?.optString("newSubTitle").orEmpty()) }
     var newSubParentUid by remember(taskId) { mutableStateOf<String?>(null) }
-    // 恢复草稿时优先使用草稿保存的编辑起点；老草稿没有 base 时退回打开时快照
+    // 恢复草稿时优先使用草稿保存的编辑起点；已有任务始终冻结打开快照避免后台同步污染 TaskEditMerge 基线；新建时以初始预填值为基线
+    val defaultBaseDue = if (initialTaskSnapshot != null) initialTaskSnapshot.due else initialDue
+    val defaultBaseEnd = if (initialTaskSnapshot != null) initialTaskSnapshot.end else null
+    val defaultBasePriority = if (initialTaskSnapshot != null) initialTaskSnapshot.priority else initialPriority
+    val defaultBaseProjectId = if (initialTaskSnapshot != null) initialTaskSnapshot.project_id else initialProjectId
     val baseTitle = restored?.optString("baseTitle", initialTaskSnapshot?.title.orEmpty())
         ?: initialTaskSnapshot?.title.orEmpty()
     val baseNote = restored?.optString("baseNote", initialTaskSnapshot?.note.orEmpty())
         ?: initialTaskSnapshot?.note.orEmpty()
-    val baseDue = draftLong("baseDue", initialTaskSnapshot?.due)
-    val baseEnd = draftLong("baseEnd", initialTaskSnapshot?.end)
-    val basePriority = draftLong("basePriority", initialTaskSnapshot?.priority) ?: 0L
-    val baseProjectId = draftLong("baseProjectId", initialTaskSnapshot?.project_id)
+    val baseDue = draftLong("baseDue", defaultBaseDue)
+    val baseEnd = draftLong("baseEnd", defaultBaseEnd)
+    val basePriority = draftLong("basePriority", defaultBasePriority)
+    val baseProjectId = draftLong("baseProjectId", defaultBaseProjectId)
     val baseReminders = restored?.optJSONArray("baseReminders")?.let { values ->
         List(values.length()) { values.getInt(it) }
     } ?: originalReminders
@@ -337,13 +342,14 @@ fun EditorSheet(
     var remindersTouchedFlag by remember(taskId) { mutableStateOf(false) }
     var execTouchedFlag by remember(taskId) { mutableStateOf(false) }
     var followUpTouchedFlag by remember(taskId) { mutableStateOf(false) }
-    val hasDraft = title != baseTitle || note != baseNote ||
+    val draftFieldsDiffer = title != baseTitle || note != baseNote ||
         due != baseDue || end != baseEnd || priority != basePriority ||
         projectId != baseProjectId ||
         execStatus != baseExecStatus || followUpDate != baseFollowUpDate ||
         reminders != baseReminders || newSubTitle.isNotEmpty() ||
         subs.map { listOf(it.uid, it.existingId, it.parentId, it.parentUid, it.title, it.done, it.priority, it.uuid) } !=
         originalSubs.map { listOf(it.uid, it.existingId, it.parentId, it.parentUid, it.title, it.done, it.priority, it.uuid) }
+    val hasDraft = restored != null || draftFieldsDiffer
     fun subsBaseJson(): JSONArray = JSONArray().apply {
         subsBaseline?.rows?.values?.sortedWith(compareBy({ it.sort }, { it.id }))?.forEach { row ->
             put(
@@ -786,6 +792,14 @@ fun EditorSheet(
                             flatSubs.forEach { (sub, depth) ->
                                 val idx = subs.indexOfFirst { it.uid == sub.uid }
                                 if (idx < 0) return@forEach
+                                // 同级兄弟：按规范化 parentUid 分组，上移/下移只在同父节点内交换，绝不跨分支乱换
+                                fun normalizedParentUid(d: SubDraft): String? =
+                                    d.parentUid ?: d.parentId?.let { pid -> subs.firstOrNull { it.existingId == pid }?.uid }
+                                val myParentUid = normalizedParentUid(sub)
+                                val siblingIndices = subs.indices.filter { i -> normalizedParentUid(subs[i]) == myParentUid }
+                                val siblingPos = siblingIndices.indexOf(idx)
+                                val prevSiblingIdx = siblingIndices.getOrNull(siblingPos - 1)
+                                val nextSiblingIdx = siblingIndices.getOrNull(siblingPos + 1)
                                 key(sub.uid) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -853,28 +867,28 @@ fun EditorSheet(
                                         if (subs.size > 1) {
                                             IconButton(
                                                 onClick = {
-                                                    if (idx > 0) {
+                                                    if (prevSiblingIdx != null) {
                                                         subs = subs.toMutableList().apply {
-                                                            val tmp = this[idx - 1]
-                                                            this[idx - 1] = this[idx]
+                                                            val tmp = this[prevSiblingIdx]
+                                                            this[prevSiblingIdx] = this[idx]
                                                             this[idx] = tmp
                                                         }
                                                     }
                                                 },
-                                                enabled = idx > 0,
+                                                enabled = prevSiblingIdx != null,
                                                 modifier = Modifier.size(36.dp),
                                             ) { Icon(Icons.Filled.KeyboardArrowUp, "上移", Modifier.size(16.dp)) }
                                             IconButton(
                                                 onClick = {
-                                                    if (idx < subs.lastIndex) {
+                                                    if (nextSiblingIdx != null) {
                                                         subs = subs.toMutableList().apply {
-                                                            val tmp = this[idx + 1]
-                                                            this[idx + 1] = this[idx]
+                                                            val tmp = this[nextSiblingIdx]
+                                                            this[nextSiblingIdx] = this[idx]
                                                             this[idx] = tmp
                                                         }
                                                     }
                                                 },
-                                                enabled = idx < subs.lastIndex,
+                                                enabled = nextSiblingIdx != null,
                                                 modifier = Modifier.size(36.dp),
                                             ) { Icon(Icons.Filled.KeyboardArrowDown, "下移", Modifier.size(16.dp)) }
                                         }
@@ -1179,19 +1193,21 @@ fun EditorSheet(
     }
 
     if (showDatePick) {
-        val state = rememberDatePickerState(initialSelectedDateMillis = due ?: defaultTodayDueMillis())
+        val state = rememberDatePickerState(
+            initialSelectedDateMillis = PickerDate.localMillisToUtcPickerMillis(due ?: defaultTodayDueMillis()),
+        )
         DatePickerDialog(
             onDismissRequest = { showDatePick = false },
             confirmButton = {
                 TextButton(onClick = {
                     val picked = state.selectedDateMillis
                     if (picked != null) {
-                        val ld = java.time.Instant.ofEpochMilli(picked).atZone(java.time.ZoneOffset.UTC).toLocalDate()
-                        val d = LocalDate(ld.year, ld.monthValue, ld.dayOfMonth)
+                        val d = PickerDate.utcPickerMillisToLocalDate(picked)
                         val base = due?.let { Ui.local(it) } ?: Ui.local(defaultTodayDueMillis())
                         val newDue = d.atTime(base.hour, base.minute).toInstant(Ui.zone).toEpochMilliseconds()
                         due = newDue
-                        if (end != null && end!! <= newDue) end = null
+                        dueTouchedFlag = true
+                        if (end != null && end!! <= newDue) { end = null; endTouchedFlag = true }
                     }
                     showDatePick = false
                     showTimePick = true
@@ -1271,10 +1287,11 @@ fun EditorSheet(
             confirmButton = {
                 ToyDialogConfirm(enabled = validEnd) {
                     end = picked
+                    endTouchedFlag = true
                     showEndPick = false
                 }
             },
-            dismissButton = { TextButton(onClick = { end = null; showEndPick = false }) { Text("清除") } },
+            dismissButton = { TextButton(onClick = { end = null; endTouchedFlag = true; showEndPick = false }) { Text("清除") } },
         )
     }
     if (showPriority) {
@@ -1398,8 +1415,8 @@ private fun saveTask(
         SubtaskEditing.saveEditor(app.db, taskId, baseline, edits, now)
     }
     if (existing != null) {
-        // 主任务字段级合并：未触碰字段取库内最新值；子任务按打开快照/草稿基线差分
-        if (patch != null) TaskEditMerge.apply(app.db, existing._id, patch, now)
+        // 主任务字段级合并：未触碰字段取库内最新值；若任务在保存前已被外部删进回收站则直接中止，不污染其子任务
+        if (patch != null && TaskEditMerge.apply(app.db, existing._id, patch, now) == null) return
         saveSubs(existing._id, subsBaseline)
     } else if (projectId != null) {
         // 新任务直接建在项目里：sort=max+1，仅排期时挂默认提醒

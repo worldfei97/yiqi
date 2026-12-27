@@ -72,6 +72,16 @@ class SyncEngine(
     @Synchronized
     fun currentState(): SyncState = state
 
+    /**
+     * 整库恢复（导入备份）后重置本地同步游标与已推送修订缓存，但保留登录会话：
+     * 下一次同步从游标 0 重新拉取并按恢复后的库重新推送，避免沿用旧库游标误判增量。
+     */
+    @Synchronized
+    fun resetLocalSyncState() {
+        state = SyncState()
+        saveStateFile(state)
+    }
+
     // ---------------------------------------------------------------------
     // 账号与认证
     // ---------------------------------------------------------------------

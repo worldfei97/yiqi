@@ -378,7 +378,7 @@ private fun PetReminderTab(dark: Boolean) {
                                     submitReminder()
                                     true
                                 } else false
-                            },
+                            }.trackTextFocus(),
                     )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -424,7 +424,7 @@ private fun PetReminderTab(dark: Boolean) {
                                 singleLine = true,
                                 suffix = { Text("分", fontSize = 11.sp) },
                                 shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).trackTextFocus(),
                             )
                         } else {
                             OutlinedTextField(
@@ -433,7 +433,7 @@ private fun PetReminderTab(dark: Boolean) {
                                 singleLine = true,
                                 placeholder = { Text("HH:mm", fontSize = 11.sp) },
                                 shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).trackTextFocus(),
                             )
                         }
                         Button(
@@ -801,7 +801,7 @@ private fun PetTodayTab(dark: Boolean) {
                                 addTodayTask()
                                 true
                             } else false
-                        },
+                        }.trackTextFocus(),
                 )
                 Button(
                     enabled = quickInput.text.isNotBlank(),

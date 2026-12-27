@@ -36,6 +36,7 @@ class ReminderAlarmService : Service() {
     private var currentHabitId: Long = -1L
     private var currentAlarmTag: String? = null
     private var currentAlarmNotifId: Int = 0
+    private var currentAlarmForegroundId: Int = 0
     private var currentAlarmNotification: Notification? = null
     private var currentIsTest = false
     private var timedOutStop = false
@@ -116,23 +117,32 @@ class ReminderAlarmService : Service() {
         }
 
         // 当前提醒用「tag + id」标识；新提醒接管前台服务前，先把上一条转成普通通知，
-        // 避免并发强提醒在通知栏里被后一条直接覆盖。
+        // 避免并发强提醒在通知栏里被后一条直接覆盖（任务与习惯即使数字 id 相同也按 tag 区分）。
         val alarmTag = if (habitId > 0L) "habit" else "task"
         val alarmNotifId = when {
             isTest -> TEST_ALARM_NOTIF_ID
             habitId > 0L -> habitId.toInt()
             else -> reminderId.toInt()
         }
+        // 前台通知无 tag，任务与习惯的数字 id 可能相同：习惯侧加偏移避免互相覆盖
+        val alarmForegroundId = when {
+            isTest -> TEST_ALARM_NOTIF_ID
+            habitId > 0L -> HABIT_FG_NOTIF_OFFSET + habitId.toInt()
+            else -> reminderId.toInt()
+        }
         val notificationManager = getSystemService(NotificationManager::class.java)
         val previousNotification = currentAlarmNotification
         val previousTag = currentAlarmTag
         val previousId = currentAlarmNotifId
-        if (previousNotification != null && previousTag != null && previousId != 0 && previousId != alarmNotifId) {
+        if (previousNotification != null && previousTag != null && previousId != 0 &&
+            (previousTag != alarmTag || previousId != alarmNotifId)
+        ) {
             runCatching { notificationManager.notify(previousTag, previousId, previousNotification) }
         }
 
         currentAlarmTag = alarmTag
         currentAlarmNotifId = alarmNotifId
+        currentAlarmForegroundId = alarmForegroundId
         currentAlarmNotification = notification
         currentIsTest = isTest
         activeAlarmKey.set(
@@ -145,9 +155,9 @@ class ReminderAlarmService : Service() {
 
         val fgStarted = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(alarmNotifId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+                startForeground(alarmForegroundId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
             } else {
-                startForeground(alarmNotifId, notification)
+                startForeground(alarmForegroundId, notification)
             }
         }.isSuccess
         if (!fgStarted) {
@@ -381,6 +391,7 @@ class ReminderAlarmService : Service() {
 
     companion object {
         private const val TEST_ALARM_NOTIF_ID = 9005
+        private const val HABIT_FG_NOTIF_OFFSET = 1_000_000
         private val activeAlarmKey = java.util.concurrent.atomic.AtomicReference<String?>(null)
         const val EXTRA_REMINDER_ID = "reminder_id"
         const val EXTRA_HABIT_ID = "habit_id"

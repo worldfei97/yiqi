@@ -122,13 +122,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import io.github.wufei.yiqi.core.PickerDate
 import io.github.wufei.yiqi.db.Attachments
 import io.github.wufei.yiqi.db.Ideas
 import io.github.wufei.yiqi.notes.IdeaActions
 import io.github.wufei.yiqi.notes.MarkdownEditorLogic
 import io.github.wufei.yiqi.notes.NoteUtils
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.atTime
@@ -175,7 +178,8 @@ fun IdeasScreen(
     }
 
     var deleteFor by remember { mutableStateOf<Ideas?>(null) }
-    var editIdeaFor by remember { mutableStateOf<Ideas?>(null) }
+    var editIdeaId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val editIdeaFor = editIdeaId?.let { id -> ideas.firstOrNull { it._id == id } }
     var convertTaskIdea by remember { mutableStateOf<Ideas?>(null) }
     var pendingDropTask by remember { mutableStateOf<Pair<Ideas, Long>?>(null) }
     var pendingDropHabit by remember { mutableStateOf<Ideas?>(null) }
@@ -187,7 +191,7 @@ fun IdeasScreen(
         if (openIdeaId != null) {
             val found = app.db.yiqi.ideasQueries.selectIdeaById(openIdeaId).executeAsOneOrNull()
                 ?.takeIf { it.deleted == 0L }
-            if (found != null) editIdeaFor = found
+            if (found != null) editIdeaId = found._id
             onConsumedOpenIdea()
         }
     }
@@ -287,7 +291,7 @@ fun IdeasScreen(
                             playback = playback,
                             onOpen = {
                                 playback.stop()
-                                editIdeaFor = idea
+                                editIdeaId = idea._id
                             },
                             onOpenImage = { idx ->
                                 playback.stop()
@@ -333,16 +337,18 @@ fun IdeasScreen(
     }
 
     editIdeaFor?.let { idea ->
-        EditIdeaDialog(idea, onBump = onBump, onDismiss = { editIdeaFor = null })
+        EditIdeaDialog(idea, onBump = onBump, onDismiss = { editIdeaId = null })
     }
 
     convertTaskIdea?.let { idea ->
-        val state = rememberDatePickerState(initialSelectedDateMillis = System.currentTimeMillis())
+        val state = rememberDatePickerState(
+            initialSelectedDateMillis = PickerDate.localMillisToUtcPickerMillis(System.currentTimeMillis()),
+        )
         DatePickerDialog(
             onDismissRequest = { convertTaskIdea = null },
             confirmButton = {
                 TextButton(onClick = {
-                    val picked = state.selectedDateMillis ?: System.currentTimeMillis()
+                    val picked = state.selectedDateMillis ?: PickerDate.localMillisToUtcPickerMillis(System.currentTimeMillis())
                     val ld = java.time.Instant.ofEpochMilli(picked).atZone(java.time.ZoneOffset.UTC).toLocalDate()
                     val date = LocalDate(ld.year, ld.monthValue, ld.dayOfMonth)
                     val nowDt = Ui.local(System.currentTimeMillis())
@@ -498,6 +504,7 @@ private fun CaptureBar(focusSignal: Int, onStartVoice: () -> Unit, onBump: () ->
     val context = LocalContext.current
     val app = context.app
     val activity = remember(context) { context.findActivity() }
+    val scope = rememberCoroutineScope()
     var input by rememberSaveable { mutableStateOf("") }
     var stagedImages by rememberSaveable(stateSaver = StagedFileListSaver) {
         mutableStateOf<List<StagedFile>>(emptyList())
@@ -529,7 +536,10 @@ private fun CaptureBar(focusSignal: Int, onStartVoice: () -> Unit, onBump: () ->
 
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         uri?.let {
-            importIdeaImageUri(context, app, it)?.let { sf -> stagedImages = stagedImages + sf }
+            scope.launch {
+                val sf = withContext(Dispatchers.IO) { importIdeaImageUri(context, app, it) }
+                if (sf != null) stagedImages = stagedImages + sf
+            }
         }
     }
     var cameraPath by rememberSaveable { mutableStateOf<String?>(null) }
@@ -558,17 +568,22 @@ private fun CaptureBar(focusSignal: Int, onStartVoice: () -> Unit, onBump: () ->
     }
 
     val voice = rememberVoiceMemo { take ->
-        val now = System.currentTimeMillis()
-        val sha = NoteUtils.sha256(take.file)
-        val att = IdeaActions.IdeaAttachmentInput(
-            path = take.file.name,
-            mime = "audio/mp4",
-            size = take.file.length(),
-            duration = take.durationMs,
-            sha256 = sha,
-        )
-        IdeaActions.createIdea(app.db, "", listOf(att), now)
-        onBump()
+        scope.launch {
+            val att = withContext(Dispatchers.IO) {
+                val now = System.currentTimeMillis()
+                val sha = NoteUtils.sha256(take.file)
+                val input = IdeaActions.IdeaAttachmentInput(
+                    path = take.file.name,
+                    mime = "audio/mp4",
+                    size = take.file.length(),
+                    duration = take.durationMs,
+                    sha256 = sha,
+                )
+                IdeaActions.createIdea(app.db, "", listOf(input), now)
+                Unit
+            }
+            onBump()
+        }
     }
 
     var wave by remember { mutableStateOf(List(48) { 0.08f }) }
@@ -716,24 +731,41 @@ private fun CaptureBar(focusSignal: Int, onStartVoice: () -> Unit, onBump: () ->
                     label = "capture_action",
                 ) { sendMode ->
                     if (sendMode) {
+                        var sending by remember { mutableStateOf(false) }
                         CaptureSendButton(
                             onClick = {
-                                val now = System.currentTimeMillis()
-                                val attInputs = stagedImages.mapNotNull { sf ->
-                                    val file = File(app.mediaDir, sf.name)
-                                    if (!file.isFile) return@mapNotNull null
-                                    IdeaActions.IdeaAttachmentInput(
-                                        path = sf.name,
-                                        mime = sf.mime,
-                                        size = file.length(),
-                                        duration = sf.duration,
-                                        sha256 = NoteUtils.sha256(file),
-                                    )
-                                }
-                                if (IdeaActions.createIdea(app.db, input, attInputs, now) != null) {
-                                    input = ""
-                                    stagedImages = emptyList()
-                                    onBump()
+                                if (sending) return@CaptureSendButton
+                                val stagedSnapshot = stagedImages
+                                val textSnapshot = input
+                                sending = true
+                                input = ""
+                                stagedImages = emptyList()
+                                scope.launch {
+                                    try {
+                                        val created = withContext(Dispatchers.IO) {
+                                            val now = System.currentTimeMillis()
+                                            val attInputs = stagedSnapshot.mapNotNull { sf ->
+                                                val file = File(app.mediaDir, sf.name)
+                                                if (!file.isFile) return@mapNotNull null
+                                                IdeaActions.IdeaAttachmentInput(
+                                                    path = sf.name,
+                                                    mime = sf.mime,
+                                                    size = file.length(),
+                                                    duration = sf.duration,
+                                                    sha256 = NoteUtils.sha256(file),
+                                                )
+                                            }
+                                            IdeaActions.createIdea(app.db, textSnapshot, attInputs, now)
+                                        }
+                                        if (created != null) {
+                                            onBump()
+                                        } else {
+                                            if (input.isEmpty()) input = textSnapshot
+                                            if (stagedImages.isEmpty()) stagedImages = stagedSnapshot
+                                        }
+                                    } finally {
+                                        sending = false
+                                    }
                                 }
                             },
                         )
@@ -1119,29 +1151,50 @@ private fun DeleteIdeaDialog(idea: Ideas, onBump: () -> Unit, onDismiss: () -> U
 private fun EditIdeaDialog(idea: Ideas, onBump: () -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val app = context.app
-    var text by remember(idea._id) { mutableStateOf(idea.content) }
+    val activity = remember(context) { context.findActivity() }
+    val scope = rememberCoroutineScope()
+    var text by rememberSaveable(idea._id) { mutableStateOf(idea.content) }
     val originalImages = remember(idea._id) {
         orderedMediaAttachments(app.db.yiqi.attachmentsQueries.selectForIdea(idea._id).executeAsList(), "image/")
     }
     val hasOtherAttachments = remember(idea._id) {
         app.db.yiqi.attachmentsQueries.selectForIdea(idea._id).executeAsList().any { !it.mime.startsWith("image/") }
     }
-    var removedIds by remember(idea._id) { mutableStateOf<Set<Long>>(emptySet()) }
-    var stagedImages by remember(idea._id) { mutableStateOf<List<StagedFile>>(emptyList()) }
+    var removedIdsRaw by rememberSaveable(idea._id) { mutableStateOf(ArrayList<Long>()) }
+    val removedIds = remember(removedIdsRaw) { removedIdsRaw.toSet() }
+    fun setRemovedIds(next: Set<Long>) { removedIdsRaw = ArrayList(next) }
+    var stagedRaw by rememberSaveable(idea._id) { mutableStateOf(ArrayList<String>()) }
+    val stagedImages = remember(stagedRaw) {
+        stagedRaw.mapNotNull { entry ->
+            val parts = entry.split('\t')
+            if (parts.size == 3) StagedFile(parts[0], parts[1], parts[2].toLongOrNull() ?: 0L) else null
+        }
+    }
+    fun setStagedImages(next: List<StagedFile>) {
+        stagedRaw = ArrayList(next.map { "${it.name}\t${it.mime}\t${it.duration}" })
+    }
     val currentStagedImages by rememberUpdatedState(stagedImages)
+    var confirmDiscard by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
 
+    // 仅当 Activity 真正结束时才清理暂存图片：旋转/深浅色重建由 rememberSaveable 恢复对话框与列表
     DisposableEffect(idea._id) {
         onDispose {
-            val remaining = currentStagedImages.map { it.name }
-            if (remaining.isNotEmpty()) {
-                NoteUtils.deleteUnusedMediaFiles(app.db, app.mediaDir, remaining)
+            if (activity?.isFinishing == true) {
+                val remaining = currentStagedImages.map { it.name }
+                if (remaining.isNotEmpty()) {
+                    NoteUtils.deleteUnusedMediaFiles(app.db, app.mediaDir, remaining)
+                }
             }
         }
     }
 
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         uri?.let {
-            importIdeaImageUri(context, app, it)?.let { sf -> stagedImages = stagedImages + sf }
+            scope.launch {
+                val sf = withContext(Dispatchers.IO) { importIdeaImageUri(context, app, it) }
+                if (sf != null) setStagedImages(stagedImages + sf)
+            }
         }
     }
     var cameraPath by rememberSaveable(idea._id) { mutableStateOf<String?>(null) }
@@ -1150,7 +1203,7 @@ private fun EditIdeaDialog(idea: Ideas, onBump: () -> Unit, onDismiss: () -> Uni
         cameraPath = null
         if (f != null) {
             if (ok && f.length() > 0L) {
-                stagedImages = stagedImages + StagedFile(f.name, "image/jpeg", 0L)
+                setStagedImages(stagedImages + StagedFile(f.name, "image/jpeg", 0L))
             } else {
                 f.delete()
             }
@@ -1160,9 +1213,21 @@ private fun EditIdeaDialog(idea: Ideas, onBump: () -> Unit, onDismiss: () -> Uni
     val visibleExisting = originalImages.filterNot { it._id in removedIds }
     val displayFiles = visibleExisting.map { File(app.mediaDir, it.path) } + stagedImages.map { File(app.mediaDir, it.name) }
     val canSave = text.trim().isNotEmpty() || displayFiles.isNotEmpty() || hasOtherAttachments
+    val hasUnsavedChanges = text != idea.content || removedIds.isNotEmpty() || stagedImages.isNotEmpty()
+    fun discardStaged() {
+        val remaining = stagedImages.map { it.name }
+        if (remaining.isNotEmpty()) {
+            NoteUtils.deleteUnusedMediaFiles(app.db, app.mediaDir, remaining)
+        }
+        setStagedImages(emptyList())
+    }
+    fun requestClose() {
+        if (saving) return
+        if (hasUnsavedChanges) confirmDiscard = true else onDismiss()
+    }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = ::requestClose,
         title = { Text("编辑想法") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1180,11 +1245,11 @@ private fun EditIdeaDialog(idea: Ideas, onBump: () -> Unit, onDismiss: () -> Uni
                         files = displayFiles,
                         onRemove = { idx ->
                             if (idx < visibleExisting.size) {
-                                removedIds = removedIds + visibleExisting[idx]._id
+                                setRemovedIds(removedIds + visibleExisting[idx]._id)
                             } else {
                                 val stagedIdx = idx - visibleExisting.size
                                 val removed = stagedImages[stagedIdx]
-                                stagedImages = stagedImages.toMutableList().apply { removeAt(stagedIdx) }
+                                setStagedImages(stagedImages.toMutableList().apply { removeAt(stagedIdx) })
                                 NoteUtils.deleteUnusedMediaFiles(app.db, app.mediaDir, listOf(removed.name))
                             }
                         },
@@ -1218,51 +1283,80 @@ private fun EditIdeaDialog(idea: Ideas, onBump: () -> Unit, onDismiss: () -> Uni
         },
         confirmButton = {
             TextButton(
-                enabled = canSave,
+                enabled = canSave && !saving,
                 onClick = {
+                    if (saving) return@TextButton
+                    saving = true
                     val trimmed = text.trim()
-                    val changed = trimmed != idea.content || removedIds.isNotEmpty() || stagedImages.isNotEmpty()
-                    if (changed) {
-                        val now = System.currentTimeMillis()
-                        val shaByName = stagedImages.associate { sf ->
-                            val file = File(app.mediaDir, sf.name)
-                            sf.name to (if (file.isFile) NoteUtils.sha256(file) else "")
-                        }
-                        app.db.yiqi.transaction {
-                            if (trimmed != idea.content) {
-                                IdeaActions.updateIdea(app.db, idea._id, trimmed, now)
-                            }
-                            removedIds.forEach { attId ->
-                                app.db.yiqi.attachmentsQueries.softDeleteDetachedAttachment(now, now, attId)
-                            }
-                            val saved = app.db.yiqi.attachmentsQueries.selectForIdea(idea._id).executeAsList()
-                            val nextSort = (saved.maxOfOrNull { it.sort } ?: -1L) + 1L
-                            stagedImages.forEachIndexed { idx, sf ->
-                                val file = File(app.mediaDir, sf.name)
-                                if (file.isFile) {
-                                    app.db.yiqi.attachmentsQueries.insertIdeaAttachment(
-                                        idea = idea._id,
-                                        path = sf.name,
-                                        mime = sf.mime,
-                                        size = file.length(),
-                                        duration = sf.duration,
-                                        sort = nextSort + idx,
-                                        sha256 = shaByName[sf.name].orEmpty(),
-                                        uuid = UUID.randomUUID().toString(),
-                                        updated_at = now,
-                                    )
+                    val removedSnapshot = removedIds
+                    val stagedSnapshot = stagedImages
+                    val changed = trimmed != idea.content || removedSnapshot.isNotEmpty() || stagedSnapshot.isNotEmpty()
+                    scope.launch {
+                        try {
+                            if (changed) {
+                                val now = System.currentTimeMillis()
+                                val shaByName = withContext(Dispatchers.IO) {
+                                    stagedSnapshot.associate { sf ->
+                                        val file = File(app.mediaDir, sf.name)
+                                        sf.name to (if (file.isFile) NoteUtils.sha256(file) else "")
+                                    }
                                 }
+                                withContext(Dispatchers.IO) {
+                                    app.db.yiqi.transaction {
+                                        if (trimmed != idea.content) {
+                                            IdeaActions.updateIdea(app.db, idea._id, trimmed, now)
+                                        }
+                                        removedSnapshot.forEach { attId ->
+                                            app.db.yiqi.attachmentsQueries.softDeleteDetachedAttachment(now, now, attId)
+                                        }
+                                        val saved = app.db.yiqi.attachmentsQueries.selectForIdea(idea._id).executeAsList()
+                                        val nextSort = (saved.maxOfOrNull { it.sort } ?: -1L) + 1L
+                                        stagedSnapshot.forEachIndexed { idx, sf ->
+                                            val file = File(app.mediaDir, sf.name)
+                                            if (file.isFile) {
+                                                app.db.yiqi.attachmentsQueries.insertIdeaAttachment(
+                                                    idea = idea._id,
+                                                    path = sf.name,
+                                                    mime = sf.mime,
+                                                    size = file.length(),
+                                                    duration = sf.duration,
+                                                    sort = nextSort + idx,
+                                                    sha256 = shaByName[sf.name].orEmpty(),
+                                                    uuid = UUID.randomUUID().toString(),
+                                                    updated_at = now,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                setStagedImages(emptyList())
+                                onBump()
                             }
+                            onDismiss()
+                        } finally {
+                            saving = false
                         }
-                        stagedImages = emptyList()
-                        onBump()
                     }
-                    onDismiss()
                 },
             ) { Text("保存") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        dismissButton = { TextButton(onClick = ::requestClose) { Text("取消") } },
     )
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            title = { Text("放弃修改") },
+            text = { Text("当前修改尚未保存，放弃后将丢失新增图片与文字修改。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDiscard = false
+                    discardStaged()
+                    onDismiss()
+                }) { Text("放弃并关闭", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("继续编辑") } },
+        )
+    }
 }
 
 @Composable

@@ -54,13 +54,16 @@ internal fun NoteExportDialog(
         } else {
             Toast.makeText(context, "未授予存储权限，无法保存到下载目录", Toast.LENGTH_SHORT).show()
         }
+        onDismiss()
     }
     fun saveToDownloads() {
         val legacyGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
             ContextCompat.checkSelfPermission(context, android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q || legacyGranted) {
             saveNoteMarkdownToDownloads(context, title, body)
+            onDismiss()
         } else {
+            // 等权限回调后再关闭弹窗，避免用户还没授权弹窗就消失
             storagePermissionLauncher.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
         }
     }
@@ -94,7 +97,6 @@ internal fun NoteExportDialog(
                     modifier = Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .clickable {
-                            onDismiss()
                             saveToDownloads()
                         }
                         .padding(horizontal = 8.dp, vertical = 12.dp),

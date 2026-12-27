@@ -106,6 +106,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import io.github.wufei.yiqi.core.PickerDate
 import io.github.wufei.yiqi.core.ProjectActions
 import io.github.wufei.yiqi.core.ProjectMath
 import io.github.wufei.yiqi.core.QuickAdd
@@ -498,6 +499,8 @@ fun EditorDialog(
     var priorityTouchedFlag by remember(existing) { mutableStateOf(false) }
     var remindersTouchedFlag by remember(existing) { mutableStateOf(false) }
 
+    var taskDeletedExternally by remember(taskId) { mutableStateOf(false) }
+    var taskPermanentlyDeleted by remember(taskId) { mutableStateOf(false) }
     val hasChanges = title != initialTitle ||
         note != initialNote ||
         doneDraft != initialDone ||
@@ -539,10 +542,22 @@ fun EditorDialog(
     LaunchedEffect(dataVersion) {
         val id = existing?._id ?: return@LaunchedEffect
         val fresh = db.yiqi.tasksQueries.selectTaskById(id).executeAsOneOrNull()
-        if (fresh == null || fresh.deleted != 0L) {
-            if (!hasChanges) onClose()
+        if (fresh == null) {
+            if (!hasChanges) onClose() else {
+                taskPermanentlyDeleted = true
+                taskDeletedExternally = false
+            }
             return@LaunchedEffect
         }
+        if (fresh.deleted != 0L) {
+            if (!hasChanges) onClose() else {
+                taskDeletedExternally = true
+                taskPermanentlyDeleted = false
+            }
+            return@LaunchedEffect
+        }
+        taskDeletedExternally = false
+        taskPermanentlyDeleted = false
         if (!hasChanges) {
             val freshDone = isTaskDoneFlag(fresh.done)
             val freshExec = ProjectMath.TaskExecStatus.normalize(fresh.exec_status, fresh.done)
@@ -723,6 +738,20 @@ fun EditorDialog(
     }
 
     fun saveDraft(returnToIdeas: Boolean = false) {
+        if (existing != null) {
+            // 保存前重新确认目标行仍存活：已移入回收站或已永久删除时不在墓碑上静默覆盖，改为提示对应处理
+            val fresh = db.yiqi.tasksQueries.selectTaskById(existing._id).executeAsOneOrNull()
+            if (fresh == null) {
+                taskPermanentlyDeleted = true
+                taskDeletedExternally = false
+                return
+            }
+            if (fresh.deleted != 0L) {
+                taskDeletedExternally = true
+                taskPermanentlyDeleted = false
+                return
+            }
+        }
         if (title.isNotBlank()) {
             commitEditingSub()
             appendPendingChild()
@@ -758,11 +787,18 @@ fun EditorDialog(
                     reminders = reminders,
                     remindersTouched = remindersTouchedFlag || reminders != originalReminders,
                 )
+                var mergedOk = true
                 db.yiqi.transaction {
-                    saveTaskMerged(existing, patch, subsBaseline, finalSubs, sourceIdeaId, allowDropAttachments)
-                    if (returnToIdeas) {
+                    mergedOk = saveTaskMerged(existing, patch, subsBaseline, finalSubs, sourceIdeaId, allowDropAttachments)
+                    if (mergedOk && returnToIdeas) {
                         IdeaActions.returnTaskToIdea(db, existing._id, System.currentTimeMillis())
                     }
+                }
+                if (!mergedOk) {
+                    val freshAfter = db.yiqi.tasksQueries.selectTaskById(existing._id).executeAsOneOrNull()
+                    taskPermanentlyDeleted = freshAfter == null
+                    taskDeletedExternally = freshAfter != null && freshAfter.deleted != 0L
+                    return
                 }
             } else {
                 val effectiveDue = due ?: if (projectId == null) {
@@ -789,6 +825,50 @@ fun EditorDialog(
     }
 
     val doSave = { saveDraft() }
+    fun restoreAndSave() {
+        val id = existing?._id ?: return
+        if (title.isBlank()) return
+        ProjectActions.restoreMainTask(db, id, System.currentTimeMillis())
+        taskDeletedExternally = false
+        taskPermanentlyDeleted = false
+        saveDraft()
+    }
+    fun saveAsNewTask() {
+        if (title.isBlank()) return
+        commitEditingSub()
+        appendPendingChild()
+        val finalSubs = buildList {
+            addAll(subs.filter { it.title.isNotBlank() }.map { it.copy(existingId = null) })
+            val pending = newSubText.text.trim()
+            if (pending.isNotEmpty()) add(SubDraft(title = pending, done = false))
+        }
+        val effectiveDue = due ?: if (projectId == null) {
+            TaskTime.defaultTodayDueMillis(System.currentTimeMillis(), desktopZone)
+        } else null
+        val effectiveEnd = if (effectiveDue == null) null else end?.takeIf { it > effectiveDue }
+        val effectiveReminders = if (effectiveDue == null) emptyList() else reminders
+        saveTask(
+            existing = null,
+            title = title.trim(),
+            note = note.trimEnd(),
+            priority = priority,
+            due = effectiveDue,
+            end = effectiveEnd,
+            listId = selectedListId,
+            projectId = projectId,
+            reminders = effectiveReminders,
+            originalReminders = emptyList(),
+            subs = finalSubs,
+            sourceIdeaId = sourceIdeaId,
+            allowDropAttachments = allowDropAttachments,
+            done = doneDraft,
+            execStatus = if (doneDraft) ProjectMath.TaskExecStatus.DONE else ProjectMath.TaskExecStatus.normalize(execStatusDraft, 0L),
+            followUpDate = followUpDateDraft,
+        )
+        onSaved?.invoke()
+        DesktopApp.bump()
+        onClose()
+    }
     fun returnOriginalToIdeas() {
         val id = existing?._id ?: return
         IdeaActions.returnTaskToIdea(db, id, System.currentTimeMillis())
@@ -870,6 +950,40 @@ fun EditorDialog(
             },
         ) {
             Column(columnModifier) {
+                if (taskPermanentlyDeleted || taskDeletedExternally) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                            Text(
+                                if (taskPermanentlyDeleted) "该待办已被永久删除" else "该待办已移入回收站",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                            Text(
+                                if (taskPermanentlyDeleted) {
+                                    "当前修改尚未保存。可另存为新待办以保留内容，或放弃修改并关闭。"
+                                } else {
+                                    "当前修改尚未保存。可恢复该待办并保存修改，或放弃修改并关闭。"
+                                },
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (taskPermanentlyDeleted) {
+                                    TextButton(enabled = title.isNotBlank(), onClick = { saveAsNewTask() }) { Text("另存为新待办") }
+                                } else {
+                                    TextButton(enabled = title.isNotBlank(), onClick = { restoreAndSave() }) { Text("恢复并保存") }
+                                }
+                                TextButton(onClick = { onCancel?.invoke(); onClose() }) { Text("放弃并关闭") }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Text(
                         if (existing == null) "新建待办" else "编辑待办",
@@ -963,7 +1077,7 @@ fun EditorDialog(
                                 singleLine = false,
                                 shape = RoundedCornerShape(DesignTokens.card),
                                 modifier = Modifier.weight(1f).focusRequester(titleFocus)
-                                    .onFocusChanged { setInputFocused("title", it.isFocused) },
+                                    .onFocusChanged { setInputFocused("title", it.isFocused) }.trackTextFocus(),
                                 placeholder = { Text("待办内容（Enter 换行，Ctrl+Enter 保存）") },
                                 minLines = 1,
                                 maxLines = 4,
@@ -1370,7 +1484,7 @@ fun EditorDialog(
                                                             } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
                                                                 false
                                                             } else false
-                                                        },
+                                                        }.trackTextFocus(),
                                                 )
                                             } else {
                                                 Box(Modifier.weight(1f).padding(horizontal = 4.dp)) {
@@ -1502,7 +1616,7 @@ fun EditorDialog(
                                                         } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
                                                             false
                                                         } else false
-                                                    },
+                                                    }.trackTextFocus(),
                                                 )
                                                 Spacer(Modifier.width(4.dp))
                                                 TextButton(onClick = ::appendPendingChild) { Text("添加", fontSize = 12.sp) }
@@ -1530,7 +1644,7 @@ fun EditorDialog(
                                             } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
                                                 false
                                             } else false
-                                        },
+                                        }.trackTextFocus(),
                                     )
                                     Spacer(Modifier.width(6.dp))
                                     TextButton(enabled = newSubText.text.isNotBlank(), onClick = { appendNewSub() }) { Text("添加") }
@@ -1545,7 +1659,7 @@ fun EditorDialog(
                             onValueChange = { note = it },
                             shape = RoundedCornerShape(DesignTokens.card),
                             modifier = Modifier.fillMaxWidth()
-                                .onFocusChanged { setInputFocused("note", it.isFocused) },
+                                .onFocusChanged { setInputFocused("note", it.isFocused) }.trackTextFocus(),
                             placeholder = { Text("备注（可选，支持多行说明）") },
                             minLines = 3,
                             maxLines = 6,
@@ -1850,7 +1964,11 @@ fun EditorDialog(
         )
     }
     if (followUpDatePick) {
-        val state = rememberDatePickerState(initialSelectedDateMillis = followUpDateDraft ?: System.currentTimeMillis())
+        val state = rememberDatePickerState(
+            initialSelectedDateMillis = PickerDate.localMillisToUtcPickerMillis(
+                followUpDateDraft ?: System.currentTimeMillis(),
+            ),
+        )
         DatePickerDialog(
             onDismissRequest = { followUpDatePick = false },
             confirmButton = {
@@ -1866,7 +1984,11 @@ fun EditorDialog(
         ) { DatePicker(state) }
     }
     if (datePick) {
-        val state = rememberDatePickerState(initialSelectedDateMillis = due ?: System.currentTimeMillis())
+        val state = rememberDatePickerState(
+            initialSelectedDateMillis = PickerDate.localMillisToUtcPickerMillis(
+                due ?: System.currentTimeMillis(),
+            ),
+        )
         DatePickerDialog(
             onDismissRequest = { datePick = false },
             confirmButton = {
@@ -2128,10 +2250,10 @@ private fun saveTaskMerged(
     subs: List<SubDraft>,
     sourceIdeaId: Long? = null,
     allowDropAttachments: Boolean = true,
-) {
+): Boolean {
     val db = DesktopApp.db
     val now = System.currentTimeMillis()
-    TaskEditMerge.apply(db, existing._id, patch, now)
+    if (TaskEditMerge.apply(db, existing._id, patch, now) == null) return false
     val edits = orderedDraftTree(subs).map { (s, _) ->
         SubtaskEdit(
             key = s.key,
@@ -2143,6 +2265,7 @@ private fun saveTaskMerged(
         )
     }
     SubtaskEditing.saveEditor(db, existing._id, subsBaseline, edits, now)
+    return true
 }
 
 private fun saveTask(

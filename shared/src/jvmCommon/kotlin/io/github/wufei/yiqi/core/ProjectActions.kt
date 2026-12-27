@@ -871,7 +871,7 @@ object ProjectActions {
         }
     }
 
-    /** 恢复项目；[restoreDeletedTasks] = true 时联动恢复同墓碑（`deleted == project.deleted`）的主任务。 */
+    /** 恢复项目；[restoreDeletedTasks] = true 时联动恢复同墓碑（`deleted == project.deleted`）的主任务及其同时间戳软删的提醒。 */
     fun restoreProject(db: Db, projectId: Long, restoreDeletedTasks: Boolean, nowMillis: Long) {
         db.yiqi.transaction {
             val project = db.yiqi.projectsQueries.selectProjectById(projectId).executeAsOneOrNull()
@@ -881,13 +881,30 @@ object ProjectActions {
             db.yiqi.projectsQueries.restoreProject(nowMillis, projectId)
             db.yiqi.project_notesQueries.restoreForProjectByTimestamp(nowMillis, projectId, project.deleted)
             if (restoreDeletedTasks) {
+                val coDeletedTaskIds = db.yiqi.tasksQueries.selectAllTasks().executeAsList()
+                    .filter { it.project_id == projectId && it.deleted == project.deleted }
+                    .map { it._id }
                 db.yiqi.tasksQueries.restoreProjectTasksByTimestamp(nowMillis, projectId, project.deleted)
+                for (taskId in coDeletedTaskIds) {
+                    db.yiqi.remindersQueries.restoreForTaskByTimestamp(nowMillis, taskId, project.deleted)
+                }
             }
         }
     }
 
-    /** 仅删项目策略下，待排期未完成主任务退回想法（合并标题、备注与未删子任务），软删源行与子表保留同步墓碑。 */
+    /**
+     * 仅删项目策略下，待排期未完成主任务退回想法（合并标题、备注与未删子任务），软删源行与子表保留同步墓碑。
+     */
     private fun returnTaskToIdeaInTx(db: Db, task: Tasks, nowMillis: Long) {
+        insertIdeaFromTaskInTx(db, task, nowMillis)
+        db.yiqi.remindersQueries.softDeleteForTask(nowMillis, nowMillis, task._id)
+        db.yiqi.subsQueries.softDeleteForTask(nowMillis, nowMillis, task._id)
+        db.yiqi.tagsQueries.softDeleteForTask(nowMillis, nowMillis, task._id)
+        db.yiqi.tasksQueries.softDeleteTask(nowMillis, nowMillis, task._id)
+    }
+
+    /** 将主任务标题、备注与未删子任务合并为一条想法写入 ideas 表。 */
+    private fun insertIdeaFromTaskInTx(db: Db, task: Tasks, nowMillis: Long) {
         val subs = db.yiqi.subsQueries.selectForTask(task._id).executeAsList()
             .map { it.title to (it.done != 0L) }
         val checklist = subs.mapNotNull { (title, done) ->
@@ -905,10 +922,67 @@ object ProjectActions {
                 updated_at = nowMillis,
             )
         }
-        db.yiqi.remindersQueries.softDeleteForTask(nowMillis, nowMillis, task._id)
-        db.yiqi.subsQueries.softDeleteForTask(nowMillis, nowMillis, task._id)
-        db.yiqi.tagsQueries.softDeleteForTask(nowMillis, nowMillis, task._id)
-        db.yiqi.tasksQueries.softDeleteTask(nowMillis, nowMillis, task._id)
+    }
+
+    // ------------------------------------------------------------------
+    // 回收站永久删除项目（Phase 双端统一清理）
+    // ------------------------------------------------------------------
+
+    data class PurgeProjectResult(
+        val purgedTasks: Int = 0,
+        val convertedToIdeas: Int = 0,
+        val unassignedTasks: Int = 0,
+    )
+
+    /**
+     * 彻底删除已软删项目（回收站单删 / 批量删除 / 清空）：
+     * - 项目名下已软删主任务连同提醒/子任务/标签一并硬删；
+     * - 存活已排期主任务解除 `project_id` 转为普通待办；
+     * - 存活未排期主任务转回想法并硬删，绝不制造 `project_id = NULL && due = NULL` 孤儿任务；
+     * - 清理 `project_notes` 关联行并硬删项目本身。
+     * 对存活项目调用直接返回空结果，绝不误删。
+     */
+    fun purgeProjectHard(db: Db, projectId: Long, nowMillis: Long): PurgeProjectResult {
+        var result = PurgeProjectResult()
+        db.yiqi.transaction {
+            result = purgeProjectHardInTx(db, projectId, nowMillis)
+        }
+        return result
+    }
+
+    /** 事务内版本：供回收站批量 / 清空复用外层事务。 */
+    fun purgeProjectHardInTx(db: Db, projectId: Long, nowMillis: Long): PurgeProjectResult {
+        val project = db.yiqi.projectsQueries.selectProjectById(projectId).executeAsOneOrNull()
+            ?: return PurgeProjectResult()
+        if (project.deleted == 0L) return PurgeProjectResult()
+        val tasks = db.yiqi.tasksQueries.selectAllTasks().executeAsList()
+            .filter { it.project_id == projectId }
+        var purged = 0
+        var converted = 0
+        var unassigned = 0
+        for (t in tasks) {
+            if (t.deleted != 0L) {
+                db.yiqi.remindersQueries.deleteForTask(t._id)
+                db.yiqi.subsQueries.deleteForTask(t._id)
+                db.yiqi.tagsQueries.deleteForTask(t._id)
+                db.yiqi.tasksQueries.deleteTaskHard(t._id)
+                purged++
+            } else if (t.due == null) {
+                insertIdeaFromTaskInTx(db, t, nowMillis)
+                db.yiqi.remindersQueries.deleteForTask(t._id)
+                db.yiqi.subsQueries.deleteForTask(t._id)
+                db.yiqi.tagsQueries.deleteForTask(t._id)
+                db.yiqi.tasksQueries.deleteTaskHard(t._id)
+                converted++
+            } else {
+                db.yiqi.tasksQueries.setTaskProject(null, nowMillis, t._id)
+                db.yiqi.tasksQueries.setTaskSort(0L, nowMillis, t._id)
+                unassigned++
+            }
+        }
+        db.yiqi.project_notesQueries.deleteForProjectHard(projectId)
+        db.yiqi.projectsQueries.deleteProjectHard(projectId)
+        return PurgeProjectResult(purgedTasks = purged, convertedToIdeas = converted, unassignedTasks = unassigned)
     }
 
     // ------------------------------------------------------------------
@@ -1098,11 +1172,19 @@ object ProjectActions {
         }
     }
 
-    /** 从回收站恢复主任务：显式恢复视为用户意图，解除旧版保护并推进真实版本。 */
+    /**
+     * 从回收站恢复主任务：显式恢复视为用户意图，解除旧版保护并推进真实版本；
+     * 同时恢复与任务同一毫秒墓碑软删的提醒（更早被单独删除的旧提醒保持墓碑，不误复活）。
+     */
     fun restoreMainTask(db: Db, taskId: Long, nowMillis: Long) {
         db.yiqi.transaction {
-            LegacyDataGuard.clearTaskProtection(db, db.yiqi.tasksQueries.selectTaskById(taskId).executeAsOneOrNull()?.uuid)
+            val existing = db.yiqi.tasksQueries.selectTaskById(taskId).executeAsOneOrNull()
+            LegacyDataGuard.clearTaskProtection(db, existing?.uuid)
+            val deletedTs = existing?.deleted ?: 0L
             db.yiqi.tasksQueries.restoreTask(nowMillis, taskId)
+            if (deletedTs != 0L) {
+                db.yiqi.remindersQueries.restoreForTaskByTimestamp(nowMillis, taskId, deletedTs)
+            }
         }
     }
 

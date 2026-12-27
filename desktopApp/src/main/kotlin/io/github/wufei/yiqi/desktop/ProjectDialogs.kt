@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import io.github.wufei.yiqi.core.PickerDate
 import io.github.wufei.yiqi.core.ProjectActions
 import io.github.wufei.yiqi.core.ProjectMath
 import io.github.wufei.yiqi.core.ProjectTemplates
@@ -217,7 +218,7 @@ fun ProjectEditorDialog(
                     singleLine = true,
                     shape = RoundedCornerShape(DesignTokens.panel),
                     placeholder = { Text("项目名称（必填）") },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().trackTextFocus(),
                 )
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
@@ -227,7 +228,7 @@ fun ProjectEditorDialog(
                     placeholder = { Text("项目描述（可选）") },
                     minLines = 2,
                     maxLines = 4,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().trackTextFocus(),
                 )
                 Spacer(Modifier.height(12.dp))
                 Text("项目颜色", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.outline)
@@ -355,7 +356,8 @@ fun ProjectEditorDialog(
 
     if (showDatePick) {
         val state = rememberDatePickerState(
-            initialSelectedDateMillis = targetDate?.let { targetDateToUtcMillis(it) } ?: System.currentTimeMillis(),
+            initialSelectedDateMillis = targetDate?.let { targetDateToUtcMillis(it) }
+                ?: PickerDate.localMillisToUtcPickerMillis(System.currentTimeMillis()),
         )
         DatePickerDialog(
             onDismissRequest = { showDatePick = false },
@@ -765,7 +767,9 @@ fun PromoteSubtaskDialog(
     )
 
     if (showDatePick) {
-        val state = rememberDatePickerState(initialSelectedDateMillis = System.currentTimeMillis())
+        val state = rememberDatePickerState(
+            initialSelectedDateMillis = PickerDate.localMillisToUtcPickerMillis(System.currentTimeMillis()),
+        )
         DatePickerDialog(
             onDismissRequest = { showDatePick = false },
             confirmButton = {
@@ -1097,7 +1101,7 @@ fun ProjectTemplatePickerDialog(
                             singleLine = true,
                             shape = RoundedCornerShape(DesignTokens.panel),
                             placeholder = { Text("项目名称（必填）") },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().trackTextFocus(),
                         )
                         OutlinedTextField(
                             value = description,
@@ -1106,7 +1110,7 @@ fun ProjectTemplatePickerDialog(
                             placeholder = { Text("项目描述（可选）") },
                             minLines = 2,
                             maxLines = 3,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().trackTextFocus(),
                         )
                         Text("项目颜色", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                         Row(
@@ -1303,7 +1307,7 @@ fun SaveProjectTemplateDialog(
                     singleLine = true,
                     shape = RoundedCornerShape(DesignTokens.panel),
                     placeholder = { Text("模板名称（必填）") },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().trackTextFocus(),
                 )
                 OutlinedTextField(
                     value = description,
@@ -1312,7 +1316,7 @@ fun SaveProjectTemplateDialog(
                     placeholder = { Text("模板说明（可选）") },
                     minLines = 2,
                     maxLines = 3,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().trackTextFocus(),
                 )
                 if (error.isNotBlank()) Text(error, fontSize = 12.sp, color = Pal.dangerColor(dark))
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -1403,7 +1407,7 @@ fun LinkNoteToProjectDialog(
                     singleLine = true,
                     shape = RoundedCornerShape(DesignTokens.panel),
                     placeholder = { Text("搜索未关联的记事") },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().trackTextFocus(),
                 )
                 if (!loadedUnlinked) {
                     Text("正在加载记事…", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(vertical = 12.dp))

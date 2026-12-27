@@ -104,6 +104,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.wufei.yiqi.core.PickerDate
 import io.github.wufei.yiqi.core.ProjectActions
 import io.github.wufei.yiqi.core.ProjectMath
 import io.github.wufei.yiqi.core.QuickAdd
@@ -1399,7 +1400,9 @@ fun ProjectDetailScreen(
         )
     }
     scheduleDateFor?.let { t ->
-        val state = rememberDatePickerState(initialSelectedDateMillis = t.due ?: System.currentTimeMillis())
+        val state = rememberDatePickerState(
+            initialSelectedDateMillis = PickerDate.localMillisToUtcPickerMillis(t.due ?: System.currentTimeMillis()),
+        )
         DatePickerDialog(
             onDismissRequest = { scheduleDateFor = null },
             confirmButton = {
@@ -1511,7 +1514,7 @@ private fun MainTaskTreeCard(
                         if (done) Icon(Icons.Filled.Check, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onPrimary)
                     }
                 }
-                Column(Modifier.weight(1f)) {
+                Column(Modifier.weight(1f).clickable(onClick = onEdit)) {
                     Text(
                         t.title,
                         fontSize = 15.sp,
@@ -2115,7 +2118,7 @@ fun ProjectEditorSheet(
     if (showDatePick) {
         val state = rememberDatePickerState(
             initialSelectedDateMillis = targetDate?.let { projectTargetToUtcMillis(it) }
-                ?: System.currentTimeMillis(),
+                ?: PickerDate.localMillisToUtcPickerMillis(System.currentTimeMillis()),
         )
         DatePickerDialog(
             onDismissRequest = { showDatePick = false },
@@ -2153,6 +2156,8 @@ fun ProjectMenuDialog(
     onReopen: () -> Unit,
     onMoveUp: () -> Unit = {},
     onMoveDown: () -> Unit = {},
+    canMoveUp: Boolean = true,
+    canMoveDown: Boolean = true,
     onDelete: () -> Unit,
 ) {
     AlertDialog(
@@ -2162,8 +2167,8 @@ fun ProjectMenuDialog(
             Column {
                 MenuRow(Icons.Filled.Edit, "编辑项目") { onDismiss(); onEdit() }
                 MenuRow(IcPushPin, if (project.pin == 0L) "置顶" else "取消置顶") { onDismiss(); onTogglePin() }
-                MenuRow(Icons.Filled.KeyboardArrowUp, "上移") { onDismiss(); onMoveUp() }
-                MenuRow(Icons.Filled.KeyboardArrowDown, "下移") { onDismiss(); onMoveDown() }
+                if (canMoveUp) MenuRow(Icons.Filled.KeyboardArrowUp, "上移") { onDismiss(); onMoveUp() }
+                if (canMoveDown) MenuRow(Icons.Filled.KeyboardArrowDown, "下移") { onDismiss(); onMoveDown() }
                 if (project.status == ProjectMath.ProjectStatus.ACTIVE) {
                     MenuRow(Icons.Filled.Check, "完成项目") { onDismiss(); onComplete() }
                     MenuRow(Icons.AutoMirrored.Filled.List, "归档项目") { onDismiss(); onArchive() }

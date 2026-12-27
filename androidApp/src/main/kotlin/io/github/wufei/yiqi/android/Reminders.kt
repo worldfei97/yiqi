@@ -14,6 +14,8 @@ import io.github.wufei.yiqi.core.HabitMath
 import io.github.wufei.yiqi.core.ReminderScanner
 import io.github.wufei.yiqi.core.TaskTime
 import io.github.wufei.yiqi.db.Habits
+import kotlinx.datetime.atTime
+import kotlinx.datetime.toInstant
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -85,7 +87,16 @@ object Reminders {
         val allHabits = app.db.yiqi.habitsQueries.selectAllHabits().executeAsList()
         for (h in allHabits) {
             habitAlarmPendingIntent(context, h._id)?.let { am.cancel(it) }
+            if (h.deleted != 0L || h.archived != 0L || h.remind_time == null) {
+                habitSnoozePendingIntent(context, h._id)?.let { am.cancel(it) }
+            }
         }
+        // 裁剪已失效/过期的已触发记录，避免 prefs 无限增长
+        val activeHabitIds = allHabits.asSequence()
+            .filter { it.deleted == 0L && it.archived == 0L && it.remind_time != null }
+            .map { it._id }
+            .toHashSet()
+        pruneFiredPrefs(context, activeRows.mapTo(HashSet()) { it._id }, activeHabitIds, now)
         val logsByHabit = app.db.yiqi.habit_logsQueries.selectAllLogs().executeAsList()
             .filter { it.deleted == 0L }
             .groupBy { it.habit }
@@ -134,6 +145,9 @@ object Reminders {
                     app.prefs.edit().putLong(PREF_LAST_SCHEDULED, now).apply()
                 }
             }
+        } else {
+            // 习惯已删除/归档/关闭提醒：同步清理残留的贪睡闹钟
+            habitSnoozePendingIntent(context, habitId)?.let { am.cancel(it) }
         }
         KeepAliveService.sync(context)
     }
@@ -233,6 +247,75 @@ object Reminders {
 
     fun cancelHabitNotification(context: Context, habitId: Long) {
         context.getSystemService(android.app.NotificationManager::class.java).cancel("habit", habitId.toInt())
+    }
+
+    // ------------------------------------------------------------------
+    // 已触发/已关闭触发点记录（防止维护任务对同一触发点重复补偿推送）
+    // ------------------------------------------------------------------
+
+    private const val PREF_FIRED_TASK_PREFIX = "fired_task:"
+    private const val PREF_FIRED_HABIT_PREFIX = "fired_habit:"
+    private const val FIRED_KEY_RETENTION_MS = 7L * 24L * 60L * 60L * 1000L
+
+    /** 待办提醒当前触发点：snooze 优先，否则 due - minutes。 */
+    internal fun taskTriggerMillis(app: App, reminderId: Long): Long? {
+        val row = app.db.yiqi.remindersQueries.selectAllReminders().executeAsList()
+            .firstOrNull { it._id == reminderId } ?: return null
+        val due = app.db.yiqi.tasksQueries.selectTaskById(row.task).executeAsOneOrNull()?.due ?: return null
+        return row.snooze ?: (due - row.minutes * 60_000L)
+    }
+
+    /** 习惯今日提醒触发点（今天 remind_time 对应的本地毫秒）。 */
+    internal fun habitTodayTriggerMillis(habit: Habits, nowMillis: Long): Long? {
+        val minute = habit.remind_time?.toInt() ?: return null
+        if (minute !in 0 until 1440) return null
+        return HabitMath.todayDate(nowMillis, Ui.zone)
+            .atTime(minute / 60, minute % 60)
+            .toInstant(Ui.zone)
+            .toEpochMilliseconds()
+    }
+
+    internal fun markTaskFired(context: Context, reminderId: Long, triggerMillis: Long) {
+        context.app.prefs.edit().putLong(PREF_FIRED_TASK_PREFIX + reminderId, triggerMillis).apply()
+    }
+
+    internal fun markHabitFired(context: Context, habitId: Long, triggerMillis: Long) {
+        context.app.prefs.edit().putLong(PREF_FIRED_HABIT_PREFIX + habitId, triggerMillis).apply()
+    }
+
+    internal fun isTaskFired(context: Context, reminderId: Long, triggerMillis: Long): Boolean =
+        context.app.prefs.getLong(PREF_FIRED_TASK_PREFIX + reminderId, Long.MIN_VALUE) == triggerMillis
+
+    internal fun isHabitFired(context: Context, habitId: Long, triggerMillis: Long): Boolean =
+        context.app.prefs.getLong(PREF_FIRED_HABIT_PREFIX + habitId, Long.MIN_VALUE) == triggerMillis
+
+    /** 仅保留仍在活跃集合中且未超过保留期的已触发记录。 */
+    internal fun pruneFiredPrefs(
+        context: Context,
+        activeTaskIds: Set<Long>,
+        activeHabitIds: Set<Long>,
+        nowMillis: Long,
+    ) {
+        val prefs = context.app.prefs
+        val editor = prefs.edit()
+        for ((key, value) in prefs.all) {
+            val ts = (value as? Long) ?: continue
+            when {
+                key.startsWith(PREF_FIRED_TASK_PREFIX) -> {
+                    val id = key.removePrefix(PREF_FIRED_TASK_PREFIX).toLongOrNull()
+                    if (id == null || id !in activeTaskIds || nowMillis - ts > FIRED_KEY_RETENTION_MS) {
+                        editor.remove(key)
+                    }
+                }
+                key.startsWith(PREF_FIRED_HABIT_PREFIX) -> {
+                    val id = key.removePrefix(PREF_FIRED_HABIT_PREFIX).toLongOrNull()
+                    if (id == null || id !in activeHabitIds || nowMillis - ts > FIRED_KEY_RETENTION_MS) {
+                        editor.remove(key)
+                    }
+                }
+            }
+        }
+        editor.apply()
     }
 
     /** 通知正文只由全局开关决定（旧版语义）；抽纯函数供仪器断言两分支。 */
@@ -373,24 +456,32 @@ class AlarmReceiver : BroadcastReceiver() {
             }
             Reminders.ACTION_COMPLETE -> {
                 val id = reminderId(intent) ?: return
+                val trigger = Reminders.taskTriggerMillis(app, id)
                 val row = app.db.yiqi.remindersQueries.selectAllReminders().executeAsList().firstOrNull { it._id == id }
                 if (row != null) {
                     app.db.yiqi.tasksQueries.markCompleted(System.currentTimeMillis(), System.currentTimeMillis(), row.task)
                 }
+                if (trigger != null) Reminders.markTaskFired(context, id, trigger)
                 ReminderAlarmService.stopFor(context, "task:$id")
                 Reminders.cancelNotification(context, id)
                 Reminders.rescheduleAll(context)
+                app.notifyDataChanged()
             }
             Reminders.ACTION_SNOOZE -> {
                 val id = reminderId(intent) ?: return
                 val now = System.currentTimeMillis()
+                val trigger = Reminders.taskTriggerMillis(app, id)
                 app.db.yiqi.remindersQueries.setSnooze(now + 10 * 60000L, now, id)
+                if (trigger != null) Reminders.markTaskFired(context, id, trigger)
                 ReminderAlarmService.stopFor(context, "task:$id")
                 Reminders.cancelNotification(context, id)
                 Reminders.rescheduleAll(context)
+                app.notifyDataChanged()
             }
             Reminders.ACTION_DISMISS -> {
                 val id = reminderId(intent) ?: return
+                val trigger = Reminders.taskTriggerMillis(app, id)
+                if (trigger != null) Reminders.markTaskFired(context, id, trigger)
                 ReminderAlarmService.stopFor(context, "task:$id")
                 Reminders.cancelNotification(context, id)
             }
@@ -401,20 +492,36 @@ class AlarmReceiver : BroadcastReceiver() {
                 if (habit != null && habit.deleted == 0L) {
                     val ymd = HabitMath.todayYmd(now, Ui.zone).toLong()
                     HabitCheckIn.incrementDay(app.db, habit, ymd, 1, now)
+                    Reminders.habitTodayTriggerMillis(habit, now)?.let {
+                        Reminders.markHabitFired(context, habitId, it)
+                    }
                 }
                 ReminderAlarmService.stopFor(context, "habit:$habitId")
                 Reminders.cancelHabitNotification(context, habitId)
                 Reminders.cancelHabitSnooze(context, habitId)
                 Reminders.rescheduleHabit(context, habitId)
+                app.notifyDataChanged()
             }
             Reminders.ACTION_HABIT_SNOOZE -> {
                 val habitId = reminderId(intent) ?: return
+                val now = System.currentTimeMillis()
+                app.db.yiqi.habitsQueries.selectHabitById(habitId).executeAsOneOrNull()?.let { habit ->
+                    Reminders.habitTodayTriggerMillis(habit, now)?.let {
+                        Reminders.markHabitFired(context, habitId, it)
+                    }
+                }
                 Reminders.scheduleHabitSnooze(context, habitId)
                 ReminderAlarmService.stopFor(context, "habit:$habitId")
                 Reminders.cancelHabitNotification(context, habitId)
             }
             Reminders.ACTION_HABIT_DISMISS -> {
                 val habitId = reminderId(intent) ?: return
+                val now = System.currentTimeMillis()
+                app.db.yiqi.habitsQueries.selectHabitById(habitId).executeAsOneOrNull()?.let { habit ->
+                    Reminders.habitTodayTriggerMillis(habit, now)?.let {
+                        Reminders.markHabitFired(context, habitId, it)
+                    }
+                }
                 ReminderAlarmService.stopFor(context, "habit:$habitId")
                 Reminders.cancelHabitNotification(context, habitId)
             }
@@ -435,6 +542,12 @@ class AlarmReceiver : BroadcastReceiver() {
                         return
                     }
                     app.prefs.edit().putLong(Reminders.PREF_LAST_FIRED, now).apply()
+                    // 仅对常规闹钟记录已触发时间戳，避免跨午夜的延后闹钟误吞次日提醒补偿
+                    if (intent.data?.host != "snooze") {
+                        Reminders.habitTodayTriggerMillis(habit, now)?.takeIf { it <= now }?.let {
+                            Reminders.markHabitFired(context, habitId, it)
+                        }
+                    }
                     Reminders.rescheduleHabit(context, habitId)
                     if (app.prefs.getBoolean(Reminders.PREF_ALARM_STRONG, true)) {
                         runCatching {
@@ -449,6 +562,9 @@ class AlarmReceiver : BroadcastReceiver() {
                 }
                 val id = reminderId(intent) ?: return
                 app.prefs.edit().putLong(Reminders.PREF_LAST_FIRED, System.currentTimeMillis()).apply()
+                Reminders.taskTriggerMillis(app, id)?.let {
+                    Reminders.markTaskFired(context, id, it)
+                }
                 if (app.prefs.getBoolean(Reminders.PREF_ALARM_STRONG, true)) {
                     runCatching {
                         ContextCompat.startForegroundService(context, ReminderAlarmService.startIntent(context, id))

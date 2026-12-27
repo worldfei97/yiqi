@@ -392,7 +392,7 @@ fun DesktopSearchBox(
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     modifier = Modifier.fillMaxWidth()
                         .focusRequester(focusRequester)
-                        .onFocusChanged { focused = it.hasFocus },
+                        .onFocusChanged { focused = it.hasFocus }.trackTextFocus(),
                 )
             }
             if (value.isNotEmpty()) {
@@ -619,7 +619,7 @@ fun DesktopQuickCaptureWindow(
     onClose: () -> Unit,
 ) {
     var input by remember { mutableStateOf(TextFieldValue("")) }
-    var captureMode by remember(seq) { mutableStateOf(QuickCaptureMode.IDEA) }
+    var captureMode by remember { mutableStateOf(QuickCaptureMode.IDEA) }
     var pendingAttachments by remember { mutableStateOf<List<StagedDesktopMedia>>(emptyList()) }
     var pasteHint by remember { mutableStateOf("") }
     var confirmOpenMainDiscard by remember { mutableStateOf(false) }
@@ -917,7 +917,7 @@ fun DesktopQuickCaptureWindow(
                                         else -> false
                                     }
                                 } else false
-                            },
+                            }.trackTextFocus(),
                         maxLines = 4,
                     )
 

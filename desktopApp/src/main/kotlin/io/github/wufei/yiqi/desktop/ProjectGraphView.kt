@@ -1515,7 +1515,7 @@ private fun GraphAddSubtaskCard(
                         } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape && !ev.imeComposing(tfv.composition)) {
                             onCancel(); true
                         } else false
-                    },
+                    }.trackTextFocus(),
                     decorationBox = { inner ->
                         Box(contentAlignment = Alignment.CenterStart) {
                             if (tfv.text.isEmpty()) Text("子任务名称，回车确认", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)

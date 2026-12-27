@@ -130,6 +130,10 @@ class ReminderAlarmActivity : ComponentActivity() {
                             val habit = app.db.yiqi.habitsQueries.selectHabitById(habitId).executeAsOneOrNull()
                             if (habit != null && habit.deleted == 0L) {
                                 HabitCheckIn.incrementDay(app.db, habit, HabitMath.todayYmd(now, Ui.zone).toLong(), 1, now)
+                                Reminders.habitTodayTriggerMillis(habit, now)?.let {
+                                    Reminders.markHabitFired(this, habitId, it)
+                                }
+                                app.notifyDataChanged()
                             }
                             Reminders.cancelHabitNotification(this, habitId)
                             Reminders.cancelHabitSnooze(this, habitId)
@@ -138,7 +142,10 @@ class ReminderAlarmActivity : ComponentActivity() {
                         } else {
                             if (taskId > 0L) {
                                 val now = System.currentTimeMillis()
+                                val trigger = if (reminderId > 0L) Reminders.taskTriggerMillis(app, reminderId) else null
                                 app.db.yiqi.tasksQueries.markCompleted(now, now, taskId)
+                                if (reminderId > 0L && trigger != null) Reminders.markTaskFired(this, reminderId, trigger)
+                                app.notifyDataChanged()
                             }
                             if (reminderId > 0L) Reminders.cancelNotification(this, reminderId)
                             ReminderAlarmService.stopFor(this, alarmKey())
@@ -148,13 +155,22 @@ class ReminderAlarmActivity : ComponentActivity() {
                     },
                     onSnooze = {
                         if (isHabit) {
+                            val now = System.currentTimeMillis()
+                            app.db.yiqi.habitsQueries.selectHabitById(habitId).executeAsOneOrNull()?.let { habit ->
+                                Reminders.habitTodayTriggerMillis(habit, now)?.let {
+                                    Reminders.markHabitFired(this, habitId, it)
+                                }
+                            }
                             Reminders.scheduleHabitSnooze(this, habitId)
                             Reminders.cancelHabitNotification(this, habitId)
                             ReminderAlarmService.stopFor(this, alarmKey())
                         } else {
                             if (reminderId > 0L) {
                                 val now = System.currentTimeMillis()
+                                val trigger = Reminders.taskTriggerMillis(app, reminderId)
                                 app.db.yiqi.remindersQueries.setSnooze(now + 10 * 60000L, now, reminderId)
+                                if (trigger != null) Reminders.markTaskFired(this, reminderId, trigger)
+                                app.notifyDataChanged()
                                 Reminders.cancelNotification(this, reminderId)
                             }
                             ReminderAlarmService.stopFor(this, alarmKey())
@@ -163,9 +179,18 @@ class ReminderAlarmActivity : ComponentActivity() {
                         finish()
                     },
                     onDismiss = {
+                        val now = System.currentTimeMillis()
                         if (isHabit) {
+                            app.db.yiqi.habitsQueries.selectHabitById(habitId).executeAsOneOrNull()?.let { habit ->
+                                Reminders.habitTodayTriggerMillis(habit, now)?.let {
+                                    Reminders.markHabitFired(this, habitId, it)
+                                }
+                            }
                             Reminders.cancelHabitNotification(this, habitId)
                         } else if (reminderId > 0L) {
+                            Reminders.taskTriggerMillis(app, reminderId)?.let {
+                                Reminders.markTaskFired(this, reminderId, it)
+                            }
                             Reminders.cancelNotification(this, reminderId)
                         }
                         ReminderAlarmService.stopFor(this, alarmKey())

@@ -3,6 +3,7 @@ package io.github.wufei.yiqi.android
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -295,7 +296,7 @@ private fun TimelineCard(
             .semantics { contentDescription = "$timeLabel ${task.title}" }
             // 跨天延续块禁用整体拖动：它的 due 属于之前日期，拖拽会把开始时间改写成今日 0 点
             .then(if (singleDay && !block.fromPrev) Modifier.pointerInput(task._id, task.due, task.end, day, pxPerMin) {
-                detectVerticalDragGestures(
+                detectDragGesturesAfterLongPress(
                     onDragStart = {
                         moveDragging = true
                         moveDragPx = 0f
@@ -317,9 +318,9 @@ private fun TimelineCard(
                         moveDragPx = 0f
                         currentOnReschedule(task, day, finalRange.startMinute, finalRange.endMinute)
                     },
-                    onVerticalDrag = { change, dragAmount ->
+                    onDrag = { change, dragAmount ->
                         change.consume()
-                        moveDragPx += dragAmount
+                        moveDragPx += dragAmount.y
                         val next = TimelineDragMath.moveRange(block.origStart, block.origEnd, moveDragPx, pxPerMin).startMinute
                         if (next != lastSnappedMark) {
                             lastSnappedMark = next

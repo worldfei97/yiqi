@@ -199,7 +199,7 @@ fun SyncSettingsSection(
                             isError = serverUrlError != null,
                             shape = RoundedCornerShape(16.dp),
                             colors = softFieldColors(),
-                            modifier = mod,
+                            modifier = mod.trackTextFocus(),
                         )
                     }
                     val emailField: @Composable (Modifier) -> Unit = { mod ->
@@ -210,7 +210,7 @@ fun SyncSettingsSection(
                             singleLine = true,
                             shape = RoundedCornerShape(16.dp),
                             colors = softFieldColors(),
-                            modifier = mod,
+                            modifier = mod.trackTextFocus(),
                         )
                     }
                     val passwordField: @Composable (Modifier) -> Unit = { mod ->
@@ -235,7 +235,7 @@ fun SyncSettingsSection(
                                 } else {
                                     false
                                 }
-                            },
+                            }.trackTextFocus(),
                         )
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {

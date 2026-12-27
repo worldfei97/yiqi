@@ -102,7 +102,7 @@ internal fun SavedViewsDialog(
                     OutlinedTextField(
                         value = name, onValueChange = { name = it.take(32) },
                         label = { Text("视图名称") }, singleLine = true, isError = duplicate,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().trackTextFocus(),
                     )
                     if (duplicate) Text("名称已存在，请换一个名称", color = MaterialTheme.colorScheme.error)
                 } else {

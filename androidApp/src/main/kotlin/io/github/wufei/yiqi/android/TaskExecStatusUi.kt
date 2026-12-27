@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.wufei.yiqi.core.PickerDate
 import io.github.wufei.yiqi.core.ProjectMath
 import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.DayOfWeek
@@ -165,7 +166,9 @@ internal fun FollowUpDatePickerDialog(
 
     if (showDatePick) {
         val state = rememberDatePickerState(
-            initialSelectedDateMillis = currentMillis ?: followUpMillisAt(today.plus(DatePeriod(days = 1))),
+            initialSelectedDateMillis = PickerDate.localMillisToUtcPickerMillis(
+                currentMillis ?: followUpMillisAt(today.plus(DatePeriod(days = 1))),
+            ),
         )
         DatePickerDialog(
             onDismissRequest = { showDatePick = false; onDismiss() },

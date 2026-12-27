@@ -323,7 +323,7 @@ internal fun ColorPickerSection(
                             },
                             prefix = { Text("#") },
                             singleLine = true,
-                            modifier = Modifier.width(120.dp),
+                            modifier = Modifier.width(120.dp).trackTextFocus(),
                         )
                     }
                     Text("明度", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
@@ -476,7 +476,7 @@ fun NewListDialog(
                                 } else {
                                     false
                                 }
-                            },
+                            }.trackTextFocus(),
                     )
                     ColorPickerSection(selectedArgb = chosenColor, onSelect = { chosenColor = it })
                     Text("图标", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
@@ -567,7 +567,7 @@ fun RenameListDialog(list: Lists, onClose: () -> Unit) {
                         } else {
                             false
                         }
-                    },
+                    }.trackTextFocus(),
             )
         },
         confirmButton = {
