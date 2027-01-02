@@ -1,6 +1,5 @@
 package io.github.wufei.yiqi.desktop
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -94,7 +93,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.jsonObject
 import java.awt.event.KeyEvent as AwtKeyEvent
 
-/** Windows 设置主工作区：7 分类响应导航（宽屏左侧栏 / 窄屏顶部横向条），所有表单与协程状态提升至顶层避免切分类丢失。 */
+/** Windows 设置主工作区：6 分类响应导航（宽屏左侧栏 / 窄屏顶部横向条），所有表单与协程状态提升至顶层避免切分类丢失。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsPane(
@@ -563,106 +562,6 @@ fun SettingsPane(
                                     }
                                 }
                             }
-                        }
-                    }
-                }
-            }
-            SettingsCategory.PET -> {
-                SettingsSectionLabel("桌面桌宠")
-                SettingsGroupCard {
-                    val petEnabled = DesktopPetController.enabled.value
-                    val activePet = DesktopPetController.character.value
-                    val petBubbleYiqi = DesktopPetController.bubbleForYiqiReminders.value
-                    val petHideFs = DesktopPetController.hideOnFullscreen.value
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Column(Modifier.weight(1f)) {
-                                Text("启用桌面 2.5D 桌宠", fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                                Text(
-                                    if (petEnabled && DesktopPetController.fullscreenHidden.value) {
-                                        "当前检测到全屏应用，桌宠已自动暂时隐身"
-                                    } else {
-                                        "常驻任务栏上方陪伴，支持自定义间隔/每日提醒、番茄专注与今日待办打卡"
-                                    },
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.outline,
-                                )
-                            }
-                            Switch(petEnabled, onCheckedChange = { DesktopPetController.setEnabled(it) })
-                        }
-                        HorizontalDivider(color = divColor)
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("当前桌宠角色", fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                PetCharacter.entries.forEach { ch ->
-                                    val selected = ch == activePet
-                                    val portrait = remember(ch) { PetAssetCache.portraitOf(ch) }
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(DesignTokens.card))
-                                            .background(
-                                                if (selected) Color(ch.themeHex).copy(alpha = 0.16f)
-                                                else Pal.subtleSurfaceBg(dark),
-                                            )
-                                            .border(
-                                                if (selected) 1.5.dp else 0.dp,
-                                                if (selected) Color(ch.themeHex) else Color.Transparent,
-                                                RoundedCornerShape(DesignTokens.card),
-                                            )
-                                            .clickable { DesktopPetController.selectCharacter(ch) }
-                                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                                    ) {
-                                        if (portrait != null) {
-                                            Image(
-                                                bitmap = portrait,
-                                                contentDescription = ch.displayName,
-                                                modifier = Modifier.size(22.dp).clip(CircleShape),
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                        }
-                                        Text(
-                                            ch.displayName,
-                                            fontSize = 12.sp,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        HorizontalDivider(color = divColor)
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Column(Modifier.weight(1f)) {
-                                Text("意栖提醒联动桌宠气泡", fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                                Text("待办与习惯到点时由桌宠气泡同步播报，可直接点完成或打卡 +1", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
-                            }
-                            Switch(petBubbleYiqi, onCheckedChange = { DesktopPetController.setBubbleForYiqiReminders(it) })
-                        }
-                        HorizontalDivider(color = divColor)
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Column(Modifier.weight(1f)) {
-                                Text("全屏应用时自动隐藏", fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                                Text("玩全屏游戏或全屏看视频时自动隐身，退出后恢复", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
-                            }
-                            Switch(petHideFs, onCheckedChange = { DesktopPetController.setHideOnFullscreen(it) })
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Text("专注写作时隐藏桌宠", fontSize = 15.sp, modifier = Modifier.weight(1f))
-                            Switch(DesktopPetController.hideWhileWriting.value, onCheckedChange = {
-                                DesktopPetController.hideWhileWriting.value = it
-                                DesktopApp.setPref("pet_hide_writing", it.toString())
-                            })
-                        }
-                        HorizontalDivider(color = divColor)
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedButton(
-                                enabled = petEnabled,
-                                onClick = { DesktopPetController.openPanel(PetPanelTab.REMINDER) },
-                            ) { Text("打开桌宠提醒面板") }
-                            OutlinedButton(
-                                enabled = petEnabled,
-                                onClick = { DesktopPetController.resetToBottomRight() },
-                            ) { Text("归位屏幕右下角") }
                         }
                     }
                 }
@@ -1772,7 +1671,6 @@ internal fun matchingSettings(query: String): List<SettingsCategory> = SettingsC
         SettingsCategory.APPEARANCE -> "主题 浅色 深色 字号 文字大小 密度 布局 强调色 动效"
         SettingsCategory.REMINDERS -> "通知 闹钟 强提醒 开机自启 时长 系统"
         SettingsCategory.SHORTCUTS -> "全局热键 速记 快捷键 Ctrl"
-        SettingsCategory.PET -> "宠物 桌宠 番茄钟 全屏 专注 写作 隐藏 VRM 角色"
         SettingsCategory.SYNC -> "登录 注册 设备 服务器 同步 账号 待上传"
         SettingsCategory.BACKUP -> "导入 导出 还原 备份 恢复 自动 回收站 ZIP"
         SettingsCategory.ABOUT -> "版本 关于 意栖"

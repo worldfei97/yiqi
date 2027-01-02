@@ -816,7 +816,6 @@ fun EditorDialog(
             }
             if (!returnToIdeas && existing != null && doneDraft != wasDone) {
                 onToggleTaskDone?.invoke(existing._id, doneDraft)
-                if (doneDraft) DesktopPetController.onYiqiGoalCompleted(title.trim())
             }
             onSaved?.invoke()
             DesktopApp.bump()

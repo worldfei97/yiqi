@@ -33,7 +33,6 @@
 - [路线图与阶段记录](roadmap.md)
 - [Android 端 UI/UX 巡检记录（历史）](android-ui-ux-polish.md)
 - [Windows 桌面端 UI 与交互规范（v1.0/v1.2 历史基线）](desktop-ui-ux-polish.md)
-- [3D 桌宠渲染（VRM）架构与取舍](pet3d.md)
 - [旧版单机安卓记录](legacy.md)
 - [阶段 A](phase-a.md) · [阶段 B](phase-b.md) · [阶段 C](phase-c.md) · [阶段 D](phase-d.md)
 

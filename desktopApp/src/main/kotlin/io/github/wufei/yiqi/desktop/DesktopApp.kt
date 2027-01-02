@@ -684,7 +684,6 @@ object DesktopApp {
         startupError.value = null
         runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
         val dbFile = File(dataDir, "tasks.db")
-        val firstLaunch = !dbFile.exists() && !prefsFile().exists() && !File(dataDir, "pet.json").exists()
         try {
             writePreUpgradeDbCopyIfNeeded(dbFile)
         } catch (t: Throwable) {
@@ -738,10 +737,6 @@ object DesktopApp {
             servicesStarted = true
             startTray()
             startHotkey(prefHotkeySpec())
-            if (firstLaunch) setPref("pet_choice_pending", "true")
-            DesktopPetController.offerPet.value = prefValue("pet_choice_pending").toBoolean()
-            DesktopPetController.hideWhileWriting.value = prefValue("pet_hide_writing").toBoolean()
-            DesktopPetController.init()
             scheduler.scheduleAtFixedRate({ runCatching { periodicTick() } }, 10, 15, TimeUnit.SECONDS)
         }
         startupReady.value = true
@@ -1273,7 +1268,6 @@ object DesktopApp {
                 pendingAlertCount.value = 0
                 activeAlert.value = null
                 activeToast.value = null
-                DesktopPetController.syncClearYiqiReminder()
             }
         }
     }
@@ -1332,11 +1326,6 @@ object DesktopApp {
                 }
                 if (activeToast.value?.let { it.isHabit && it.habitId == habitId } == true) {
                     activeToast.value = null
-                    changed = true
-                }
-                val petAlert = DesktopPetController.activeAlert.value
-                if (petAlert is PetBubbleAlert.Yiqi && petAlert.alert.isHabit && petAlert.alert.habitId == habitId) {
-                    DesktopPetController.syncClearYiqiReminder()
                     changed = true
                 }
                 val removedQueued = reminderQueue.removeAllWhere { it.isHabit && it.habitId == habitId }
@@ -1461,77 +1450,28 @@ object DesktopApp {
         }
     }
 
-    /** 弹出队列中的下一条提醒（当前已有提醒展示时不打扰）；强提醒模式弹置顶窗并联动桌宠，弱提醒模式优先桌宠气泡接管。 */
+    /** 弹出队列中的下一条提醒（当前已有提醒展示时不打扰）；强提醒模式弹置顶窗，弱提醒模式弹 Toast。 */
     private fun showNextQueuedReminder() {
-        val hasActive = activeAlert.value != null || activeToast.value != null || DesktopPetController.hasActiveYiqiReminder()
+        val hasActive = activeAlert.value != null || activeToast.value != null
         val next = reminderQueue.pollNextIfIdle(hasActive) ?: return
         pendingAlertCount.value = reminderQueue.pendingCount()
         if (next.isSummary) {
             // 错过汇总保持原本的轻提示呈现（强提醒模式下也不弹置顶闹钟窗）
             audioAlertExecutor.execute { runCatching { WindowsAudio.playAlertTone() } }
-            if (!DesktopPetController.presentYiqiReminder(next, strongMode = false)) {
-                activeToast.value = next
-            }
+            activeToast.value = next
         } else if (prefStrongReminder()) {
             startAlarmSoundLoop()
             activeAlert.value = next
-            DesktopPetController.presentYiqiReminder(next, strongMode = true)
         } else {
             audioAlertExecutor.execute { runCatching { WindowsAudio.playAlertTone() } }
-            if (!DesktopPetController.presentYiqiReminder(next, strongMode = false)) {
-                activeToast.value = next
-            }
+            activeToast.value = next
         }
     }
 
     private fun clearReminderAndShowNext(clear: () -> Unit) {
         stopAlarmSoundLoop()
         clear()
-        DesktopPetController.syncClearYiqiReminder()
         showNextQueuedReminder()
-    }
-
-    fun completeYiqiAlertFromPet(alert: ReminderAlert) {
-        clearReminderAndShowNext { activeAlert.value = null; activeToast.value = null }
-        if (!alert.isTest && alert.taskId > 0L) {
-            val now = System.currentTimeMillis()
-            db.yiqi.tasksQueries.markCompleted(now, now, alert.taskId)
-            bump()
-            DesktopPetController.onYiqiGoalCompleted(alert.title)
-        }
-    }
-
-    fun snoozeYiqiAlertFromPet(alert: ReminderAlert, minutes: Int) {
-        if (!alert.isTest && alert.reminderId > 0L) {
-            val now = System.currentTimeMillis()
-            val snoozeAt = now + minutes * 60_000L
-            db.yiqi.remindersQueries.setSnooze(snoozeAt, now, alert.reminderId)
-            fired.remove(alert.reminderId)
-            bump()
-        }
-        val hadPending = reminderQueue.pendingCount() > 0
-        clearReminderAndShowNext { activeAlert.value = null; activeToast.value = null }
-        if (!hadPending) {
-            DesktopPetController.showBubble("好的，${minutes} 分钟后再提醒你~", 2200L)
-        }
-    }
-
-    fun checkInHabitFromPet(alert: ReminderAlert) {
-        clearReminderAndShowNext { activeAlert.value = null; activeToast.value = null }
-        if (!alert.isTest && alert.isHabit && alert.habitId > 0L) {
-            val now = System.currentTimeMillis()
-            val habit = db.yiqi.habitsQueries.selectHabitById(alert.habitId).executeAsOneOrNull()
-            if (habit != null && habit.deleted == 0L) {
-                val ymd = HabitMath.todayYmd(now, desktopZone)
-                incrementHabitCount(habit, ymd, +1, now)
-                bump()
-                DesktopPetController.onYiqiGoalCompleted(habit.title)
-            }
-        }
-    }
-
-    fun dismissYiqiAlertFromPet() {
-        clearReminderAndShowNext { activeAlert.value = null; activeToast.value = null }
     }
 
     private fun prefsFile() = File(dataDir, "settings.properties")
@@ -1737,7 +1677,6 @@ object DesktopApp {
         exitStarted = true
         exiting = true
         val cleanup: () -> Unit = {
-            DesktopPetController.shutdown()
             WindowsAudioRecorder.cancelAll()
             DesktopAudioPlayer.stop()
             stopAlarmSoundLoop()

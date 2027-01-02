@@ -24,7 +24,8 @@ class DesktopWorkflowTest {
         assertEquals(0f, timelineStartMinute(true, 15, null, 600f))
         assertEquals("今天暂无安排", taskListEmptyText("today", ""))
         assertEquals(listOf(SettingsCategory.APPEARANCE), matchingSettings("字号"))
-        assertEquals(listOf(SettingsCategory.PET), matchingSettings("vrm"))
+        assertTrue(matchingSettings("vrm").isEmpty())
+        assertEquals(listOf(SettingsCategory.BACKUP), matchingSettings("zip"))
     }
 
     @Test fun searchAndViewsSurviveMoreThanTwentyMatchesAndProjectIdChanges() {

@@ -254,7 +254,6 @@ fun ProjectsPane(
         val now = System.currentTimeMillis()
         val markDone = task.done == 0L
         ProjectActions.setMainTaskDone(db, task._id, markDone, now)
-        if (markDone) DesktopPetController.onYiqiGoalCompleted(task.title)
         bump()
     }
 
@@ -277,14 +276,6 @@ fun ProjectsPane(
         viewMode = mode
         viewModeProjectId = projectId
         ProjectActions.setProjectDefaultView(db, projectId, mode.key, System.currentTimeMillis())
-        bump()
-    }
-
-    fun toggleDoneWithPet(task: Tasks) {
-        val now = System.currentTimeMillis()
-        val markDone = task.done == 0L
-        ProjectActions.setMainTaskDone(db, task._id, markDone, now)
-        if (markDone) DesktopPetController.onYiqiGoalCompleted(task.title)
         bump()
     }
 
@@ -1365,9 +1356,6 @@ fun ProjectsPane(
                                     nowMillis = now,
                                 )
                                 if (ok) {
-                                    if (targetStatus == ProjectMath.TaskExecStatus.DONE && target != null && target.done == 0L) {
-                                        DesktopPetController.onYiqiGoalCompleted(target.title)
-                                    }
                                     bump()
                                 }
                                 ok

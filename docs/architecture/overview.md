@@ -6,7 +6,7 @@
 flowchart LR
     subgraph Clients["客户端（Kotlin Multiplatform）"]
         A["androidApp<br/>Jetpack Compose · AlarmManager"]
-        D["desktopApp (Windows)<br/>Compose Desktop · 托盘 / 全局热键 / 桌宠"]
+        D["desktopApp (Windows)<br/>Compose Desktop · 托盘 / 全局热键"]
         S["shared<br/>四域业务 · SQLDelight Schema v9<br/>Backup v19 · SyncEngine v2"]
     end
     subgraph Server["自托管（可选）"]
@@ -78,7 +78,7 @@ sequenceDiagram
 | UI | Jetpack Compose 底部四栏触摸界面 | Compose Desktop 三栏自适应外壳、`840×580` 起四档断点、可拖拽侧栏/详情抽屉、双密度列表 |
 | 项目 | 项目列表与基础视图 | 五视图（列表/状态看板/日历/优先级/连接图）、模板、项目-记事关联、批量移动与撤销 |
 | 提醒 | `AlarmManager` 锁屏全屏提醒、后台守护 | 托盘常驻、置顶强提醒窗、休眠唤醒补发、全局热键 `Ctrl+Alt+Y` |
-| 特色 | 系统分享/SAF 备份导入导出 | 2.5D 桌宠、VRM 3D 角色（实验）、原生录音与波形回放、品牌化中文 MSI |
+| 特色 | 系统分享/SAF 备份导入导出 | 原生录音与波形回放、品牌化中文 MSI |
 | 共享 | 同一套 `shared` 业务、Schema v9、Backup v19、协议 v2 | 同左 |
 
 ## 6. 相关文档
@@ -86,5 +86,4 @@ sequenceDiagram
 - [Windows 端多项目管理指南](../windows-project-management.md)
 - [Windows 端 UI 设计与交互规范（Phase 3–6）](../windows-ui-guidelines.md)
 - [Windows 端数据迁移与跨端兼容性指南](../windows-migration.md)
-- [3D 桌宠渲染（VRM）](../pet3d.md)
 - [服务端部署与升级](../self-hosting/deployment.md)

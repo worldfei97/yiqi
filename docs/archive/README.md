@@ -18,5 +18,4 @@
 - [Windows 端多项目管理指南](../windows-project-management.md)
 - [Windows 端 UI 设计与交互规范（Phase 3–6）](../windows-ui-guidelines.md)
 - [Windows 端数据迁移与跨端兼容性指南](../windows-migration.md)
-- [3D 桌宠渲染（VRM）](../pet3d.md)
 - [架构总览](../architecture/overview.md)

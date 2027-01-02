@@ -60,7 +60,7 @@
 其他能力：
 
 - **双端强提醒**：Android 系统闹钟级锁屏全屏提醒、可调响铃/仅震动与后台守护；Windows 单实例托盘常驻、置顶强提醒窗、休眠唤醒补发与开机自启。
-- **柔和纸感界面与桌宠**：8 档强调色、跟随系统深浅色；Windows 端 `840 × 580` 起四档自适应三栏、可拖拽侧栏/详情抽屉、精简导航与按需筛选、项目概览折叠与「关联记事」资料抽屉、记事专注写作模式（`Ctrl+Shift+F`）、7 分类设置导航、WCAG 2.1 自动对比度色彩系统、双密度待办列表；内置 6 位 2.5D 桌宠（支持自定义提醒、番茄专注钟、任务栏漫步、窗口就坐、全局视线跟随）与可导入 VRM 的 3D 角色（实验，仅 Windows）。
+- **柔和纸感界面**：8 档强调色、跟随系统深浅色；Windows 端 `840 × 580` 起四档自适应三栏、可拖拽侧栏/详情抽屉、精简导航与按需筛选、项目概览折叠与「关联记事」资料抽屉、记事专注写作模式（`Ctrl+Shift+F`）、6 分类设置导航、WCAG 2.1 自动对比度色彩系统、双密度待办列表。
 - **离线逃生通道**：本地 SQLite 永远是一等数据源（Schema v9，12 张同步事实表 + 内部表 `app_meta`）；ZIP 整库备份（`data.json + media/`，`Backup.SCHEMA = 19`）双端互通，向下兼容 `schema = 13`–`18`，可选用口令整包加密（PBKDF2-HMAC-SHA256 + AES-256-GCM，含媒体），每日滚动自动备份（默认保留 7 份），回收站 30 天自动清理。
 - **升级与恢复保护**：Windows 打开旧库前自动生成 `pre-upgrade-*` 一致性快照并校验，失败则阻止迁移；导入旧备份或升级时会识别旧版清理造成的项目墓碑/任务解绑并保护，同步时不会把误删传播到其他设备。
 
@@ -72,7 +72,7 @@
 | 多项目管理 | 完整五大视图、模板、项目-记事双向关联、批量移动与撤销 | 列表/状态/优先级三视图、内置与自定义项目模板、项目-记事双向关联、多级子任务树、执行状态与跟进日 |
 | 提醒 | 托盘常驻、置顶强提醒窗、休眠唤醒补发、全局热键 `Ctrl+Alt+Y` | `AlarmManager` 闹钟级锁屏全屏提醒、单 JOIN 异步重排、后台守护与维护同步 |
 | 多媒体 | 原生录音与波形回放、截图贴图 | 拍照/录音/视频选择、接收系统分享（文字/图片）直入想法、单/双列记事视图、正文查找与全屏写作 |
-| 特色能力 | 2.5D 桌宠、VRM 3D 角色（实验）、品牌化中文 MSI、便携包 | 轻量单机、Android 系统通知、桌面快捷方式（记一笔/新建待办）、待办筛选/今日重点/撤销条 |
+| 特色能力 | 品牌化中文 MSI、便携包 | 轻量单机、Android 系统通知、桌面快捷方式（记一笔/新建待办）、待办筛选/今日重点/撤销条 |
 | 数据契约 | 同一 `shared`：Schema v9、Backup v19、同步协议 v2 | 同左 |
 
 Windows 端编辑记事时，缩窄窗口会收起记事列表并保留草稿，点击「返回记事列表」可切回列表。编辑待办期间新建或切换待办，如有未保存的修改，意栖会先询问是否放弃。已完成页仍可按「有子任务」筛选。
@@ -100,7 +100,7 @@ Windows 端还支持记事 1.8 秒防抖自动保存、Markdown 正文撤销/重
 ```text
 shared/      跨端业务核心、SQLDelight Schema v9、Backup v19、SyncEngine v2
 androidApp/  Android 客户端（Jetpack Compose）
-desktopApp/  Windows 桌面客户端（Compose Desktop、托盘、桌宠、MSI）
+desktopApp/  Windows 桌面客户端（Compose Desktop、托盘、MSI）
 server/      yiqi-sync 自托管服务端（Kotlin JVM 17 + SQLite WAL）
 e2e/         分层验收脚本与离线夹具
 design/      图标源稿、生成工具与公开展示图
@@ -145,7 +145,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1
 - 普通用户：[Windows 入门与多项目实例](docs/user/windows-getting-started.md) · [备份与迁移](docs/user/backup-and-migration.md) · [多项目管理指南](docs/windows-project-management.md) · [迁移与跨端兼容性](docs/windows-migration.md)
 - 自托管者：[服务端部署与升级](docs/self-hosting/deployment.md)
 - 贡献者：[开发环境](docs/development/setup.md) · [测试与验证](docs/development/testing.md) · [发布流程](docs/development/release.md) · [架构总览](docs/architecture/overview.md) · [Windows UI 规范（Phase 3–6）](docs/windows-ui-guidelines.md) · [Windows UI/UX 优化说明](docs/desktop-ui-refinement.md)
-- 历史归档：[历史文档索引](docs/archive/README.md) · [路线图](docs/roadmap.md) · [3D 桌宠渲染](docs/pet3d.md)
+- 历史归档：[历史文档索引](docs/archive/README.md) · [路线图](docs/roadmap.md)
 
 ## 开源协议
 

@@ -107,15 +107,4 @@ class Batch2AuditFixesTest {
             ),
         )
     }
-
-    @Test
-    fun petVelocitySamplerUsesConsistentWindowCoordinates() {
-        val sampler = PetVelocitySampler()
-        val t0 = 1_000_000_000L
-        sampler.record(t0, 1600, 800)
-        sampler.record(t0 + 20_000_000L, 1602, 800)
-        val (vx, vy) = sampler.velocity()
-        assertTrue(vx in 80.0..120.0, "Expected gentle rightward velocity ~100 px/s, got $vx")
-        assertEquals(0.0, vy)
-    }
 }

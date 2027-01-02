@@ -224,7 +224,7 @@
 - [x] 桌面端：已有待办编辑与习惯详情改右栏抽屉，托盘菜单补齐「查看今日待办 / 立即同步」。
 - [x] 产出签名 `yiqi-1.2.apk`（versionCode 12）、`yiqi-1.2.msi` 与 `yiqi-1.2.0-portable-win-x64.zip`。
 
-> **下一步候选（v1.3）**：Android 后台定时同步（WorkManager）、Android 接收系统分享入想法、Docker 镜像与 `docker compose up` 实测、3D 桌宠 MToon 材质与弹簧骨碰撞体（见 `docs/pet3d.md`）、桌面透明便签组件与自绘标题栏。
+> **下一步候选（v1.3）**：Android 后台定时同步（WorkManager）、Android 接收系统分享入想法、Docker 镜像与 `docker compose up` 实测、桌面透明便签组件与自绘标题栏。
 
 ---
 

@@ -189,7 +189,6 @@ enum class SettingsCategory(val title: String) {
     APPEARANCE("外观与布局"),
     REMINDERS("提醒与系统"),
     SHORTCUTS("快捷键"),
-    PET("桌面桌宠"),
     SYNC("账号与同步"),
     BACKUP("数据与备份"),
     ABOUT("关于意栖"),

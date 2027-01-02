@@ -60,7 +60,7 @@ Take "Home move" as an example on Windows:
 Also included:
 
 - **Strong reminders**: Android alarm-level full-screen reminders, sound/vibrate options and background keep-alive; Windows single-instance tray resident app, always-on-top reminder window, wake-from-sleep catch-up and auto start.
-- **Calm paper-like UI and desktop pets**: 8 accent colors, system dark/light, adaptive three-column shell starting at `840 × 580`, draggable sidebar/detail drawer, WCAG 2.1 automatic contrast tokens, comfortable/compact task lists. Windows includes 6 2.5D desktop pets (custom reminders, pomodoro timer, taskbar walking, window seating, cursor-following eyes) and experimental VRM 3D characters.
+- **Calm paper-like UI**: 8 accent colors, system dark/light, adaptive three-column shell starting at `840 × 580`, draggable sidebar/detail drawer, WCAG 2.1 automatic contrast tokens, comfortable/compact task lists.
 - **Offline escape hatches**: Local SQLite is always the source of truth (Schema v9, 12 synced fact tables plus internal `app_meta`). ZIP backups (`data.json + media/`, `Backup.SCHEMA = 19`) work across platforms and import legacy `schema = 13`–`18`; optional password encryption (PBKDF2-HMAC-SHA256 + AES-256-GCM, media included), daily rolling plaintext auto backups (keep 7 by default), and 30-day trash auto purge.
 - **Upgrade and recovery protection**: Before opening an older database on Windows, a consistent `pre-upgrade-*` snapshot is created and verified; on failure migration is blocked. Importing old backups or upgrading detects legacy cleanup damage (project tombstones / unbinding) and protects those records so they are not propagated by sync.
 
@@ -72,7 +72,7 @@ Also included:
 | Project management | Full five views, templates, bidirectional project-note links, batch move and undo | Project list and core project management on the same schema and sync contract |
 | Reminders | Tray resident, always-on-top reminder window, wake catch-up, global hotkey `Ctrl+Alt+Y` | `AlarmManager` alarm-level full-screen reminders, background keep-alive |
 | Media | Native recording and waveform playback, screenshot paste | Camera / recording / video picker, system share and SAF export |
-| Extras | 2.5D desktop pets, experimental VRM 3D characters, branded Chinese MSI, portable ZIP | Lightweight standalone app, Android notifications and shortcuts |
+| Extras | Branded Chinese MSI, portable ZIP | Lightweight standalone app, Android notifications and shortcuts |
 | Data contracts | Shared: Schema v9, Backup v19, sync protocol v2 | Same |
 
 ## Offline backup and optional self-hosting
@@ -94,7 +94,7 @@ Also included:
 ```text
 shared/      cross-platform business core, SQLDelight Schema v9, Backup v19, SyncEngine v2
 androidApp/  Android client (Jetpack Compose)
-desktopApp/  Windows desktop client (Compose Desktop, tray, pets, MSI)
+desktopApp/  Windows desktop client (Compose Desktop, tray, MSI)
 server/      yiqi-sync self-hosted server (Kotlin JVM 17 + SQLite WAL)
 e2e/         layered E2E scripts and offline fixtures
 design/      icon source, generator tools, public showcase images
@@ -139,7 +139,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1
 - Users: [Windows getting started](docs/user/windows-getting-started.md) · [Backup & migration](docs/user/backup-and-migration.md) · [Multi-project guide](docs/windows-project-management.md) · [Migration & compatibility](docs/windows-migration.md)
 - Self-hosting: [Server deployment & upgrade](docs/self-hosting/deployment.md)
 - Contributors: [Development setup](docs/development/setup.md) · [Testing](docs/development/testing.md) · [Release](docs/development/release.md) · [Architecture](docs/architecture/overview.md) · [Windows UI guidelines](docs/windows-ui-guidelines.md)
-- Archive: [Historical index](docs/archive/README.md) · [Roadmap](docs/roadmap.md) · [3D pet rendering](docs/pet3d.md)
+- Archive: [Historical index](docs/archive/README.md) · [Roadmap](docs/roadmap.md)
 
 ## License
 

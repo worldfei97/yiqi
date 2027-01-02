@@ -724,7 +724,6 @@ fun DesktopQuickCaptureWindow(
                     saveQuickCaptureTask(DesktopApp.db, preview, now)
                 }
                 DesktopApp.bump()
-                DesktopPetController.showBubble("已创建待办：${preview.title}", 2400L)
                 DesktopApp.postQuickCaptureNotice("已创建待办「${preview.title}」· ${preview.summaryLabel}")
                 onClose()
             }
@@ -1111,9 +1110,8 @@ fun DesktopTrayMenuWindow(
 ) {
     val hotkeyLabel = DesktopApp.hotkeyStatus.value.spec.label()
     val session = remember(anchor) { DesktopApp.syncEngine.currentSession() }
-    val petEnabled = DesktopPetController.enabled.value
     val menuW = 240
-    val itemCount = if (session != null) 6 else 5
+    val itemCount = if (session != null) 5 else 4
     // 行高 32 + 分隔线 9 + 行间距 2×N + 内外边距 16，另留少量余量防裁切
     val menuH = 16 + itemCount * 32 + 9 + itemCount * 2 + 6
     val pos = remember(anchor) {
@@ -1236,15 +1234,6 @@ fun DesktopTrayMenuWindow(
                                 },
                             )
                         }
-                        TrayMenuItemRow(
-                            label = if (petEnabled) "隐藏桌宠" else "显示桌宠",
-                            icon = IcHabit,
-                            dark = dark,
-                            onClick = {
-                                DesktopApp.dismissTrayMenu()
-                                DesktopPetController.setEnabled(!petEnabled)
-                            },
-                        )
                         DesktopMenuDivider()
                         val exitInteraction = remember { MutableInteractionSource() }
                         val exitHovered by exitInteraction.collectIsHoveredAsState()

@@ -797,7 +797,6 @@ fun TasksPane(
         val nextDone = task.done == 0L
         val (updated, undo) = TaskActions.setTasksDone(db, listOf(task._id), nextDone, now)
         if (updated > 0) {
-            if (nextDone) DesktopPetController.onYiqiGoalCompleted(task.title)
             pushUndo(undo, if (nextDone) "已完成「${task.title}」" else "已重新打开「${task.title}」")
         }
     }
@@ -1104,9 +1103,6 @@ fun TasksPane(
                     val anyIncomplete = selectedTasks.any { it.done == 0L }
                     val (updated, undo) = TaskActions.setTasksDone(db, selectedIds, anyIncomplete, now)
                     if (updated > 0) {
-                        if (anyIncomplete) selectedTasks.filter { it.done == 0L }.forEach {
-                            DesktopPetController.onYiqiGoalCompleted(it.title)
-                        }
                         pushUndo(undo, if (anyIncomplete) "已批量完成 $updated 项待办" else "已批量重新打开 $updated 项待办")
                     }
                     return true
@@ -1298,9 +1294,6 @@ fun TasksPane(
                             val unit = habit.unit.trim()
                             statusNotice = "已打卡「${habit.title}」$next/$target${if (unit.isNotEmpty()) " $unit" else ""}"
                         }
-                        if (next >= target) {
-                            DesktopPetController.onYiqiGoalCompleted(habit.title)
-                        }
                     },
                     onJumpToOverdue = {
                         if (searchQuery.isNotBlank()) onSearchChange("")
@@ -1337,13 +1330,6 @@ fun TasksPane(
                 }
             }
             Column(Modifier.fillMaxSize()) {
-                if (listKey == "today" && DesktopPetController.offerPet.value) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("启用桌宠陪伴和提醒？可随时在设置中更改。", fontSize = 13.sp, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { DesktopPetController.setEnabled(false) }) { Text("暂不开启") }
-                        TextButton(onClick = { DesktopPetController.setEnabled(true) }) { Text("启用桌宠") }
-                    }
-                }
                 // 单行精简顶栏：标题（+数量） + 搜索 + 筛选（按需浮层） + 视图菜单 + 新建待办
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1976,9 +1962,6 @@ fun TasksPane(
                             val now = System.currentTimeMillis()
                             val (updated, undo) = TaskActions.setTasksDone(db, selectedIds, true, now)
                             if (updated > 0) {
-                                all.filter { it._id in selectedIds && it.done == 0L }.forEach {
-                                    DesktopPetController.onYiqiGoalCompleted(it.title)
-                                }
                                 pushUndo(undo, "已批量完成 $updated 项待办")
                             }
                             selectedIds = emptySet()

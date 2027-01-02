@@ -9,14 +9,12 @@ import io.github.wufei.yiqi.db.SchemaMigrations
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
  * Windows 端四波优化（Wave 1–4）核心回归测试：
  * - 深色模式 WCAG 对比度与强调色前景自动适配；
  * - TaskUndoStack 撤销/重做生命周期与快捷键映射；
- * - 桌宠 PetHitMask 未加载兜底与水平镜像命中坐标；
  * - 回收站彻底删除项目/记事时的 project_notes 关联清理；
  * - TaskEditorDialog 相关记事匹配中文停用字正则修复。
  */
@@ -104,22 +102,6 @@ class DesktopAuditFixesTest {
             TaskListShortcut.NONE,
             resolveTaskListShortcut(Key.Y, ctrl = true, canRedo = true, hasModalOpen = true),
         )
-    }
-
-    @Test
-    fun petHitMaskNullFallbackAndFacingLeftMirror() {
-        PetHitMask.clear()
-        // 未加载时返回 null（调用方视为可点击兜底，避免误穿透）
-        assertNull(PetHitMask.isOpaque(0.5f, 0.5f))
-
-        // 构建左半透明、右半不透明的网格，验证镜像采样逻辑
-        PetHitMask.buildGrid(4, 4) { x, _ -> if (x >= 2) 1f else 0f }
-        assertEquals(false, PetHitMask.isOpaque(0.1f, 0.5f))
-        assertEquals(true, PetHitMask.isOpaque(0.9f, 0.5f))
-        // facingLeft = true 时采样 u = 1f - rawU
-        val mirroredLeftU = 1f - 0.1f
-        assertEquals(true, PetHitMask.isOpaque(mirroredLeftU, 0.5f))
-        PetHitMask.clear()
     }
 
     @Test

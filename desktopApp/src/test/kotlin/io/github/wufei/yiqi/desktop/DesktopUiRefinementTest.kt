@@ -258,7 +258,7 @@ class DesktopUiRefinementTest {
 
     @Test
     fun settingsCategoriesAndSubtleSurfaceContrastPass() {
-        assertEquals(7, SettingsCategory.entries.size)
+        assertEquals(6, SettingsCategory.entries.size)
         assertFalse(isWideSettingsLayout(720f))
         assertTrue(isWideSettingsLayout(780f))
         assertTrue(isWideSettingsLayout(1280f))

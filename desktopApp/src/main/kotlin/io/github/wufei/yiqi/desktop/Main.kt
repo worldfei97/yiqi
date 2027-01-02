@@ -723,10 +723,6 @@ fun main(args: Array<String>) {
         DesktopApp.trayMenuAnchor.value?.let { anchor ->
             DesktopTrayMenuWindow(anchor, dark)
         }
-
-        // Windows 2.5D 桌宠与伴生 4-Tab 面板
-        DesktopPetWindow(dark = dark)
-        DesktopPetPanelWindow(dark = dark)
     }
 }
 
@@ -1068,11 +1064,6 @@ fun MainRoot(
                 if (windowWidthDp >= 1200f) compactSidebarExpanded = false
             }
             val activeFocusMode = pane == "notes" && noteFocusMode
-            val writing = activeFocusMode && LocalWindowVisible.current
-            DisposableEffect(writing) {
-                DesktopPetController.writing.value = writing
-                onDispose { DesktopPetController.writing.value = false }
-            }
             val drawerOpen = !activeFocusMode && (
                 (editing != null && editing!! > 0) || habitDetail != null || projectNotesDrawerProjectId != null
             )

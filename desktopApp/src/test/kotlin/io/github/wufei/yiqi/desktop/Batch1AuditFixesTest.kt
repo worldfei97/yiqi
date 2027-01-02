@@ -10,10 +10,6 @@ import io.github.wufei.yiqi.db.SchemaMigrations
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
-import java.net.Socket
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -69,85 +65,6 @@ class Batch1AuditFixesTest {
             assertEquals(3L, db.yiqi.tasksQueries.selectTaskById(id).executeAsOne().priority)
         } finally {
             db.driver.close()
-        }
-    }
-
-    @Test
-    fun webhookServerRejectsBrowserCsrfOriginsAndNonJsonContentType() {
-        var answerCalls = 0
-        val server = DesktopPetWebhookServer(
-            handler = object : PetWebhookHandler {
-                override fun statusJson(): JsonObject = buildJsonObject { put("character", "yiqi") }
-                override fun onThinking(payload: WebhookThinkingPayload) {}
-                override fun onAnswer(payload: WebhookAnswerPayload) { answerCalls++ }
-                override fun onNotify(payload: WebhookNotifyPayload) {}
-                override fun onIdle() {}
-            },
-            tokenProvider = { "" },
-        )
-        val port = server.start(0).getOrThrow()
-        try {
-            fun post(path: String, body: String, headers: Map<String, String>): Int {
-                val payload = body.toByteArray(Charsets.UTF_8)
-                Socket("127.0.0.1", port).use { socket ->
-                    socket.soTimeout = 2000
-                    val req = buildString {
-                        append("POST $path HTTP/1.1\r\n")
-                        append("Host: 127.0.0.1:$port\r\n")
-                        headers.forEach { (k, v) -> append("$k: $v\r\n") }
-                        append("Content-Length: ${payload.size}\r\n")
-                        append("Connection: close\r\n\r\n")
-                    }
-                    val out = socket.getOutputStream()
-                    out.write(req.toByteArray(Charsets.US_ASCII))
-                    out.write(payload)
-                    out.flush()
-                    val statusLine = socket.getInputStream().bufferedReader(Charsets.US_ASCII).readLine().orEmpty()
-                    return statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: -1
-                }
-            }
-
-            // 浏览器跨站 Origin 必须 403 拒绝
-            assertEquals(
-                403,
-                post(
-                    "/pet/answer",
-                    """{"title":"spoof"}""",
-                    mapOf("Content-Type" to "application/json", "Origin" to "https://evil.example"),
-                ),
-            )
-            // Sec-Fetch-Site 非 none 必须 403 拒绝
-            assertEquals(
-                403,
-                post(
-                    "/pet/idle",
-                    "{}",
-                    mapOf("Sec-Fetch-Site" to "cross-site"),
-                ),
-            )
-            // no-cors 简单请求 Content-Type: text/plain 必须 415 拒绝
-            assertEquals(
-                415,
-                post(
-                    "/pet/answer",
-                    """{"title":"spoof"}""",
-                    mapOf("Content-Type" to "text/plain;charset=UTF-8"),
-                ),
-            )
-            assertEquals(0, answerCalls)
-
-            // 本地 CLI 正常 JSON 请求允许通过
-            assertEquals(
-                200,
-                post(
-                    "/pet/answer",
-                    """{"title":"ok","summary":"done"}""",
-                    mapOf("Content-Type" to "application/json; charset=utf-8"),
-                ),
-            )
-            assertEquals(1, answerCalls)
-        } finally {
-            server.stop()
         }
     }
 

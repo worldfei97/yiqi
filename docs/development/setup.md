@@ -14,10 +14,10 @@
 |---|---|---|
 | `shared` | 跨端业务核心（KMP：`commonMain` / `jvmCommon` / `androidMain` / `jvmMain`） | `QuickAdd`、`HabitMath`、`TaskGrouper`、`TaskTime`、`TaskReschedule`、`TaskActions`、`Reminds`、`IdeaActions`、`ProjectMath`、`ProjectActions`、`ProjectTemplates`、`TaskEditMerge`、`SubtaskEditing`、`TaskDraftRecovery`、SQLDelight Schema v9 与迁移、`Backup`（schema 19）、`SyncEngine`（协议 v2） |
 | `androidApp` | Android 客户端（Jetpack Compose + Material 3，`minSdk 26` / `targetSdk 35`） | `MainActivity`、`TasksScreen`、`ProjectsScreen`、`Reminders`（`AlarmManager` 锁屏强提醒）、`NoteEditorSheet` |
-| `desktopApp` | Windows 桌面客户端（Compose for Desktop、托盘常驻、全局热键、原生录音回放、2.5D 桌宠、VRM 3D、MSI 打包） | `Main.kt`、`DesktopApp`、`TasksPane`、`ProjectsPane`、`ProjectQuadrantViews`、`CalendarPane`、`NotesPane`、`SettingsAndTrashPanes` |
+| `desktopApp` | Windows 桌面客户端（Compose for Desktop、托盘常驻、全局热键、原生录音回放、MSI 打包） | `Main.kt`、`DesktopApp`、`TasksPane`、`ProjectsPane`、`ProjectQuadrantViews`、`CalendarPane`、`NotesPane`、`SettingsAndTrashPanes` |
 | `server` | 自托管 `yiqi-sync` 服务端（Kotlin JVM 17 + `jdk.httpserver` + SQLite WAL） | `Main.kt`、`YiqiServer`、`AuthService`、`SyncService`、`MediaService`、`ServerConfig` |
 
-目录约定：`androidApp/src`、`desktopApp/src`、`server/src`、`shared/src`；`desktopApp/libs` 存放离线构建所需的本地 JAR（见[第三方说明](../../THIRD_PARTY_NOTICES.md)）；`design` 存放图标源稿与公开展示图；`e2e` 存放分层验收脚本与夹具。
+目录约定：`androidApp/src`、`desktopApp/src`、`server/src`、`shared/src`；`design` 存放图标源稿与公开展示图；`e2e` 存放分层验收脚本与夹具。
 
 ## 3. 最小构建命令
 

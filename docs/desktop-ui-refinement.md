@@ -44,7 +44,7 @@
 
 ### 2.3 新增纯逻辑策略与通用组件
 
-- `DesktopRefinedUiPolicy.kt`（零 Compose/AWT 依赖，可独立单测）：工具栏宽窄分级 `resolveTasksToolbarLayout`、筛选摘要与可关闭标签 `summarizeTaskFilters`、五态空态判断 `resolveTaskEmptyKind`、快速添加展开与预设摘要 `shouldExpandQuickAddControls` / `quickAddPresetSummary`、侧栏选中态语义 `isSidebarHabitsActive` / `isSidebarProjectsOverviewActive` / `isSidebarProjectActive`、记事专注会话 `NoteFocusSession`、设置分类 `SettingsCategory`（7 项）与 `isWideSettingsLayout`。
+- `DesktopRefinedUiPolicy.kt`（零 Compose/AWT 依赖，可独立单测）：工具栏宽窄分级 `resolveTasksToolbarLayout`、筛选摘要与可关闭标签 `summarizeTaskFilters`、五态空态判断 `resolveTaskEmptyKind`、快速添加展开与预设摘要 `shouldExpandQuickAddControls` / `quickAddPresetSummary`、侧栏选中态语义 `isSidebarHabitsActive` / `isSidebarProjectsOverviewActive` / `isSidebarProjectActive`、记事专注会话 `NoteFocusSession`、设置分类 `SettingsCategory`（6 项）与 `isWideSettingsLayout`。
 - `DesktopCommonComponents.kt`：`DesktopToolbarIconButton`、`DesktopSubtleButton`、`DesktopRemovableFilterChip`、`DesktopSectionHeader`、`DesktopHelpTooltipIcon`、`DesktopFloatingFeedbackHost`、`DesktopPropertyTrigger`。
 
 ---
@@ -53,7 +53,7 @@
 
 ### 3.1 左侧导航栏（`Main.kt`）
 
-- 品牌头精简为 **Logo + 意栖 + 折叠按钮（`Ctrl+\`）**；标语「意有所栖，行有所归」保留于设置页「关于意栖」，移除品牌头常驻动画小栖（保留空态与桌宠）。
+- 品牌头精简为 **Logo + 意栖 + 折叠按钮（`Ctrl+\`）**；标语「意有所栖，行有所归」保留于设置页「关于意栖」，移除品牌头常驻动画小栖（保留空态）。
 - 合并重复项目入口为单一「**项目**」分组：左箭头折叠/展开（复用 `"projects"` 偏好）、名称进入全部项目总览、右侧 `+` 新建项目；保留前 8 项与「展开剩余 (N)」、拖拽排序、置顶与右键菜单。
 - 合并习惯为单一「**习惯**」入口（今日/全部视图均保持选中），页面内提供「今日 / 全部」切换。
 - 移除记事底部重复「新建记事清单」行，保留分组头 `+` 与紧凑侧栏入口。
@@ -103,7 +103,7 @@
 
 ### 3.7 设置页分类重构（`SettingsAndTrashPanes.kt` / `SyncSettingsSection.kt`）
 
-- 拆分为 **7 个分类**：外观与布局、提醒与系统、快捷键（含 `Ctrl + Shift + F`）、桌面桌宠、账号与同步、数据与备份、关于意栖。
+- 拆分为 **6 个分类**：外观与布局、提醒与系统、快捷键（含 `Ctrl + Shift + F`）、账号与同步、数据与备份、关于意栖。
 - 宽屏（`>= 780dp`）采用 184dp 左侧分类导航 + 右侧可滚动内容；窄屏改为顶部横向分类标签，溢出时可用左右箭头翻页，缩放和切换时自动显示选中项。
 - 提升 `SyncSettingsFormState` 与表单状态至 `SettingsPane` 顶层，切换分类不丢失草稿也不打断正在执行的登录/同步/备份协程。
 
@@ -128,7 +128,7 @@
 | 记事顶栏常驻格式转换 / 置顶 / 导出 `.md` | 记事顶栏 `⋯` 更多菜单 |
 | 记事专注写作 | 记事顶栏「专注」按钮或 `Ctrl+Shift+F` |
 | 日历页常驻拖拽教学文案 | 顶栏问号帮助 Tooltip |
-| 设置页单页长滚动列表 | 设置页 7 分类导航（宽屏左侧 / 窄屏顶部横向标签） |
+| 设置页单页长滚动列表 | 设置页 6 分类导航（宽屏左侧 / 窄屏顶部横向标签） |
 
 ---
 

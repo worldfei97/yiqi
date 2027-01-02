@@ -290,12 +290,9 @@ fun HabitsPane(
     fun checkIn(habit: Habits, delta: Int? = null) {
         val checkInNow = System.currentTimeMillis()
         val liveTodayYmd = HabitMath.todayYmd(checkInNow, desktopZone).toLong()
-        val next = if (delta == null) HabitCheckIn.toggleSingleOrIncrement(habit, liveTodayYmd, checkInNow)
+        if (delta == null) HabitCheckIn.toggleSingleOrIncrement(habit, liveTodayYmd, checkInNow)
         else HabitCheckIn.incrementDay(habit, liveTodayYmd, delta, checkInNow)
         DesktopApp.bump()
-        if (next >= habit.target_count.toInt().coerceAtLeast(1)) {
-            DesktopPetController.onYiqiGoalCompleted(habit.title)
-        }
     }
 
     val pending = entries.count { it.status.bucket == HabitMath.TodayBucket.DUE_PENDING }
@@ -1219,11 +1216,8 @@ fun HabitDetailDialog(
                             TextButton(onClick = { HabitCheckIn.incrementDay(habit, todayYmd, -1, System.currentTimeMillis()); DesktopApp.bump() }) { Text("-1") }
                         }
                         HabitCheckButton(status.todayCount, status.targetCount, status.isTodayCompleted, habitColor) {
-                            val nextCount = HabitCheckIn.toggleSingleOrIncrement(habit, todayYmd, System.currentTimeMillis())
+                            HabitCheckIn.toggleSingleOrIncrement(habit, todayYmd, System.currentTimeMillis())
                             DesktopApp.bump()
-                            if (nextCount >= habit.target_count.toInt().coerceAtLeast(1)) {
-                                DesktopPetController.onYiqiGoalCompleted(habit.title)
-                            }
                         }
                     }
 
