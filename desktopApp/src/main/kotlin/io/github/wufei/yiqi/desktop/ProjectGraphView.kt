@@ -79,6 +79,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -1268,20 +1269,13 @@ private fun GraphProjectCard(
                         )
                         if (!focused) {
                             Spacer(Modifier.width(4.dp))
-                            Box(
-                                Modifier.size(20.dp)
-                                    .clip(CircleShape)
-                                    .background(accent.copy(alpha = if (dark) 0.25f else 0.14f))
-                                    .clickable { onToggleExpand() },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    if (expanded) "－" else "＋",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = accent,
-                                )
-                            }
+                            GraphExpandToggleButton(
+                                expanded = expanded,
+                                size = 20.dp,
+                                backgroundColor = accent.copy(alpha = if (dark) 0.25f else 0.14f),
+                                symbolColor = accent,
+                                onClick = onToggleExpand,
+                            )
                         }
                     }
 
@@ -1429,20 +1423,13 @@ private fun GraphSubtaskCard(
                     }
                     if (subNode.children.isNotEmpty()) {
                         Spacer(Modifier.width(2.dp))
-                        Box(
-                            Modifier.size(18.dp)
-                                .clip(CircleShape)
-                                .background(accent.copy(alpha = if (dark) 0.24f else 0.13f))
-                                .clickable { onToggleCollapse() },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                if (collapsed) "＋" else "－",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = accent,
-                            )
-                        }
+                        GraphExpandToggleButton(
+                            expanded = !collapsed,
+                            size = 18.dp,
+                            backgroundColor = accent.copy(alpha = if (dark) 0.24f else 0.13f),
+                            symbolColor = accent,
+                            onClick = onToggleCollapse,
+                        )
                     }
                 }
             }
@@ -2037,12 +2024,13 @@ private fun HierarchyProjectCard(
                         if (p.pin != 0L) Icon(IcPushPin, "置顶", Modifier.size(13.dp), tint = tint)
                         if (!isFocused) {
                             Spacer(Modifier.width(4.dp))
-                            Box(
-                                Modifier.size(20.dp).clip(CircleShape).background(tint.copy(alpha = if (dark) 0.25f else 0.14f)).clickable { onToggleExpand() },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(if (expanded) "－" else "＋", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = textTint)
-                            }
+                            GraphExpandToggleButton(
+                                expanded = expanded,
+                                size = 20.dp,
+                                backgroundColor = tint.copy(alpha = if (dark) 0.25f else 0.14f),
+                                symbolColor = textTint,
+                                onClick = onToggleExpand,
+                            )
                         }
                     }
                     Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(Pal.radiusCapsule)).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
@@ -2160,9 +2148,13 @@ private fun HierarchyTaskCard(
                     }
                     if (hasSubtasks) {
                         Spacer(Modifier.width(6.dp))
-                        Box(Modifier.size(19.dp).clip(CircleShape).background(tint.copy(alpha = if (dark) 0.25f else 0.14f)).clickable { onToggleExpand() }, contentAlignment = Alignment.Center) {
-                            Text(if (expanded) "－" else "＋", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = taskTextTint)
-                        }
+                        GraphExpandToggleButton(
+                            expanded = expanded,
+                            size = 19.dp,
+                            backgroundColor = tint.copy(alpha = if (dark) 0.25f else 0.14f),
+                            symbolColor = taskTextTint,
+                            onClick = onToggleExpand,
+                        )
                     }
                 }
             }
@@ -2177,6 +2169,47 @@ private fun HierarchyTaskCard(
             DesktopMenuItem("低优先级", color = Pal.priorityColor(0L, dark)) { menuOpen = false; onChangePriority(0L) }
             DesktopMenuDivider()
             DesktopMenuItem("删除待办", Icons.Filled.Delete, color = Pal.dangerColor(dark)) { menuOpen = false; onDelete() }
+        }
+    }
+}
+
+@Composable
+private fun GraphExpandToggleButton(
+    expanded: Boolean,
+    size: Dp,
+    backgroundColor: Color,
+    symbolColor: Color,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(backgroundColor)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val cx = this.size.width / 2f
+            val cy = this.size.height / 2f
+            val half = this.size.minDimension * 0.24f
+            val strokeWidth = 1.6.dp.toPx()
+            drawLine(
+                color = symbolColor,
+                start = Offset(cx - half, cy),
+                end = Offset(cx + half, cy),
+                strokeWidth = strokeWidth,
+                cap = StrokeCap.Round,
+            )
+            if (!expanded) {
+                drawLine(
+                    color = symbolColor,
+                    start = Offset(cx, cy - half),
+                    end = Offset(cx, cy + half),
+                    strokeWidth = strokeWidth,
+                    cap = StrokeCap.Round,
+                )
+            }
         }
     }
 }
