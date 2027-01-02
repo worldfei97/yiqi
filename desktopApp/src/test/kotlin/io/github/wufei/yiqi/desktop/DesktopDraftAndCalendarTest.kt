@@ -14,12 +14,15 @@ import androidx.compose.ui.unit.dp
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import io.github.wufei.yiqi.db.Db
 import io.github.wufei.yiqi.db.SchemaMigrations
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.atTime
 import kotlinx.datetime.toInstant
 import java.awt.Canvas
 import java.awt.event.KeyEvent
+import java.util.concurrent.Executors
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -47,48 +50,69 @@ class DesktopDraftAndCalendarTest {
         }
     }
 
-    // 固定 320dp 抽屉和 1x 密度，模拟点击、输入和弹窗选择。
+    // 固定 320dp 抽屉和 1x 密度，使用单线程调度器串行驱动 Compose 场景，避免 Unconfined 跨线程竞态。
     private class Editor(id: Long) : AutoCloseable {
         val draft = DesktopApp.taskDraft
-        var closed = false
-        private val scene = ImageComposeScene(
-            width = 520, height = 820, density = Density(1f), coroutineContext = Dispatchers.Unconfined,
-        ) {
-            MaterialTheme(colorScheme = Pal.colorScheme(false)) {
-                EditorDialog(
-                    taskId = id, prefillDue = null, drawer = true, drawerWidth = 320.dp,
-                    draftController = draft, onClose = { closed = true },
-                )
+        @Volatile var closed = false
+        private val dispatcher = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "compose-test-scene").apply { isDaemon = true }
+        }.asCoroutineDispatcher()
+        private val scene: ImageComposeScene
+        private var tick = 0L
+
+        init {
+            scene = runBlocking(dispatcher) {
+                ImageComposeScene(
+                    width = 520, height = 820, density = Density(1f), coroutineContext = dispatcher,
+                ) {
+                    MaterialTheme(colorScheme = Pal.colorScheme(false)) {
+                        EditorDialog(
+                            taskId = id, prefillDue = null, drawer = true, drawerWidth = 320.dp,
+                            draftController = draft, onClose = { closed = true },
+                        )
+                    }
+                }.also { created ->
+                    repeat(12) {
+                        yield()
+                        tick += 200_000_000L
+                        created.render(tick).close()
+                    }
+                }
             }
         }
-        private var tick = 0L
-        init { render() }
 
-        private fun render() {
+        private suspend fun renderSuspended() {
             repeat(12) {
+                yield()
                 tick += 200_000_000L
                 scene.render(tick).close()
             }
         }
 
-        fun click(x: Int, y: Int) {
+        fun click(x: Int, y: Int) = runBlocking(dispatcher) {
             val point = Offset(x.toFloat(), y.toFloat())
             scene.sendPointerEvent(PointerEventType.Press, point)
             scene.sendPointerEvent(PointerEventType.Release, point)
-            render()
+            renderSuspended()
         }
 
         @OptIn(androidx.compose.ui.InternalComposeUiApi::class)
-        fun type(text: String) {
+        fun type(text: String) = runBlocking(dispatcher) {
             val source = Canvas()
             for (c in text) {
                 val event = KeyEvent(source, KeyEvent.KEY_TYPED, 0, 0, KeyEvent.VK_UNDEFINED, c)
                 scene.sendKeyEvent(ComposeKeyEvent(Key.Unknown, KeyEventType.Unknown, c.code, nativeEvent = event))
-                render()
+                renderSuspended()
             }
         }
 
-        override fun close() = scene.close()
+        override fun close() {
+            try {
+                runBlocking(dispatcher) { scene.close() }
+            } finally {
+                dispatcher.close()
+            }
+        }
     }
 
     @Test
