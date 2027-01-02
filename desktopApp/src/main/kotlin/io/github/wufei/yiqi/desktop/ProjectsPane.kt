@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalTime::class)
+@file:OptIn(ExperimentalTime::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 
 package io.github.wufei.yiqi.desktop
 
@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -69,9 +70,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.DragData
+import androidx.compose.ui.draganddrop.dragData
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -97,6 +103,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.wufei.yiqi.core.ProjectActions
 import io.github.wufei.yiqi.core.ProjectMath
+import io.github.wufei.yiqi.core.ProjectShare
 import io.github.wufei.yiqi.core.QuickAdd
 import io.github.wufei.yiqi.core.TaskActions
 import io.github.wufei.yiqi.core.TaskGrouper
@@ -105,7 +112,13 @@ import io.github.wufei.yiqi.core.TaskTime
 import io.github.wufei.yiqi.db.Projects
 import io.github.wufei.yiqi.db.Subs
 import io.github.wufei.yiqi.db.Tasks
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.swing.Swing
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.net.URI
 import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
@@ -231,11 +244,17 @@ fun ProjectsPane(
     var showTemplatePicker by remember { mutableStateOf(false) }
     var saveTemplateProject by remember { mutableStateOf<Projects?>(null) }
     var linkNoteDialogProjectId by remember { mutableStateOf<Long?>(null) }
+    var shareExportRequest by remember { mutableStateOf<Pair<Projects, Tasks?>?>(null) }
+    var showShareImportDialog by remember { mutableStateOf(false) }
+    var pendingImportBundle by remember { mutableStateOf<ProjectShare.ProjectShareBundle?>(null) }
+    var pendingImportError by remember { mutableStateOf<String?>(null) }
+    val shareScope = rememberCoroutineScope()
 
     val anyModal = showNewProject || editingProjectId != null || deletingProject != null ||
         archivingProject != null || moveTaskIds != null || promotingSub != null ||
         legacyConvertIds != null || deletingTask != null || deletingSub != null ||
-        boardModal || showTemplatePicker || saveTemplateProject != null || linkNoteDialogProjectId != null
+        boardModal || showTemplatePicker || saveTemplateProject != null || linkNoteDialogProjectId != null ||
+        shareExportRequest != null || showShareImportDialog
     LaunchedEffect(anyModal) { onModalStateChange(anyModal) }
     DisposableEffect(Unit) { onDispose { onModalStateChange(false) } }
 
@@ -347,7 +366,53 @@ fun ProjectsPane(
         }
     }
 
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    val projectShareDropTarget = remember {
+        object : DragAndDropTarget {
+            override fun onDrop(event: DragAndDropEvent): Boolean {
+                val data = event.dragData()
+                if (data is DragData.FilesList) {
+                    val file = data.readFiles().mapNotNull { raw ->
+                        runCatching {
+                            if (raw.startsWith("file:", ignoreCase = true)) File(URI(raw)) else File(raw)
+                        }.getOrNull()
+                    }.firstOrNull {
+                        it.isFile && (it.extension.equals(ProjectShare.FILE_EXTENSION, ignoreCase = true) ||
+                            it.extension.equals("json", ignoreCase = true))
+                    }
+                    if (file != null) {
+                        shareScope.launch(Dispatchers.Swing) {
+                            val decoded = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    if (file.length() > ProjectShare.MAX_JSON_BYTES) {
+                                        error("分享文件过大（超过 2 MB 上限）")
+                                    }
+                                    ProjectShare.decodeFromTextOrJson(file.readText(Charsets.UTF_8)).getOrThrow()
+                                }
+                            }
+                            decoded.onSuccess { b ->
+                                pendingImportBundle = b
+                                pendingImportError = null
+                            }.onFailure { err ->
+                                pendingImportBundle = null
+                                pendingImportError = err.message ?: "无法解析该分享文件"
+                            }
+                            showShareImportDialog = true
+                        }
+                        return true
+                    }
+                }
+                return false
+            }
+        }
+    }
+
+    Box(
+        Modifier.fillMaxSize().dragAndDropTarget(
+            shouldStartDragAndDrop = { true },
+            target = projectShareDropTarget,
+        ),
+        contentAlignment = Alignment.TopCenter,
+    ) {
         if (selectedSummary == null) {
             // ---------------- 项目列表视图 ----------------
             BoxWithConstraints(
@@ -400,6 +465,13 @@ fun ProjectsPane(
                             Spacer(Modifier.width(4.dp))
                         }
                         if (!narrowTemplateMenu) {
+                            TextButton(onClick = {
+                                pendingImportBundle = null
+                                pendingImportError = null
+                                showShareImportDialog = true
+                            }) {
+                                Text("导入项目", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+                            }
                             TextButton(onClick = { showTemplatePicker = true }) {
                                 Text("从模板新建", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
                             }
@@ -416,6 +488,15 @@ fun ProjectsPane(
                                 )
                                 DropdownMenu(expanded = listMoreMenuOpen, onDismissRequest = { listMoreMenuOpen = false }) {
                                     if (narrowTemplateMenu) {
+                                        DropdownMenuItem(
+                                            text = { Text("导入项目…", maxLines = 1, softWrap = false) },
+                                            onClick = {
+                                                listMoreMenuOpen = false
+                                                pendingImportBundle = null
+                                                pendingImportError = null
+                                                showShareImportDialog = true
+                                            },
+                                        )
                                         DropdownMenuItem(
                                             text = { Text("从模板新建…", maxLines = 1, softWrap = false) },
                                             onClick = { listMoreMenuOpen = false; showTemplatePicker = true },
@@ -561,6 +642,7 @@ fun ProjectsPane(
                                         onReopen = { ProjectActions.setProjectStatus(db, project._id, ProjectMath.ProjectStatus.ACTIVE, System.currentTimeMillis()); bump() },
                                         onDelete = { deletingProject = project },
                                         onSaveTemplate = { saveTemplateProject = project },
+                                        onShare = { shareExportRequest = project to null },
                                     )
                                 }
                             }
@@ -644,6 +726,7 @@ fun ProjectsPane(
                             )
                             DesktopContextMenu(expanded = detailMenuOpen, offset = DpOffset((-140).dp, 4.dp), onDismissRequest = { detailMenuOpen = false }) {
                                 DesktopMenuItem("编辑项目", Icons.Filled.Edit) { detailMenuOpen = false; editingProjectId = proj._id }
+                                DesktopMenuItem("分享项目…", Icons.Filled.Share) { detailMenuOpen = false; shareExportRequest = proj to null }
                                 DesktopMenuItem("保存为模板", Icons.Filled.Share) { detailMenuOpen = false; saveTemplateProject = proj }
                                 DesktopMenuItem(if (proj.pin == 0L) "置顶项目" else "取消置顶", IcPushPin) {
                                     detailMenuOpen = false
@@ -1220,6 +1303,7 @@ fun ProjectsPane(
                                         onMoveUp = { ProjectActions.moveMainTask(db, proj._id, t._id, true, System.currentTimeMillis()); bump() },
                                         onMoveDown = { ProjectActions.moveMainTask(db, proj._id, t._id, false, System.currentTimeMillis()); bump() },
                                         onMoveToProject = { moveTaskIds = listOf(t._id) },
+                                        onShare = { shareExportRequest = proj to t },
                                         onDelete = { deletingTask = t },
                                         onRequestDeleteSub = ::requestDeleteSub,
                                         onPromoteSub = { sub -> promotingSub = sub to t },
@@ -1269,6 +1353,7 @@ fun ProjectsPane(
                                         onMoveUp = { ProjectActions.moveMainTask(db, proj._id, t._id, true, System.currentTimeMillis()); bump() },
                                         onMoveDown = { ProjectActions.moveMainTask(db, proj._id, t._id, false, System.currentTimeMillis()); bump() },
                                         onMoveToProject = { moveTaskIds = listOf(t._id) },
+                                        onShare = { shareExportRequest = proj to t },
                                         onDelete = { deletingTask = t },
                                         onRequestDeleteSub = ::requestDeleteSub,
                                         onPromoteSub = { sub -> promotingSub = sub to t },
@@ -1309,6 +1394,7 @@ fun ProjectsPane(
                                             onMoveUp = { ProjectActions.moveMainTask(db, proj._id, t._id, true, System.currentTimeMillis()); bump() },
                                             onMoveDown = { ProjectActions.moveMainTask(db, proj._id, t._id, false, System.currentTimeMillis()); bump() },
                                             onMoveToProject = { moveTaskIds = listOf(t._id) },
+                                            onShare = { shareExportRequest = proj to t },
                                             onDelete = { deletingTask = t },
                                             onRequestDeleteSub = ::requestDeleteSub,
                                             onPromoteSub = { sub -> promotingSub = sub to t },
@@ -1484,6 +1570,7 @@ fun ProjectsPane(
                             onDeleteSubtask = ::requestDeleteSub,
                             onPromoteSubtask = { sub, task -> promotingSub = sub to task },
                             onAddMainTask = { onCreateProjectTask(proj._id, null, null, false) },
+                            onShareTask = { task -> shareExportRequest = proj to task },
                             selectedTaskId = focusedTaskId,
                             focusedTaskId = focusedTaskId,
                             onFocusTask = { onFocusTaskChange(it) },
@@ -1609,6 +1696,40 @@ fun ProjectsPane(
             onClose = { linkNoteDialogProjectId = null },
         )
     }
+    shareExportRequest?.let { (proj, task) ->
+        ProjectShareExportDialog(
+            projectId = proj._id,
+            projectTitle = proj.title,
+            singleTaskId = task?._id,
+            singleTaskTitle = task?.title,
+            dark = dark,
+            onNotice = { msg -> undoBanner = DesktopUndoBanner(message = msg) },
+            onClose = { shareExportRequest = null },
+        )
+    }
+    if (showShareImportDialog) {
+        ProjectShareImportDialog(
+            initialBundle = pendingImportBundle,
+            initialError = pendingImportError,
+            projects = summaries,
+            dark = dark,
+            onImported = { res, targetName ->
+                undoBanner = DesktopUndoBanner(
+                    message = if (res.createdProject) {
+                        "已导入项目「$targetName」（${res.importedTasks} 主任务 / ${res.importedSubtasks} 子任务）"
+                    } else {
+                        "已追加 ${res.importedTasks} 条主任务到「$targetName」"
+                    },
+                )
+                onSelectProject(res.projectId)
+            },
+            onClose = {
+                showShareImportDialog = false
+                pendingImportBundle = null
+                pendingImportError = null
+            },
+        )
+    }
 }
 
 @Composable
@@ -1624,6 +1745,7 @@ private fun ProjectListCard(
     onReopen: () -> Unit,
     onDelete: () -> Unit,
     onSaveTemplate: () -> Unit = {},
+    onShare: () -> Unit = {},
 ) {
     val p = item.summary.project
     val tint = projectTint(p, dark)
@@ -1638,6 +1760,7 @@ private fun ProjectListCard(
     fun ProjectMenuContent(onDismiss: () -> Unit) {
         DesktopMenuItem("打开项目详情", Icons.Filled.Edit) { onDismiss(); onOpen() }
         DesktopMenuItem("编辑项目", Icons.Filled.Edit) { onDismiss(); onEdit() }
+        DesktopMenuItem("分享项目…", Icons.Filled.Share) { onDismiss(); onShare() }
         DesktopMenuItem("保存为模板", Icons.Filled.Share) { onDismiss(); onSaveTemplate() }
         DesktopMenuItem(if (p.pin == 0L) "置顶项目" else "取消置顶", IcPushPin) { onDismiss(); onTogglePin() }
         DesktopMenuItem("上移", Icons.Filled.KeyboardArrowUp) { onDismiss(); onMove(true) }
@@ -1776,6 +1899,7 @@ private fun ProjectMainTaskCard(
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onMoveToProject: () -> Unit,
+    onShare: () -> Unit = {},
     onDelete: () -> Unit,
     onRequestDeleteSub: (Subs) -> Unit,
     onPromoteSub: (Subs) -> Unit,
@@ -1950,6 +2074,7 @@ private fun ProjectMainTaskCard(
                                 DesktopMenuItem("取消排期（放回待排期）") { iconMenuOpen = false; onUnschedule() }
                             }
                             DesktopMenuItem("移至项目…") { iconMenuOpen = false; onMoveToProject() }
+                            DesktopMenuItem("分享此任务子树…", Icons.Filled.Share) { iconMenuOpen = false; onShare() }
                             DesktopMenuItem("上移", Icons.Filled.KeyboardArrowUp) { iconMenuOpen = false; onMoveUp() }
                             DesktopMenuItem("下移", Icons.Filled.KeyboardArrowDown) { iconMenuOpen = false; onMoveDown() }
                             DesktopMenuDivider()
@@ -2056,6 +2181,7 @@ private fun ProjectMainTaskCard(
                 DesktopMenuItem("取消排期（放回待排期）") { menuOpen = false; onUnschedule() }
             }
             DesktopMenuItem("移至项目…") { menuOpen = false; onMoveToProject() }
+            DesktopMenuItem("分享此任务子树…", Icons.Filled.Share) { menuOpen = false; onShare() }
             DesktopMenuItem("上移", Icons.Filled.KeyboardArrowUp) { menuOpen = false; onMoveUp() }
             DesktopMenuItem("下移", Icons.Filled.KeyboardArrowDown) { menuOpen = false; onMoveDown() }
             DesktopMenuDivider()
@@ -2281,7 +2407,7 @@ private fun SubRow(
 
 
 @Composable
-private fun FilterPill(
+internal fun FilterPill(
     label: String,
     selected: Boolean,
     dark: Boolean,

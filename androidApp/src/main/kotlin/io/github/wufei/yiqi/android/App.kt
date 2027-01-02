@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.sqlite.db.SupportSQLiteDatabase
 import app.cash.sqldelight.driver.android.AndroidSqliteDriver
 import io.github.wufei.yiqi.backup.AutoBackup
+import io.github.wufei.yiqi.core.ProjectShare
 import io.github.wufei.yiqi.core.TrashAutoPurge
 import io.github.wufei.yiqi.db.DataMigrator
 import io.github.wufei.yiqi.db.Db
@@ -67,8 +68,15 @@ class App : Application() {
     /** 系统分享入库成功后递增：驱动前台切回想法页并刷新列表（Activity 旋转重建不丢失）。 */
     val sharedImportedVersion = mutableIntStateOf(0)
 
+    /** 外部导入的项目分享包（需先经用户预览确认再落库）。 */
+    val pendingProjectShare = mutableStateOf<ProjectShare.ProjectShareBundle?>(null)
+
     /** 应用级 IO 作用域：与 Activity 生命周期解耦，旋转重建不会取消图片拷贝/写库。 */
     val appScope: CoroutineScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
+
+    fun postPendingProjectShare(bundle: ProjectShare.ProjectShareBundle?) {
+        mainHandler.post { pendingProjectShare.value = bundle }
+    }
 
     fun notifySyncStateChanged() {
         mainHandler.post { syncVersion.intValue++ }

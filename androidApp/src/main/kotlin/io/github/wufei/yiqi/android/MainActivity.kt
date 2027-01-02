@@ -173,19 +173,55 @@ class MainActivity : ComponentActivity() {
 
     private fun consumeIntent(intent: Intent?, isCreate: Boolean) {
         if (intent == null) return
-        val shared = ShareIntake.extractPayload(intent)
-        if (shared != null) {
+        val incoming = ShareIntake.extractIncoming(intent)
+        if (incoming != null) {
             ShareIntake.clearIntent(intent)
             val app = applicationContext.app
-            // 应用级 IO 作用域：Activity 旋转重建不会取消图片拷贝与写库
-            app.appScope.launch {
-                val created = runCatching {
-                    ShareIntake.commitSharedIdea(applicationContext, app, shared)
-                }.getOrNull()
-                if (created != null) {
-                    app.notifySharedImported()
-                    android.os.Handler(android.os.Looper.getMainLooper()).post {
-                        Toast.makeText(applicationContext, "已存入想法", Toast.LENGTH_SHORT).show()
+            when (incoming) {
+                is IncomingShare.ProjectToken -> {
+                    app.appScope.launch {
+                        val decoded = io.github.wufei.yiqi.core.ProjectShare.decodeToken(incoming.token)
+                        decoded.onSuccess { bundle ->
+                            app.postPendingProjectShare(bundle)
+                        }.onFailure { err ->
+                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                Toast.makeText(
+                                    applicationContext,
+                                    err.message ?: "无法解析项目分享口令",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
+                    }
+                }
+                is IncomingShare.ProjectFile -> {
+                    app.appScope.launch {
+                        val decoded = ShareIntake.readProjectShareFile(applicationContext, incoming.uri)
+                        decoded.onSuccess { bundle ->
+                            app.postPendingProjectShare(bundle)
+                        }.onFailure { err ->
+                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                Toast.makeText(
+                                    applicationContext,
+                                    err.message ?: "不支持的分享文件格式",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
+                    }
+                }
+                is IncomingShare.Idea -> {
+                    // 应用级 IO 作用域：Activity 旋转重建不会取消图片拷贝与写库
+                    app.appScope.launch {
+                        val created = runCatching {
+                            ShareIntake.commitSharedIdea(applicationContext, app, incoming.payload)
+                        }.getOrNull()
+                        if (created != null) {
+                            app.notifySharedImported()
+                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                Toast.makeText(applicationContext, "已存入想法", Toast.LENGTH_SHORT).show()
+                            }
+                        }
                     }
                 }
             }
@@ -1071,6 +1107,18 @@ fun MainScaffold(
             dataVersion = dataVersion,
             onBump = bump,
             onClose = { drawerProjectEditorId = null },
+        )
+    }
+    app.pendingProjectShare.value?.let { pendingBundle ->
+        ProjectImportPreviewSheet(
+            bundle = pendingBundle,
+            dark = dark,
+            onImported = { res ->
+                app.pendingProjectShare.value = null
+                bump()
+                open("project:${res.projectId}")
+            },
+            onDismiss = { app.pendingProjectShare.value = null },
         )
     }
     menuList?.let { l ->

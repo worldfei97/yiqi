@@ -1545,6 +1545,7 @@ fun ProjectHierarchyGraphCanvas(
     onDeleteSubtask: (Subs) -> Unit,
     onPromoteSubtask: (Subs, Tasks) -> Unit = { _, _ -> },
     onAddMainTask: (Long) -> Unit = {},
+    onShareTask: (Tasks) -> Unit = {},
     selectedTaskId: Long? = null,
     focusedTaskId: Long? = null,
     onFocusTask: (Long?) -> Unit = {},
@@ -1809,6 +1810,7 @@ fun ProjectHierarchyGraphCanvas(
                                         addingText = ""
                                     },
                                     onChangePriority = { p -> onChangeTaskPriority(task, p) },
+                                    onShare = { onShareTask(task) },
                                     onDelete = { onDeleteTask(task) },
                                     modifier = offsetModifier,
                                 )
@@ -2066,6 +2068,7 @@ private fun HierarchyTaskCard(
     onToggleExpand: () -> Unit,
     onStartAddSubtask: () -> Unit,
     onChangePriority: (Long) -> Unit,
+    onShare: () -> Unit = {},
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -2163,6 +2166,7 @@ private fun HierarchyTaskCard(
             DesktopMenuItem(if (done) "标记为未完成" else "标记为已完成", Icons.Filled.Check) { menuOpen = false; onToggleDone() }
             DesktopMenuItem("编辑待办", Icons.Filled.Edit) { menuOpen = false; onEdit() }
             DesktopMenuItem("添加子任务", Icons.Filled.Add) { menuOpen = false; onStartAddSubtask() }
+            DesktopMenuItem("分享此任务子树…", Icons.Filled.Share) { menuOpen = false; onShare() }
             DesktopMenuDivider()
             DesktopMenuItem("高优先级", color = Pal.priorityColor(3L, dark)) { menuOpen = false; onChangePriority(3L) }
             DesktopMenuItem("中优先级", color = Pal.priorityColor(2L, dark)) { menuOpen = false; onChangePriority(2L) }

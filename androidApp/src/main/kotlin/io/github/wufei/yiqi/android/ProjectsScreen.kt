@@ -159,6 +159,8 @@ fun ProjectsOverviewScreen(
     // -1 = 新建；>0 = 编辑对应项目
     var editorFor by remember { mutableStateOf<Long?>(null) }
     var showTemplates by remember { mutableStateOf(false) }
+    var showManualImport by remember { mutableStateOf(false) }
+    var importPreviewBundle by remember { mutableStateOf<io.github.wufei.yiqi.core.ProjectShare.ProjectShareBundle?>(null) }
     var menuFor by remember { mutableStateOf<Projects?>(null) }
     var deleteFor by remember { mutableStateOf<Projects?>(null) }
     var archiveFor by remember { mutableStateOf<Projects?>(null) }
@@ -207,6 +209,7 @@ fun ProjectsOverviewScreen(
                 title = { Text("项目", fontWeight = FontWeight.SemiBold) },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 actions = {
+                    TextButton(onClick = { showManualImport = true }) { Text("导入") }
                     TextButton(onClick = { showTemplates = true }) { Text("模板") }
                 },
             )
@@ -332,6 +335,24 @@ fun ProjectsOverviewScreen(
             onBump = onBump,
             onCreated = { onOpenProject(it) },
             onDismiss = { showTemplates = false },
+        )
+    }
+    if (showManualImport) {
+        ProjectManualImportSheet(
+            onBundleReady = { importPreviewBundle = it },
+            onDismiss = { showManualImport = false },
+        )
+    }
+    importPreviewBundle?.let { bundle ->
+        ProjectImportPreviewSheet(
+            bundle = bundle,
+            dark = dark,
+            onImported = { res ->
+                importPreviewBundle = null
+                onBump()
+                onOpenProject(res.projectId)
+            },
+            onDismiss = { importPreviewBundle = null },
         )
     }
     deleteFor?.let { p ->
@@ -516,6 +537,8 @@ fun ProjectDetailScreen(
     var editorOpen by remember(projectId) { mutableStateOf(false) }
     var showLinkedNotes by remember(projectId) { mutableStateOf(false) }
     var showSaveTemplate by remember(projectId) { mutableStateOf(false) }
+    var shareTarget by remember(projectId) { mutableStateOf<Tasks?>(null) }
+    var showShareProject by remember(projectId) { mutableStateOf(false) }
     var collapsedStatusGroups by remember(projectId) { mutableStateOf(setOf<Long>()) }
     var collapsedPriorityGroups by remember(projectId) { mutableStateOf(setOf<Long>()) }
     var deleteTaskFor by remember(projectId) { mutableStateOf<Tasks?>(null) }
@@ -659,6 +682,13 @@ fun ProjectDetailScreen(
                                     },
                                 )
                             }
+                            DropdownMenuItem(
+                                text = { Text("分享项目") },
+                                onClick = {
+                                    menuOpen = false
+                                    showShareProject = true
+                                },
+                            )
                             DropdownMenuItem(
                                 text = { Text("存为模板") },
                                 onClick = {
@@ -1004,6 +1034,7 @@ fun ProjectDetailScreen(
                                 onBump()
                             },
                             onEdit = { onEdit(ms.task._id, null, null, null) },
+                            onShare = { shareTarget = ms.task },
                             onMove = { up ->
                                 ProjectActions.moveMainTask(app.db, proj._id, ms.task._id, up, System.currentTimeMillis())
                                 onBump()
@@ -1103,6 +1134,7 @@ fun ProjectDetailScreen(
                                         onBump()
                                     },
                                     onEdit = { onEdit(ms.task._id, null, null, null) },
+                                    onShare = { shareTarget = ms.task },
                                     onMove = { up ->
                                         ProjectActions.moveMainTask(app.db, proj._id, ms.task._id, up, System.currentTimeMillis())
                                         onBump()
@@ -1196,6 +1228,7 @@ fun ProjectDetailScreen(
                                         onBump()
                                     },
                                     onEdit = { onEdit(ms.task._id, null, null, null) },
+                                    onShare = { shareTarget = ms.task },
                                     onMove = { up ->
                                         ProjectActions.moveMainTask(app.db, proj._id, ms.task._id, up, System.currentTimeMillis())
                                         onBump()
@@ -1275,6 +1308,24 @@ fun ProjectDetailScreen(
             defaultTitle = proj.title,
             onSaved = onBump,
             onDismiss = { showSaveTemplate = false },
+        )
+    }
+    if (showShareProject) {
+        ProjectShareExportSheet(
+            projectId = proj._id,
+            projectTitle = proj.title,
+            dark = dark,
+            onDismiss = { showShareProject = false },
+        )
+    }
+    shareTarget?.let { t ->
+        ProjectShareExportSheet(
+            projectId = proj._id,
+            projectTitle = proj.title,
+            singleTaskId = t._id,
+            singleTaskTitle = t.title,
+            dark = dark,
+            onDismiss = { shareTarget = null },
         )
     }
     followUpFor?.let { t ->
@@ -1440,6 +1491,7 @@ private fun MainTaskTreeCard(
     onToggleExpand: () -> Unit,
     onToggleDone: () -> Unit,
     onEdit: () -> Unit,
+    onShare: () -> Unit = {},
     onMove: (up: Boolean) -> Unit,
     onDelete: () -> Unit,
     onScheduleClick: () -> Unit,
@@ -1620,6 +1672,7 @@ private fun MainTaskTreeCard(
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                         DropdownMenuItem(text = { Text("编辑") }, onClick = { menuOpen = false; onEdit() })
+                        DropdownMenuItem(text = { Text("分享任务子树") }, onClick = { menuOpen = false; onShare() })
                         HorizontalDivider()
                         listOf(
                             ProjectMath.TaskExecStatus.TODO to "标为待处理",
