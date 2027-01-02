@@ -418,9 +418,19 @@ class Phase6PerformanceTest {
         assertEquals(depthCount, projectLayout.nodes.count { it.kind == GraphNodeKind.SUBTASK })
         assertTrue(projectLayout.nodes.any { it.kind == GraphNodeKind.PROJECT_GROUP })
         assertTrue(projectLayout.nodes.any { it.kind == GraphNodeKind.TASK })
-        assertTrue(projectLayout.nodes.any { it.kind == GraphNodeKind.ADD_SUBTASK })
-        assertEquals(depthCount + 3, projectLayout.nodes.size)
+        assertTrue(projectLayout.nodes.none { it.kind == GraphNodeKind.ADD_SUBTASK })
+        assertEquals(depthCount + 2, projectLayout.nodes.size)
         assertFiniteNonNegative(projectLayout, "computeForProjects(500)")
+
+        val projectLayoutWithAdd = ProjectGraphLayout.computeForProjects(
+            summaries,
+            emptySet(),
+            focusedProjectId = project._id,
+            addingUnderNodeId = "task-${task._id}",
+        )
+        assertTrue(projectLayoutWithAdd.nodes.any { it.kind == GraphNodeKind.ADD_SUBTASK })
+        assertEquals(depthCount + 3, projectLayoutWithAdd.nodes.size)
+        assertFiniteNonNegative(projectLayoutWithAdd, "computeForProjects(500, adding)")
 
         assertTrue(buildMs < 3000.0, "500 层构树耗时过长 ${fmt(buildMs)}ms")
         assertTrue(flattenMs < 1000.0, "500 层展平耗时过长 ${fmt(flattenMs)}ms")

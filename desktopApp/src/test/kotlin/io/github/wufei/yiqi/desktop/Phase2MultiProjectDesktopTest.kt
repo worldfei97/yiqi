@@ -194,7 +194,7 @@ class Phase2MultiProjectDesktopTest {
                 now,
             )
 
-            // 单项目聚焦：含待规划 + 已排期 + 3 级子任务 + 添加节点
+            // 单项目聚焦：含待规划 + 已排期 + 3 级子任务 + 按需添加节点
             val focused = ProjectGraphLayout.computeForProjects(
                 projects = summaries,
                 collapsedNodeIds = emptySet(),
@@ -210,7 +210,19 @@ class Phase2MultiProjectDesktopTest {
             assertTrue(focused.nodes.any { it.subId == childSub })
             assertTrue(focused.nodes.any { it.subId == grandSub })
             assertTrue(focused.nodes.any { it.id == "add-s-$grandSub" && it.parentSubId == grandSub })
-            assertTrue(focused.nodes.any { it.id == "add-task-$scheduled" })
+            assertTrue(focused.nodes.none { it.id == "add-task-$scheduled" })
+            assertTrue(focused.nodes.none { it.id == "add-task-$unscheduled" })
+
+            // 按需触发主任务下添加子任务节点
+            val addingUnderTask = ProjectGraphLayout.computeForProjects(
+                projects = summaries,
+                collapsedNodeIds = emptySet(),
+                focusedProjectId = p1,
+                addingUnderNodeId = "task-$scheduled",
+            )
+            assertLayoutValid(addingUnderTask)
+            assertTrue(addingUnderTask.nodes.any { it.id == "add-task-$scheduled" && it.taskId == scheduled && it.parentSubId == null })
+            assertTrue(addingUnderTask.nodes.none { it.id == "add-task-$unscheduled" })
 
             // 总览：项目展开/折叠混合
             val overview = ProjectGraphLayout.computeForProjects(
@@ -225,6 +237,7 @@ class Phase2MultiProjectDesktopTest {
             assertFalse(overview.nodes.any { it.taskId == p2Task })
             assertTrue(overview.nodes.any { it.taskId == scheduled })
             assertTrue(overview.nodes.any { it.subId == grandSub })
+            assertTrue(overview.nodes.none { it.kind == GraphNodeKind.ADD_SUBTASK })
 
             // 折叠项目内某条任务后其子任务隐藏
             val collapsedTask = ProjectGraphLayout.computeForProjects(
@@ -235,7 +248,7 @@ class Phase2MultiProjectDesktopTest {
             assertLayoutValid(collapsedTask)
             assertTrue(collapsedTask.nodes.none { it.taskId == scheduled && it.kind == GraphNodeKind.SUBTASK })
             assertTrue(collapsedTask.nodes.any { it.taskId == unscheduled && it.kind == GraphNodeKind.SUBTASK })
-            assertTrue(collapsedTask.nodes.any { it.id == "add-task-$unscheduled" })
+            assertTrue(collapsedTask.nodes.none { it.kind == GraphNodeKind.ADD_SUBTASK })
         }
     }
 

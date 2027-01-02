@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,6 +33,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
@@ -632,18 +634,20 @@ object ProjectGraphLayout {
                     )
                     if (taskNodeId !in collapsedNodeIds) {
                         taskNode.children += buildSubNodes(taskId, p.subsByTask[taskId].orEmpty())
-                        taskNode.children += HierarchyNode(
-                            id = "add-$taskNodeId",
-                            kind = GraphNodeKind.ADD_SUBTASK,
-                            width = ADD_W,
-                            height = ADD_H,
-                            projectTaskId = taskId,
-                            parentSubId = null,
-                            projectId = project._id,
-                            taskId = taskId,
-                            priority = t.priority,
-                            completed = t.done != 0L,
-                        )
+                        if (addingUnderNodeId == taskNodeId) {
+                            taskNode.children += HierarchyNode(
+                                id = "add-$taskNodeId",
+                                kind = GraphNodeKind.ADD_SUBTASK,
+                                width = ADD_W,
+                                height = ADD_H,
+                                projectTaskId = taskId,
+                                parentSubId = null,
+                                projectId = project._id,
+                                taskId = taskId,
+                                priority = t.priority,
+                                completed = t.done != 0L,
+                            )
+                        }
                     }
                     projectNode.children += taskNode
                 }
@@ -1423,13 +1427,6 @@ private fun GraphSubtaskCard(
                             }
                         }
                     }
-                    if (hovered) {
-                        DesktopTooltip("添加下级子任务") {
-                            IconButton(onClick = onStartAddChild, modifier = Modifier.size(20.dp)) {
-                                Icon(Icons.Filled.Add, "添加下级", Modifier.size(13.dp), tint = MaterialTheme.colorScheme.primary)
-                            }
-                        }
-                    }
                     if (subNode.children.isNotEmpty()) {
                         Spacer(Modifier.width(2.dp))
                         Box(
@@ -1523,6 +1520,9 @@ private fun GraphAddSubtaskCard(
                         }
                     },
                 )
+                IconButton(onClick = onCancel, modifier = Modifier.size(20.dp)) {
+                    Icon(Icons.Filled.Close, "取消", Modifier.size(13.dp), tint = MaterialTheme.colorScheme.outline)
+                }
             }
         } else {
             Row(
@@ -1591,6 +1591,20 @@ fun ProjectHierarchyGraphCanvas(
         map
     }
     val projectById = remember(projects) { projects.associateBy { it.summary.project._id } }
+    val taskHasSubs = remember(projects) {
+        buildSet {
+            projects.forEach { p ->
+                p.subsByTask.forEach { (tid, list) ->
+                    if (list.isNotEmpty()) add(tid)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(focusedProjectId) {
+        addingUnderNodeId = null
+        addingText = ""
+    }
 
     var scale by remember { mutableFloatStateOf(1f) }
     var panX by remember { mutableFloatStateOf(0f) }
@@ -1787,6 +1801,7 @@ fun ProjectHierarchyGraphCanvas(
                                     dark = dark,
                                     task = task,
                                     expanded = expanded,
+                                    hasSubtasks = task._id in taskHasSubs,
                                     selected = selectedTaskId == task._id || focusedTaskId == task._id,
                                     accentColorLong = node.accentColor,
                                     onHoverChange = { inside ->
@@ -1794,7 +1809,18 @@ fun ProjectHierarchyGraphCanvas(
                                     },
                                     onToggleDone = { onToggleTaskDone(task) },
                                     onEdit = { onEditTask(task._id) },
-                                    onToggleExpand = { onToggleNodeCollapse(node.id) },
+                                    onToggleExpand = {
+                                        if (addingUnderNodeId == node.id) {
+                                            addingUnderNodeId = null
+                                            addingText = ""
+                                        }
+                                        onToggleNodeCollapse(node.id)
+                                    },
+                                    onStartAddSubtask = {
+                                        if (node.id in collapsedNodeIds) onToggleNodeCollapse(node.id)
+                                        addingUnderNodeId = node.id
+                                        addingText = ""
+                                    },
                                     onChangePriority = { p -> onChangeTaskPriority(task, p) },
                                     onDelete = { onDeleteTask(task) },
                                     modifier = offsetModifier,
@@ -1817,7 +1843,13 @@ fun ProjectHierarchyGraphCanvas(
                                         }
                                     },
                                     onToggle = { onToggleSubDone(sub) },
-                                    onToggleCollapse = { onToggleNodeCollapse(node.id) },
+                                    onToggleCollapse = {
+                                        if (addingUnderNodeId == node.id) {
+                                            addingUnderNodeId = null
+                                            addingText = ""
+                                        }
+                                        onToggleNodeCollapse(node.id)
+                                    },
                                     onStartAddChild = {
                                         if (node.id in collapsedNodeIds) onToggleNodeCollapse(node.id)
                                         addingUnderNodeId = node.id
@@ -2037,12 +2069,14 @@ private fun HierarchyTaskCard(
     dark: Boolean,
     task: Tasks,
     expanded: Boolean,
+    hasSubtasks: Boolean,
     selected: Boolean = false,
     accentColorLong: Long?,
     onHoverChange: (Boolean) -> Unit,
     onToggleDone: () -> Unit,
     onEdit: () -> Unit,
     onToggleExpand: () -> Unit,
+    onStartAddSubtask: () -> Unit,
     onChangePriority: (Long) -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
@@ -2082,46 +2116,53 @@ private fun HierarchyTaskCard(
         ) {
             Row(Modifier.fillMaxSize()) {
                 Box(Modifier.width(3.dp).height(64.dp).background(tint.copy(alpha = if (done) 0.35f else 0.85f)))
-                Column(Modifier.weight(1f).fillMaxSize().padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.SpaceBetween) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Box(
-                            Modifier.size(17.dp).background(if (done) Pal.successColor(dark) else Color.Transparent, CircleShape)
-                                .border(1.8.dp, if (done) Pal.successColor(dark) else accent, CircleShape).clickable { onToggleDone() },
-                            contentAlignment = Alignment.Center,
-                        ) { if (done) Icon(Icons.Filled.Check, null, Modifier.size(11.dp), tint = Pal.onAccent(Pal.successColor(dark))) }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f).fillMaxSize().padding(horizontal = 8.dp, vertical = 6.dp),
+                ) {
+                    Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.SpaceBetween) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Box(
+                                Modifier.size(17.dp).background(if (done) Pal.successColor(dark) else Color.Transparent, CircleShape)
+                                    .border(1.8.dp, if (done) Pal.successColor(dark) else accent, CircleShape).clickable { onToggleDone() },
+                                contentAlignment = Alignment.Center,
+                            ) { if (done) Icon(Icons.Filled.Check, null, Modifier.size(11.dp), tint = Pal.onAccent(Pal.successColor(dark))) }
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                task.title,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                textDecoration = if (done) TextDecoration.LineThrough else null,
+                                color = if (done) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).clickable { onEdit() },
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Box(Modifier.clip(RoundedCornerShape(4.dp)).background(accent.copy(alpha = if (dark) 0.2f else 0.12f)).padding(horizontal = 4.dp)) {
+                                Text(Pal.priorityLabel(task.priority), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = accent)
+                            }
+                            Text(
+                                if (task.due == null) "待排期" else badge.text,
+                                fontSize = 12.sp,
+                                color = when {
+                                    task.due == null -> MaterialTheme.colorScheme.outline
+                                    badge.tone == TaskTimeBadgeTone.DANGER -> Pal.dangerColor(dark)
+                                    badge.tone == TaskTimeBadgeTone.WARNING -> Pal.priorityColor(2L, dark)
+                                    badge.tone == TaskTimeBadgeTone.ACCENT -> Pal.successColor(dark)
+                                    else -> MaterialTheme.colorScheme.outline
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (hasSubtasks) {
                         Spacer(Modifier.width(6.dp))
-                        Text(
-                            task.title,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            textDecoration = if (done) TextDecoration.LineThrough else null,
-                            color = if (done) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f).clickable { onEdit() },
-                        )
-                        Spacer(Modifier.width(4.dp))
                         Box(Modifier.size(19.dp).clip(CircleShape).background(tint.copy(alpha = if (dark) 0.25f else 0.14f)).clickable { onToggleExpand() }, contentAlignment = Alignment.Center) {
                             Text(if (expanded) "－" else "＋", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = taskTextTint)
                         }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Box(Modifier.clip(RoundedCornerShape(4.dp)).background(accent.copy(alpha = if (dark) 0.2f else 0.12f)).padding(horizontal = 4.dp)) {
-                            Text(Pal.priorityLabel(task.priority), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = accent)
-                        }
-                        Text(
-                            if (task.due == null) "待排期" else badge.text,
-                            fontSize = 12.sp,
-                            color = when {
-                                task.due == null -> MaterialTheme.colorScheme.outline
-                                badge.tone == TaskTimeBadgeTone.DANGER -> Pal.dangerColor(dark)
-                                badge.tone == TaskTimeBadgeTone.WARNING -> Pal.priorityColor(2L, dark)
-                                badge.tone == TaskTimeBadgeTone.ACCENT -> Pal.successColor(dark)
-                                else -> MaterialTheme.colorScheme.outline
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                     }
                 }
             }
@@ -2129,6 +2170,7 @@ private fun HierarchyTaskCard(
         DesktopContextMenu(expanded = menuOpen, offset = menuOffset, onDismissRequest = { menuOpen = false }) {
             DesktopMenuItem(if (done) "标记为未完成" else "标记为已完成", Icons.Filled.Check) { menuOpen = false; onToggleDone() }
             DesktopMenuItem("编辑待办", Icons.Filled.Edit) { menuOpen = false; onEdit() }
+            DesktopMenuItem("添加子任务", Icons.Filled.Add) { menuOpen = false; onStartAddSubtask() }
             DesktopMenuDivider()
             DesktopMenuItem("高优先级", color = Pal.priorityColor(3L, dark)) { menuOpen = false; onChangePriority(3L) }
             DesktopMenuItem("中优先级", color = Pal.priorityColor(2L, dark)) { menuOpen = false; onChangePriority(2L) }
